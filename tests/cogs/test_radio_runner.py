@@ -159,15 +159,18 @@ class TestStart:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("way", ["stop", "shutdown"])
-    async def test_a_failing_stream_close_still_cancels_the_pending_redraw(self, way):
-        runner, ports, _ = make()
+    @pytest.mark.regression
+    async def test_a_failing_stream_close_still_reaches_off_and_is_logged(self, way, caplog):
+        runner, ports, states = make()
         await runner.start()
         ports.stop_error = RuntimeError("relay")
 
-        with pytest.raises(RuntimeError):
-            await (runner.stop() if way == "stop" else runner._shutdown(Allowed.NO_PREMIUM))
+        await (runner.stop() if way == "stop" else runner._shutdown(Allowed.NO_PREMIUM))
 
         assert ports.stopped_for_good == 1
+        assert runner.phase is Phase.OFF and states[-1] is None
+        assert ports.offs == ([] if way == "stop" else [Allowed.NO_PREMIUM])
+        assert "Fluxo da rádio não fechou ao desligar (RuntimeError)" in caplog.text
 
 
 class TestReconnectNow:

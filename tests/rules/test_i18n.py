@@ -497,6 +497,19 @@ class TestTranslator:
 
         assert t("queue.count", count=7) == "7 músicas"
 
+    @pytest.mark.regression
+    def test_a_count_on_a_key_without_plural_forms_uses_the_bare_key(self):
+        misses = []
+        t = rules.Translator(
+            "pt-BR",
+            {"radio.local.stations": "Estações: {count}"},
+            {"radio.local.stations": "Stations: {count}", "only.en": "{count} in en"},
+            on_missing=lambda locale, key: misses.append((locale, key)),
+        )
+
+        assert t("radio.local.stations", count=3) == "Estações: 3"
+        assert t("only.en", count=1) == "1 in en" and misses == []
+
     def test_it_never_raises_on_bad_values_or_missing_fields(self):
         t, _ = self.make()
 
