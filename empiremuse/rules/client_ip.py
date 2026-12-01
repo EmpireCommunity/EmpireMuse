@@ -16,14 +16,20 @@ from collections.abc import Mapping
 CLOUDFLARE_IP_HEADER = "CF-Connecting-IP"
 # IP no lugar de um par que não deu para ler: um valor só, que não é endereço de ninguém.
 UNKNOWN_PEER = "unknown"
-# Padrão de PANEL_TRUSTED_PROXY_CIDRS: o mínimo que mantém a hospedagem própria funcionando. Loopback (proxy no mesmo host, ou o bot
-# rodando direto no host) e 172.16.0.0/12, onde o Docker cria as redes de bridge e de compose (o proxy do compose e o gateway de uma
-# porta publicada só no loopback). 10/8, 192.168/16 e fc00::/7 ficam de fora: quem usa essas redes lista a do proxy em
-# PANEL_TRUSTED_PROXY_CIDRS (de preferência só o IP do proxy).
+# Padrão de PANEL_TRUSTED_PROXY_CIDRS: o mínimo que mantém a hospedagem própria comum funcionando. Loopback (proxy no mesmo host, ou o
+# bot rodando direto no host) e 172.16.0.0/12, onde os pools padrão do Docker normalmente criam as redes de bridge e de compose (o proxy
+# do compose e o gateway de uma porta publicada só no loopback). Normalmente, não sempre: os pools passam para 192.168/16 quando
+# 172.17-31 se esgotam, o daemon.json pode mudar os pools, e Docker rootless e Podman usam 10.x. 10/8, 192.168/16 e fc00::/7 ficam de
+# fora: quem usa essas redes lista a do proxy em PANEL_TRUSTED_PROXY_CIDRS (de preferência só o IP do proxy).
 DEFAULT_TRUSTED_PROXY_CIDRS = (
     "127.0.0.0/8",
     "::1/128",
     "172.16.0.0/12",
+)
+
+# Redes privadas (RFC 1918 e ULA) para o aviso de proxy fora da lista; ``ipaddress.is_private`` incluiria faixas de documentação.
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 )
 
 type IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
@@ -66,7 +72,7 @@ def client_ip_from_headers(headers: Mapping[str, str], trust_proxy: bool, fallba
 def parse_trusted_proxy_cidrs(raw: object) -> tuple[tuple[IPNetwork, ...], tuple[str, ...]]:
     """``PANEL_TRUSTED_PROXY_CIDRS`` (lista separada por vírgula) em redes e avisos (texto fixo, sem os valores digitados).
 
-    Vazio ou ausente usa o padrão (loopback e redes privadas). Com entradas, só elas valem; entrada inválida é ignorada e, se TODAS
+    Vazio ou ausente usa o padrão (``DEFAULT_TRUSTED_PROXY_CIDRS``: loopback e ``172.16.0.0/12``). Com entradas, só elas valem (a lista SUBSTITUI o padrão); entrada inválida é ignorada e, se TODAS
     forem inválidas, a lista fica VAZIA (nenhum proxy confiável: o IP do visitante cai para o IP do par), nunca o padrão. Avisa também de
     bits de host (``10.0.0.5/8`` vira ``10.0.0.0/8``) e de rede que cobre todo o endereçamento (``0.0.0.0/0``, ``::/0``).
     Uma tupla vazia significa o mesmo em todo o código: ninguém é confiável.
@@ -121,6 +127,23 @@ def peer_is_trusted(peer: str | None, networks: tuple[IPNetwork, ...]) -> bool:
         return False
     address = ipaddress.ip_address(canonical)
     return any(address.version == network.version and address in network for network in networks)
+
+
+def proxy_header_ignored_from_private_peer(
+    headers: Mapping[str, str], peer: str | None, networks: tuple[IPNetwork, ...]
+) -> bool:
+    """Se um par de rede privada FORA das redes confiáveis mandou ``CF-Connecting-IP`` ou ``X-Forwarded-For`` (o cabeçalho é ignorado).
+
+    É o sintoma de um proxy legítimo que ficou fora de ``PANEL_TRUSTED_PROXY_CIDRS`` (ex.: depois de o padrão encolher): quem o lê avisa
+    uma vez. Par público ou ilegível não conta (é só um cliente direto), nem o loopback.
+    """
+    canonical = peer_address(peer)
+    if canonical is None or peer_is_trusted(canonical, networks):
+        return False
+    address = ipaddress.ip_address(canonical)
+    if not any(address.version == network.version and address in network for network in _PRIVATE_NETWORKS):
+        return False
+    return _header(headers, CLOUDFLARE_IP_HEADER) is not None or _header(headers, "X-Forwarded-For") is not None
 
 
 def resolve_client_ip(

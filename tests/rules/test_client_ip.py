@@ -76,6 +76,9 @@ SO_A_REDE_X = parse_trusted_proxy_cidrs("198.51.100.0/24, 2001:db8:abcd::/48")[0
         ("203.0.113.9", "198.51.100.1", "203.0.113.9"),  # par público forjando o cabeçalho: vale o par
         ("2001:db8::9", "198.51.100.1", "2001:db8::9"),
         ("172.32.0.1", "198.51.100.1", "172.32.0.1"),  # logo fora de 172.16.0.0/12
+        ("172.15.255.255", "198.51.100.1", "172.15.255.255"),  # limite inferior: logo abaixo do /12
+        ("172.16.0.0", "203.0.113.7", "203.0.113.7"),  # primeiro endereço do /12
+        ("172.31.255.255", "203.0.113.7", "203.0.113.7"),  # último endereço do /12
         ("::ffff:203.0.113.9", "198.51.100.1", "203.0.113.9"),  # mapeado vira IPv4
         ("fe80::1%eth0", "198.51.100.1", "fe80::1"),  # sem escopo
         (None, "198.51.100.1", UNKNOWN_PEER),  # sem par legível: nunca o fallback, que já carrega o cabeçalho
@@ -154,3 +157,30 @@ def test_painel_le_as_redes_confiaveis_e_repassa_os_avisos_sem_citar_o_valor(cap
     assert (
         PanelSettings(enabled=False).trusted_proxy_networks == PADRAO
     )  # vazio = padrão em todo lugar; () só se configurado
+
+
+# ----- aviso do proxy legítimo fora da lista: só par privado não confiável que manda o cabeçalho -----
+
+from empiremuse.rules.client_ip import proxy_header_ignored_from_private_peer  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("par", "cabecalhos", "avisa"),
+    [
+        ("10.0.0.5", {"CF-Connecting-IP": "203.0.113.7"}, True),  # o proxy esquecido
+        ("192.168.1.5", {"X-Forwarded-For": "203.0.113.7"}, True),
+        ("10.0.0.5", {}, False),  # sem cabeçalho de proxy
+        ("172.18.0.2", {"CF-Connecting-IP": "203.0.113.7"}, False),  # confiável: o cabeçalho vale, nada a avisar
+        ("203.0.113.9", {"CF-Connecting-IP": "198.51.100.1"}, False),  # cliente público direto: só ignorado
+        (
+            "::1",
+            {"CF-Connecting-IP": "203.0.113.7"},
+            False,
+        ),  # (loopback é confiável no padrão; aqui com lista que o exclui)
+        (None, {"CF-Connecting-IP": "203.0.113.7"}, False),
+    ],
+)
+def test_aviso_so_para_par_privado_nao_confiavel_que_manda_cabecalho_de_proxy(par, cabecalhos, avisa) -> None:
+    redes = SO_A_REDE_X if par == "::1" else PADRAO
+
+    assert proxy_header_ignored_from_private_peer(cabecalhos, par, redes) is avisa
