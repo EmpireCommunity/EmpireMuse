@@ -1,0 +1,9 @@
+# Variáveis do filtro de saída (copie para /etc/empiremuse/egress/egress-vars.nft e ajuste). Ver README.md.
+define bot_uid = 10001
+# Portas em 127.0.0.1 que o bot realmente disca (medido no host-run; para acrescentar uma, veja "Como acrescentar uma porta" no README).
+define lavalink_port = 8090
+define bot_web_port = 6000
+# Porta FIXA do relay das rádios ao vivo (RADIO_RELAY_PORT no bot). 0 = nenhuma exceção: a rádio ao vivo falha visivelmente.
+define relay_port = 0
+# Veredito das negações: deny_enforce (derruba; a conexão expira e o log mostra o destino) ou deny_observe (MODO OBSERVAÇÃO: só conta e registra).
+define deny_chain = deny_enforce

@@ -1,0 +1,66 @@
+#!/usr/sbin/nft -f
+# Filtro de saída do bot e do Lavalink (S-33): nega, por IP de destino na hora de conectar, tudo que é interno ou local do host.
+# Vale para o uid do bot (o Lavalink é processo filho dele no host-run), para qualquer cliente, redirecionamento e re-resolução de DNS.
+# Só as novas conexões são filtradas; respostas a conexões que chegam (Traefik, painel) passam por "ct state established".
+# Tabela própria (inet empiremuse_egress): não mexe nas regras do Docker. Rollback: nft delete table inet empiremuse_egress
+# Uso: nft -I /etc/empiremuse/egress -f empiremuse-egress.nft   (lê egress-vars.nft; veja egress-vars.nft.example)
+include "egress-vars.nft"
+
+# Recria a tabela de forma idempotente (a primeira linha a cria se não existir, para o delete não falhar).
+table inet empiremuse_egress
+delete table inet empiremuse_egress
+
+table inet empiremuse_egress {
+    # Destinos que o bot nunca precisa alcançar. 192.0.2.0/24 e 2001:db8::/32 (documentação) ficam de fora de propósito:
+    # o teste de CI os usa como "destino público". Intervalos gerais; as exceções exatas vêm ANTES na cadeia.
+    set deny4 {
+        type ipv4_addr
+        flags interval
+        elements = {
+            0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,
+            192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4
+        }
+    }
+    set deny6 {
+        type ipv6_addr
+        flags interval
+        elements = {
+            ::/128, ::1/128, ::ffff:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48, 100::/64,
+            2001::/32, 2002::/16, fc00::/7, fe80::/10, ff00::/8
+        }
+    }
+
+    # Vereditos. deny_chain (egress-vars.nft) escolhe: deny_enforce derruba; deny_observe só deixa passar (modo observação: conta e registra).
+    chain deny_enforce {
+        drop
+    }
+    chain deny_observe {
+        accept
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+
+        # Quem não é o bot não é afetado.
+        meta skuid != $bot_uid accept
+        # Respostas às conexões que chegam (porta 6000 atrás do Traefik, painel na 6100) e o resto do que já foi aceito.
+        ct state established,related accept
+        # A partir daqui, só conexões e pacotes novos do bot.
+
+        # Exceções EXATAS (IP:porta), antes de qualquer negação. TCP, só loopback.
+        ip daddr 127.0.0.1 tcp dport { $lavalink_port, $bot_web_port } accept
+        ip daddr 127.0.0.1 tcp dport $relay_port accept
+        # DNS do systemd-resolved (resolv.conf aponta para 127.0.0.53).
+        ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
+
+        # Negações. O log vem antes (não terminal, com taxa limitada, só destino e porta, nunca URL).
+        # Qualquer endereço local do host (loopback inteiro, IP público do host, gateways 172.17.0.1/172.21.0.1, IPv6 global do host)
+        # alcança todo serviço que escuta em 0.0.0.0 ou ::.
+        fib daddr type local limit rate 6/minute burst 10 packets log prefix "empiremuse-egress local: " level info
+        fib daddr type local counter jump $deny_chain
+        ip daddr @deny4 limit rate 6/minute burst 10 packets log prefix "empiremuse-egress v4: " level info
+        ip daddr @deny4 counter jump $deny_chain
+        ip6 daddr @deny6 limit rate 6/minute burst 10 packets log prefix "empiremuse-egress v6: " level info
+        ip6 daddr @deny6 counter jump $deny_chain
+    }
+}

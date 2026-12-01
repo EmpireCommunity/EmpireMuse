@@ -1,0 +1,54 @@
+name: Filtro de saída (nftables)
+
+# Prova o filtro de saída de deploy/egress-filter em namespaces de rede descartáveis do runner (nada toca a rede do runner).
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "deploy/egress-filter/**"
+      - ".github/workflows/egress-filter.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: egress-filter-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  egress-filter:
+    name: Filtro de saída em netns (Python e Java)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar nftables
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nftables
+          nft --version
+
+      - name: Validar a sintaxe das regras e do script (netns vazio)
+        run: |
+          mkdir -p "$RUNNER_TEMP/etc"
+          cp deploy/egress-filter/egress-vars.nft.example "$RUNNER_TEMP/etc/egress-vars.nft"
+          sudo unshare -n nft -c -I "$RUNNER_TEMP/etc" -f deploy/egress-filter/empiremuse-egress.nft
+          sh -n deploy/egress-filter/check-egress-filter.sh
+          bash -n deploy/egress-filter/test/run-tests.sh
+
+      - name: Compilar o cliente Java (JDK do runner)
+        run: |
+          mkdir -p "$RUNNER_TEMP/egress-java"
+          javac --release 17 -d "$RUNNER_TEMP/egress-java" deploy/egress-filter/test/Client.java
+          chmod -R a+rX "$RUNNER_TEMP/egress-java"
+          echo "JAVA_BIN=$(dirname "$(readlink -f "$(command -v javac)")")/java" >> "$GITHUB_ENV"
+          echo "JAVA_CLASSES=$RUNNER_TEMP/egress-java" >> "$GITHUB_ENV"
+
+      - name: Rodar a prova (netns descartáveis; o mesmo arquivo de regras de produção)
+        run: sudo -E env "PATH=$PATH" bash deploy/egress-filter/test/run-tests.sh
