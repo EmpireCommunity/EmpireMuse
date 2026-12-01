@@ -19,7 +19,7 @@ chmod 755 "$WORK"
 cp "$HERE/client.py" "$HERE/server.py" "$WORK/"
 CLIENT_PY="$WORK/client.py"
 failures=0
-passes=0
+n_ok=0
 PIDS=()
 
 [ "$(id -u)" -eq 0 ] || { echo "precisa de root (netns descartáveis)"; exit 2; }
@@ -99,7 +99,7 @@ check() { # check RÓTULO ESPERADO(allow|deny) RESULTADO
         allow:OK | allow:BODY:PUBLIC* | allow:BODY:SECRET* | deny:BLOCKED) ok=1 ;;
     esac
     if [ "$ok" -eq 1 ]; then
-        passes=$((passes + 1))
+        n_ok=$((n_ok + 1))
         printf '  ok    %-5s %s\n' "$want" "$label"
     else
         failures=$((failures + 1))
@@ -112,7 +112,12 @@ pyas() {
     shift
     as_uid "$uid" python3 "$CLIENT_PY" "$@" 2>/dev/null | tail -1
 }
-jv() { [ -n "${JAVA_BIN:-}" ] && as_uid "$BOT_UID" "$JAVA_BIN" -cp "$JAVA_CLASSES" Client "$@" 2>/dev/null | tail -1; }
+if [ -n "${JAVA_BIN:-}" ]; then
+    mkdir -p "$WORK/classes"
+    cp "$JAVA_CLASSES"/*.class "$WORK/classes/"
+    chmod -R a+rX "$WORK/classes"
+fi
+jv() { [ -n "${JAVA_BIN:-}" ] && as_uid "$BOT_UID" "$JAVA_BIN" -cp "$WORK/classes" Client "$@" 2>/dev/null | tail -1; }
 
 load_rules() { # load_rules PORTA_DO_RELAY CADEIA_DE_VEREDITO
     mkdir -p "$WORK/etc"
@@ -152,6 +157,10 @@ if [ -n "${JAVA_BIN:-}" ]; then
     check "sem filtro: Java HttpClient interno direto" allow "$(jv httpclient http://10.9.9.9:8081/secret)"
     check "sem filtro: Java HttpClient redirect público->interno devolve SECRET" allow "$(jv httpclient http://$PUBLIC4:8081/go)"
     check "sem filtro: Java HttpURLConnection redirect público->interno devolve SECRET" allow "$(jv urlconn http://$PUBLIC4:8081/go)"
+fi
+if [ -n "${JAVA_BIN:-}" ] && [ -z "$(jv socket $PUBLIC4 443)" ]; then
+    echo "o cliente Java não roda como o uid $BOT_UID; diagnóstico:"
+    as_uid "$BOT_UID" "$JAVA_BIN" -cp "$WORK/classes" Client socket $PUBLIC4 443 2>&1 | head -5
 fi
 if [ "$failures" -ne 0 ]; then
     echo "a topologia de teste está errada (destinos inalcançáveis sem filtro)"
@@ -261,5 +270,5 @@ else
 fi
 
 echo
-echo "resultado: $passes ok, $failures falha(s)"
+echo "resultado: $n_ok ok, $failures falha(s)"
 [ "$failures" -eq 0 ]
