@@ -120,8 +120,10 @@ def _directory_extras(directory: Path, skip: set[str], reference_pem: str) -> tu
             continue
         try:
             text = Path(entry.path).read_text(encoding="ascii", errors="replace")
-        except OSError:
-            continue  # link quebrado: o OpenSSL também não carrega nada dele
+        except FileNotFoundError:
+            continue  # link quebrado ou arquivo que sumiu: o OpenSSL também não carrega nada dele
+        except OSError as error:  # permissão, I/O, laço de links...: não dá para provar o conteúdo, então falha fechado
+            raise PemError(f"{entry.name}: não foi possível ler ({type(error).__name__})") from error
         if "-----BEGIN " not in text:
             continue
         checked += 1

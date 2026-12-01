@@ -337,6 +337,9 @@ jobs:
           docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -v "$RUNNER_TEMP/tlscheck:/tlscheck:ro" \
             --entrypoint /opt/java/openjdk/bin/java empiremuse-site-data-check:ci \
             -cp /tlscheck TlsCheck https://discord.com https://gateway.discord.gg https://www.youtube.com
+          # o classificador de falha de confiança (inclusive embrulhada em IOException), sem rede
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges -v "$RUNNER_TEMP/tlscheck:/tlscheck:ro" \
+            --entrypoint /opt/java/openjdk/bin/java empiremuse-site-data-check:ci -cp /tlscheck TlsCheck --self-test
 
       - name: Configurar Python 3.14
         if: steps.detect-changes.outputs.needed == 'true'

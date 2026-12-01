@@ -125,3 +125,26 @@ def test_alias_da_listagem_do_keytool_sai_no_resultado() -> None:
     assert check.extra_roots_described(texto, "\n".join(BLOCKS[1:])) == [
         (sorted(check.fingerprints(BLOCKS[0]))[0], "raiz-de-teste")
     ]
+
+
+def test_arquivo_ilegivel_no_diretorio_falha_fechado_e_link_quebrado_nao(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    referencia = _store(tmp_path, "\n".join(BLOCKS[1:]), "ref.pem")
+    capath = tmp_path / "certs"
+    capath.mkdir()
+    (capath / "legitima.pem").write_text(BLOCKS[1])
+    (capath / "quebrado.0").symlink_to(tmp_path / "nao-existe")  # link quebrado: o OpenSSL também ignora
+    argumentos = ["--reference", str(referencia), "--store-dir", f"capath={capath}"]
+
+    assert check.main(argumentos) == 0
+
+    original = Path.read_text
+
+    def negado(self: Path, *args: object, **kwargs: object) -> str:
+        if self.name == "legitima.pem":
+            raise PermissionError(13, "negado")
+        return original(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", negado)
+    assert check.main(argumentos) == 2
