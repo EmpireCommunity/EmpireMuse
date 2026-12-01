@@ -100,20 +100,34 @@ COPY --from=lavalink-downloader /opt/lavalink /opt/lavalink
 COPY --from=python-builder /opt/venv /opt/venv
 
 # Confiança de CAs: o certifi do lock é a referência. O ca-certificates do Debian (apt, sem versão fixa) e o cacerts da JRE só podem
-# confiar em raízes que o certifi também tem (conferido por impressão digital SHA-256, não por nome). No Debian, o que o certifi não
-# tem é desativado em /etc/ca-certificates.conf antes de regenerar o repositório; a conferência final falha o build se sobrar
-# qualquer raiz a mais no Debian ou na JRE (para a JRE, remova-a com `keytool -delete -cacerts -storepass changeit -alias <alias>`).
-# "changeit" é a senha pública e padrão do cacerts, não um segredo. Python e o resto da imagem usam o certifi via SSL_CERT_FILE (ENV abaixo).
-# A lista vazia ou ilegível (keytool quebrado) também derruba o build (script/check_ca_trust.py, saída 2).
+# confiar em raízes que o certifi também tem (conferido por impressão digital SHA-256, não por nome). Quem RESTRINGE é isto, não o ENV:
+# (1) no Debian, o que o certifi não tem é desativado em /etc/ca-certificates.conf antes de regenerar o repositório; (2) o build falha se
+# sobrar qualquer raiz fora do certifi no bundle do Debian, em qualquer arquivo ou link de /etc/ssl/certs ou no cacerts da JRE (para a
+# JRE, remova a raiz com `keytool -delete -cacerts -storepass changeit -alias <alias>`; o erro mostra o alias); (3) SSL_CERT_DIR aponta
+# para um diretório vazio, para o OpenSSL não carregar nenhum CApath. O SSL_CERT_FILE só APONTA o Python para o certifi: ele soma ao
+# CApath e não restringe nada sozinho; o Java ignora as duas variáveis e usa o cacerts da JRE (conferido aqui).
+# "changeit" é a senha pública e padrão do cacerts, não um segredo. Lista vazia ou ilegível (keytool quebrado), a contagem da listagem
+# diferente da do keytool, rótulo PEM que não seja CERTIFICATE ou base64 inválido também derrubam o build (scripts/check_ca_trust.py, saída 2).
+# O caminho do certifi é fixo no ENV SSL_CERT_FILE (abaixo); o teste a seguir derruba o build se uma troca de Python o mover.
 RUN --mount=type=bind,source=scripts/check_ca_trust.py,target=/tmp/check_ca_trust.py \
     set -e; \
     certifi_pem="$(/opt/venv/bin/python -I -c 'import certifi; print(certifi.where())')"; \
-    python3 /tmp/check_ca_trust.py --reference "$certifi_pem" --prune-conf /etc/ca-certificates.conf --certs-dir /usr/share/ca-certificates; \
+    test "$certifi_pem" = /opt/venv/lib/python3.14/site-packages/certifi/cacert.pem; \
+    python3 -I /tmp/check_ca_trust.py --reference "$certifi_pem" --prune-conf /etc/ca-certificates.conf --certs-dir /usr/share/ca-certificates; \
     update-ca-certificates --fresh; \
-    /opt/java/openjdk/bin/keytool -list -cacerts -storepass changeit -rfc > /tmp/jre-cacerts.pem; \
-    python3 /tmp/check_ca_trust.py --reference "$certifi_pem" \
-      --store debian=/etc/ssl/certs/ca-certificates.crt --store jre=/tmp/jre-cacerts.pem; \
-    rm -f /tmp/jre-cacerts.pem
+    keytool=/opt/java/openjdk/bin/keytool; \
+    expected="$("$keytool" -list -cacerts -storepass changeit | sed -n 's/^Your keystore contains \([0-9][0-9]*\) entr.*$/\1/p')"; \
+    "$keytool" -list -cacerts -storepass changeit -rfc > /tmp/jre-cacerts.pem; \
+    listed="$(grep -c -e '-----BEGIN CERTIFICATE-----' /tmp/jre-cacerts.pem || true)"; \
+    test -n "$expected" && test "$expected" = "$listed" || { echo "cacerts da JRE: o keytool conta '$expected' entradas e a listagem tem '$listed'; a conferência não é confiável." >&2; exit 1; }; \
+    python3 -I /tmp/check_ca_trust.py --reference "$certifi_pem" \
+      --store debian=/etc/ssl/certs/ca-certificates.crt --store jre=/tmp/jre-cacerts.pem \
+      --store-dir capath=/etc/ssl/certs --skip ca-certificates.crt; \
+    rm -f /tmp/jre-cacerts.pem; \
+    mkdir -p /etc/ssl/empiremuse-capath-vazio; \
+    chown root:root /etc/ssl/empiremuse-capath-vazio; \
+    chmod 0755 /etc/ssl/empiremuse-capath-vazio
+
 
 # Sem pip na imagem final: nada instala pacotes em runtime (as dependências vêm do lock, com hash, no estágio python-builder).
 # Tira o pip do Python da imagem base e o ensurepip, que traz uma wheel do pip. O teste no fim derruba o build se o pip
@@ -170,7 +184,8 @@ ENV PATH="/opt/venv/bin:/opt/java/openjdk/bin:$PATH" \
     EMPIREMUSE_VERSION=${EMPIREMUSE_VERSION} \
     EMPIREMUSE_HEALTH_FILE=/tmp/empiremuse.health \
     PYTHONSAFEPATH=1 \
-    SSL_CERT_FILE=/opt/venv/lib/python3.14/site-packages/certifi/cacert.pem
+    SSL_CERT_FILE=/opt/venv/lib/python3.14/site-packages/certifi/cacert.pem \
+    SSL_CERT_DIR=/etc/ssl/empiremuse-capath-vazio
 
 USER 10001:10001
 VOLUME ["/data"]

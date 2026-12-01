@@ -306,22 +306,32 @@ jobs:
             -m empiremuse.site_data --bot-version "0.0.0-rc.0" > site-data.json
           jq -e --arg v "0.0.0-rc.0" '.bot_version == $v and (.slash_commands | length) > 0 and (.prefix_commands | length) > 0' site-data.json > /dev/null
 
-      - name: Smoke da confiança de CAs na imagem (certifi, Debian e JRE como subconjunto)
+      - name: Smoke da confiança de CAs na imagem (certifi, Debian, CApath e JRE)
         if: steps.detect-changes.outputs.needed == 'true'
         run: |
-          # O build já falha se o Debian ou a JRE tiverem raiz fora do certifi; aqui confere o resultado na imagem pronta, sem rede.
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python empiremuse-site-data-check:ci \
-            -I -c "import ssl, certifi; p = ssl.get_default_verify_paths(); assert p.cafile == certifi.where(), (p.cafile, certifi.where()); print('SSL_CERT_FILE e o certifi:', p.cafile)"
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python empiremuse-site-data-check:ci \
-            -I -c "import base64, certifi, hashlib, re; rx = re.compile(r'-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\\s]+?)-----END CERTIFICATE-----'); fps = lambda path: {hashlib.sha256(base64.b64decode(''.join(m.split()))).hexdigest() for m in rx.findall(open(path).read())}; deb = fps('/etc/ssl/certs/ca-certificates.crt'); assert deb and deb <= fps(certifi.where()), len(deb - fps(certifi.where())); print('Debian:', len(deb), 'raizes, todas no certifi')"
+          # O build já falha se o Debian, o CApath ou a JRE tiverem raiz fora do certifi; aqui confere o resultado na imagem pronta, sem rede,
+          # com o PRÓPRIO script (uma fonte só da regra), montado somente leitura.
+          RUN_IMAGE=(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges)
+          "${RUN_IMAGE[@]}" --entrypoint python empiremuse-site-data-check:ci -I -c "
+          import os, ssl, certifi
+          p = ssl.get_default_verify_paths()
+          assert p.cafile == certifi.where(), (p.cafile, certifi.where())
+          assert p.capath == '/etc/ssl/empiremuse-capath-vazio' and not os.listdir(p.capath), (p.capath, os.listdir(p.capath))
+          print('SSL_CERT_FILE e o certifi; SSL_CERT_DIR e um diretório vazio:', p.cafile, p.capath)"
+          CERTIFI="$("${RUN_IMAGE[@]}" --entrypoint python empiremuse-site-data-check:ci -I -c 'import certifi; print(certifi.where())')"
+          "${RUN_IMAGE[@]}" -v "$PWD/scripts/check_ca_trust.py:/check_ca_trust.py:ro" --entrypoint python empiremuse-site-data-check:ci \
+            -I /check_ca_trust.py --reference "$CERTIFI" --store debian=/etc/ssl/certs/ca-certificates.crt \
+            --store-dir capath=/etc/ssl/certs --skip ca-certificates.crt
 
       - name: Smoke TLS real da JRE da imagem (cacerts, lado Lavalink)
         if: steps.detect-changes.outputs.needed == 'true'
         run: |
-          # A JRE da imagem não tem javac: o verificador (scripts/TlsCheck.java) é compilado num JDK Temurin da mesma versão (digest fixo, só
-          # compila) e roda com o java DA IMAGEM, que usa o cacerts dela. Precisa de rede (discord.com e YouTube); 3 tentativas por host.
+          # Este passo precisa de rede externa (discord.com e YouTube): queda de rede vira aviso e só falha se NENHUM host fechar o TLS; falha de
+          # handshake/certificado (raiz que falta no cacerts) reprova na hora. A JRE da imagem não tem javac: o verificador (scripts/TlsCheck.java)
+          # é compilado num JDK Temurin com digest fixo (só compila; --release 17, então a versão do JDK não muda o resultado) e roda com o java
+          # DA IMAGEM, que usa o cacerts dela. Se subir o Temurin da imagem, suba também este pino.
           mkdir -p "$RUNNER_TEMP/tlscheck"
-          docker run --rm -v "$PWD/scripts:/src:ro" -v "$RUNNER_TEMP/tlscheck:/out" \
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/scripts:/src:ro" -v "$RUNNER_TEMP/tlscheck:/out" \
             eclipse-temurin:25.0.5_8-jdk-resolute@sha256:1ba05eab8e59bad9cbc9c6294b5c4a1d71150cfd00a5cdf04e67bb36a0a10916 \
             javac --release 17 -d /out /src/TlsCheck.java
           docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -v "$RUNNER_TEMP/tlscheck:/tlscheck:ro" \
