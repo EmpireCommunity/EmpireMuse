@@ -747,6 +747,14 @@ def test_the_radio_skin_select_offers_no_retired_look(target):
     assert values == ["text", "black", "white"]
 
 
+@pytest.mark.parametrize("target", ["all", f"{skins_view.RADIO_PREFIX}{BOT_A}"])
+def test_the_radio_skin_select_marks_the_default_like_the_player_select(target):
+    options = skins_view.radio_skin_options(Bot({}), TR, _replace(INITIAL, target=target))
+
+    marked = [o.value for o in options if o.description.startswith(TR("skin.default"))]
+    assert marked == [skins_view.DEFAULT_RADIO_LOOK]
+
+
 def _view(choices: Choices = CHOICES) -> skins_view.SkinsView:
     return skins_view.SkinsView(bot=Bot({}), author_id=900, tr=TR, choices=choices, initial=INITIAL)
 

@@ -62,7 +62,11 @@ class FormShape:
         self.numbers: frozenset[str] = frozenset(numbers)
 
 
-_SKINS: Shape = {"skins": None, "skins_estaticas": None}
+_SKINS: Shape = {
+    "skins": None,
+    "skins_estaticas": None,
+    "skin_names": {"id": None, "names": {"locale": None, "name": None}},  # aditivo: o nome de exibição de cada id
+}
 _COUNTED: Shape = {"total": None, "maximo": None, "ilimitado": None, "cheio": None}
 
 _REGISTRY: Mapping[str, Mapping[str, FormShape]] = {

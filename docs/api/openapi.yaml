@@ -3406,6 +3406,37 @@ components:
           type: array
           items:
             type: string
+        skin_names:
+          type: array
+          description: >-
+            Aditivo: o nome de exibição de cada id de `skins` e `skins_estaticas` (uma entrada por id, sem repetir), em
+            `en-US` e `pt-BR`, os mesmos do `/skins`. As skins do EmpireMuse têm nome do catálogo; as Clássicas repetem o id.
+            Só para exibir: o valor enviado na escrita continua o `id`. Um cliente que não conhece o campo segue usando o id.
+          items:
+            $ref: "#/components/schemas/SkinName"
+    SkinName:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - names
+      properties:
+        id:
+          type: string
+        names:
+          type: array
+          description: Um nome por idioma (hoje `en-US` e `pt-BR`, nessa ordem); um idioma novo entra como mais um item.
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - locale
+              - name
+            properties:
+              locale:
+                type: string
+              name:
+                type: string
     Playlist:
       type: object
       additionalProperties: false

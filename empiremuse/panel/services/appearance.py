@@ -21,10 +21,12 @@ from empiremuse.panel.services.base import (
     SettingsForm,
     first,
     flag,
+    panel_i18n,
     panel_translator,
 )
 from empiremuse.panel.services.player import active_player, guild_players
 from empiremuse.rules import limits
+from empiremuse.rules.i18n import REQUIRED_LOCALES, Translator
 from empiremuse.rules.settings import allowed_names
 from empiremuse.rules.skins import (
     JUKEBOX_SKINS,
@@ -57,17 +59,36 @@ def allowed_static_skins(bot: Any) -> tuple[str, ...]:
     return _offered(allowed_names(bot.player_static_skins, bot.config["IGNORE_STATIC_SKINS"]))
 
 
-def skin_names(pool: Any) -> dict[str, str]:
-    """Nome de exibição das skins do EmpireMuse (``id -> nome`` no idioma do painel); as Clássicas mostram o id."""
-    tr = panel_translator(pool)
+def _names(tr: Translator) -> dict[str, str]:
     return {entry.id: tr(entry.name_key) for entry in JUKEBOX_SKINS}
 
 
+def skin_names(pool: Any) -> dict[str, str]:
+    """Nome de exibição das skins do EmpireMuse (``id -> nome`` no idioma do painel); as Clássicas mostram o id."""
+    return _names(panel_translator(pool))
+
+
+def offered_skin_names(pool: Any, ids: tuple[str, ...]) -> list[dict[str, Any]]:
+    """``[{id, names: [{locale, name}]}]`` de cada skin oferecida, em ``en-US`` e ``pt-BR``: os nomes do ``/skins`` (o do
+    catálogo nas do EmpireMuse; o id nas Clássicas). Só para exibir: o valor gravado continua o ``id``."""
+    i18n = panel_i18n(pool)
+    names = {locale: _names(i18n.for_locale(locale)) for locale in REQUIRED_LOCALES}
+    return [
+        {
+            "id": skin_id,
+            "names": [{"locale": locale, "name": by_id.get(skin_id, skin_id)} for locale, by_id in names.items()],
+        }
+        for skin_id in dict.fromkeys(ids)
+    ]
+
+
 def _skin_extras(ctx: FormContext) -> dict[str, Any]:
+    skins, static = allowed_skins(ctx.bot), allowed_static_skins(ctx.bot)
     return {
-        "skins": allowed_skins(ctx.bot),
-        "skins_estaticas": allowed_static_skins(ctx.bot),
+        "skins": skins,
+        "skins_estaticas": static,
         "nomes_skins": skin_names(ctx.pool),
+        "skin_names": offered_skin_names(ctx.pool, skins + static),
     }
 
 
