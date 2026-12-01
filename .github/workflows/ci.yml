@@ -331,7 +331,7 @@ jobs:
           # é compilado num JDK Temurin com digest fixo (só compila; --release 17, então a versão do JDK não muda o resultado) e roda com o java
           # DA IMAGEM, que usa o cacerts dela. Se subir o Temurin da imagem, suba também este pino.
           mkdir -p "$RUNNER_TEMP/tlscheck"
-          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/scripts:/src:ro" -v "$RUNNER_TEMP/tlscheck:/out" \
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -u "$(id -u):$(id -g)" -v "$PWD/scripts:/src:ro" -v "$RUNNER_TEMP/tlscheck:/out" \
             eclipse-temurin:25.0.5_8-jdk-resolute@sha256:1ba05eab8e59bad9cbc9c6294b5c4a1d71150cfd00a5cdf04e67bb36a0a10916 \
             javac --release 17 -d /out /src/TlsCheck.java
           docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -v "$RUNNER_TEMP/tlscheck:/tlscheck:ro" \
