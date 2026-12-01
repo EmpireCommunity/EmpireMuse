@@ -192,6 +192,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except PemError as error:
         sys.stderr.write(f"Leitura PEM recusada: {error}\n")
         return 2
+    except OSError as error:  # arquivo inexistente ou ilegível (referência, repositório, conf): não é "raiz a mais", é falha de leitura
+        sys.stderr.write(f"Falha de leitura de {error.filename or '?'}: {type(error).__name__}\n")
+        return 2
 
 
 if __name__ == "__main__":

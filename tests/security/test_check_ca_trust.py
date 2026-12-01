@@ -148,3 +148,14 @@ def test_arquivo_ilegivel_no_diretorio_falha_fechado_e_link_quebrado_nao(
 
     monkeypatch.setattr(Path, "read_text", negado)
     assert check.main(argumentos) == 2
+
+
+@pytest.mark.parametrize("quem", ["referencia", "repositorio"])
+def test_arquivo_inexistente_sai_com_2_e_nao_com_1(tmp_path: Path, quem: str) -> None:
+    inexistente = tmp_path / "nao-existe.pem"
+    if quem == "referencia":
+        argumentos = ["--reference", str(inexistente), "--store", f"x={_store(tmp_path, BLOCKS[1])}"]
+    else:
+        argumentos = ["--reference", certifi.where(), "--store", f"x={inexistente}"]
+
+    assert check.main(argumentos) == 2
