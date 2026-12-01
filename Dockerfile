@@ -90,45 +90,30 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends tini ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
-# Desconfiar das raízes emSign C1 e ECC C3, removidas do certifi 2026.10.23 (a "emSign Root CA - G1" segue confiável,
-# como no certifi); remover quando o ca-certificates do Debian desconfiar delas. Os grep derrubam o build se um
-# ca-certificates futuro renomear ou tirar as linhas (o repositório apt não é fixado): sem eles, o sed não trocaria nada e as
-# raízes voltariam a ser confiáveis em silêncio. Se quebrar por isso, confira se o Debian já as desconfia e tire o bloco.
-RUN sed -i \
-      -e 's|^mozilla/emSign_Root_CA_-_C1.crt$|!&|' \
-      -e 's|^mozilla/emSign_ECC_Root_CA_-_C3.crt$|!&|' \
-      /etc/ca-certificates.conf && \
-    grep -qxF "!mozilla/emSign_Root_CA_-_C1.crt" /etc/ca-certificates.conf && \
-    grep -qxF "!mozilla/emSign_ECC_Root_CA_-_C3.crt" /etc/ca-certificates.conf && \
-    update-ca-certificates --fresh
-
 # Copiar JRE 25 oficial do Eclipse Temurin (apenas /opt/java/openjdk)
 COPY --from=jre-stage /opt/java/openjdk /opt/java/openjdk
-
-# O Temurin 25.0.5 já não confia, no cacerts da JRE, nas raízes emSign que o certifi travado não tem (C1, ECC C3 e ECC G3; só a
-# "emSign Root CA - G1" fica, como no certifi). Este passo garante que continua assim, e falha fechado: a listagem do cacerts tem
-# de funcionar (keytool e caminho), a G1 tem de aparecer (prova que a listagem está completa) e nenhuma das três raízes pode
-# aparecer. Confere as impressões digitais SHA-256, não os aliases, que podem ser renomeados. Se um Temurin futuro voltar a
-# confiar nelas, remova-as com `keytool -delete -cacerts -storepass changeit -alias <alias>`.
-# "changeit" é a senha pública e padrão do cacerts, não um segredo.
-RUN set -e; \
-    store="$(/opt/java/openjdk/bin/keytool -list -cacerts -storepass changeit)"; \
-    printf '%s\n' "$store" | grep -qF "40:F6:AF:03:46:A9:9A:A1:CD:1D:55:5A:4E:9C:CE:62:C7:F9:63:46:03:EE:40:66:15:83:3D:C8:C8:D0:03:67" || \
-      { echo "cacerts da JRE sem a emSign Root CA - G1: a listagem não é confiável." >&2; exit 1; }; \
-    for entry in \
-      "emSign Root CA - C1=12:56:09:AA:30:1D:A0:A2:49:B9:7A:82:39:CB:6A:34:21:6F:44:DC:AC:9F:39:54:B1:42:92:F2:E8:C8:60:8F" \
-      "emSign ECC Root CA - C3=BC:4D:80:9B:15:18:9D:78:DB:3E:1D:8C:F4:F9:72:6A:79:5D:A1:64:3C:A5:F1:35:8E:1D:DB:0E:DC:0D:7E:B3" \
-      "emSign ECC Root CA - G3=86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B"; do \
-      if printf '%s\n' "$store" | grep -qF "${entry#*=}"; then \
-        echo "A JRE voltou a confiar na raiz ${entry%%=*} (${entry#*=}): remova-a do cacerts (keytool -delete)." >&2; exit 1; \
-      fi; \
-    done
 
 # Copiar os binários do Lavalink validados
 COPY --from=lavalink-downloader /opt/lavalink /opt/lavalink
 
 # Copiar o ambiente virtual de dependências Python
 COPY --from=python-builder /opt/venv /opt/venv
+
+# Confiança de CAs: o certifi do lock é a referência. O ca-certificates do Debian (apt, sem versão fixa) e o cacerts da JRE só podem
+# confiar em raízes que o certifi também tem (conferido por impressão digital SHA-256, não por nome). No Debian, o que o certifi não
+# tem é desativado em /etc/ca-certificates.conf antes de regenerar o repositório; a conferência final falha o build se sobrar
+# qualquer raiz a mais no Debian ou na JRE (para a JRE, remova-a com `keytool -delete -cacerts -storepass changeit -alias <alias>`).
+# "changeit" é a senha pública e padrão do cacerts, não um segredo. Python e o resto da imagem usam o certifi via SSL_CERT_FILE (ENV abaixo).
+# A lista vazia ou ilegível (keytool quebrado) também derruba o build (script/check_ca_trust.py, saída 2).
+RUN --mount=type=bind,source=scripts/check_ca_trust.py,target=/tmp/check_ca_trust.py \
+    set -e; \
+    certifi_pem="$(/opt/venv/bin/python -I -c 'import certifi; print(certifi.where())')"; \
+    python3 /tmp/check_ca_trust.py --reference "$certifi_pem" --prune-conf /etc/ca-certificates.conf --certs-dir /usr/share/ca-certificates; \
+    update-ca-certificates --fresh; \
+    /opt/java/openjdk/bin/keytool -list -cacerts -storepass changeit -rfc > /tmp/jre-cacerts.pem; \
+    python3 /tmp/check_ca_trust.py --reference "$certifi_pem" \
+      --store debian=/etc/ssl/certs/ca-certificates.crt --store jre=/tmp/jre-cacerts.pem; \
+    rm -f /tmp/jre-cacerts.pem
 
 # Sem pip na imagem final: nada instala pacotes em runtime (as dependências vêm do lock, com hash, no estágio python-builder).
 # Tira o pip do Python da imagem base e o ensurepip, que traz uma wheel do pip. O teste no fim derruba o build se o pip
@@ -184,7 +169,8 @@ ENV PATH="/opt/venv/bin:/opt/java/openjdk/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     EMPIREMUSE_VERSION=${EMPIREMUSE_VERSION} \
     EMPIREMUSE_HEALTH_FILE=/tmp/empiremuse.health \
-    PYTHONSAFEPATH=1
+    PYTHONSAFEPATH=1 \
+    SSL_CERT_FILE=/opt/venv/lib/python3.14/site-packages/certifi/cacert.pem
 
 USER 10001:10001
 VOLUME ["/data"]
