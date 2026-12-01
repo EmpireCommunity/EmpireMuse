@@ -1,6 +1,6 @@
-"""A skin efetiva no painel da rádio 24 h (skins 2.3, S7): a da rádio, senão a de todas as rádios do servidor, senão o Retrato
-preto (``rules/skins.radio_look``); as ``portrait_*`` saem no Retrato, as ``black``/``white`` no visor e a ``text`` em texto, sem desenho. Só fakes; os
-desenhos são trocados por gravadores (o PNG de cada um tem os seus próprios testes)."""
+"""A skin efetiva no painel da rádio 24 h (skins 2.3, S7): a da rádio, senão a de todas as rádios do servidor, senão a Rádio
+Texto (``rules/skins.radio_look``); as ``portrait_*`` valem como ``black``/``white`` e saem no visor, e a ``text`` sai em texto, sem
+desenho. Só fakes; o visor é trocado por um gravador (o PNG dele tem os seus próprios testes)."""
 
 from __future__ import annotations
 
@@ -25,21 +25,15 @@ def bot_with(radio_skin):
 
 @pytest.fixture
 def drawn(monkeypatch):
-    """O que cada desenho recebeu: ``("portrait", skin)`` ou ``("visor", skin)``."""
+    """O que o visor recebeu: ``("visor", skin)``."""
     from empiremuse.utils.radio import visor
-    from empiremuse.utils.render.cards import radio_portrait
 
     seen = []
-
-    def portrait(card, tr):
-        seen.append(("portrait", card.skin))
-        return b"png"
 
     def visor_png(snapshot, tr, *, custom=False):
         seen.append(("visor", snapshot.skin))
         return b"png"
 
-    monkeypatch.setattr(radio_portrait, "render_portrait", portrait)
     monkeypatch.setattr(visor, "render_snapshot", visor_png)
     return seen
 
@@ -100,9 +94,9 @@ async def test_the_text_skin_sends_the_panel_without_drawing(drawn):
 
 
 def test_every_radio_look_has_a_drawing():
-    """Uma skin nova da rádio no registro sem desenho próprio sairia calada no visor da skin gravada."""
-    from empiremuse.rules.skins import LEGACY_RADIO_SKINS, RADIO_LOOKS
-    from empiremuse.utils.radio.discord_ports import PORTRAIT_LOOKS
+    """Uma skin nova da rádio no registro sem desenho próprio (nem apelido para um) sairia calada no visor da skin gravada."""
+    from empiremuse.rules.skins import LEGACY_RADIO_SKINS, RADIO_LOOK_ALIASES, RADIO_LOOKS
     from empiremuse.utils.radio.panel import TEXT_LOOKS
 
-    assert set(RADIO_LOOKS) == PORTRAIT_LOOKS | set(LEGACY_RADIO_SKINS) | TEXT_LOOKS
+    assert set(RADIO_LOOKS) == set(RADIO_LOOK_ALIASES) | set(LEGACY_RADIO_SKINS) | TEXT_LOOKS
+    assert set(RADIO_LOOK_ALIASES.values()) <= set(LEGACY_RADIO_SKINS)

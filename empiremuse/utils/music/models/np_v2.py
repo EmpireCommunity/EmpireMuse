@@ -184,12 +184,7 @@ async def render(
     if req.interaction is not None:
         await defer(req.interaction)  # antes do primeiro I/O (leitura do banco, disco): o prazo da interação é de 3 s
     try:
-        settings = card_facts.CardSettings(
-            skin=skin.name,
-            theme="black",
-            locale=str(getattr(self.tr, "locale", "pt-BR")),
-            disc_motion=await disc_motion(self, fresh=redraw),
-        )
+        settings = card_facts.CardSettings(disc_motion=await disc_motion(self, fresh=redraw))
         spec = card_facts.build(self, settings)
         picked = await pick(self, spec, station_logo, self.bot.config["COVER_HOSTS"], sent_name(self))
         if card_facts.build(self, settings) != spec:

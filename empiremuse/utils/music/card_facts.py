@@ -1,65 +1,22 @@
-"""Os fatos que o disco da Jukebox C usa (``CardSpec``, contrato §1) lidos do player, mais as regras puras da barra em
-texto da opção C (o segmento e o intervalo de atualização).
+"""Os fatos que o disco da Jukebox C usa (``CardSpec``) lidos do player, mais as regras puras da barra em texto da opção C
+(o segmento e o intervalo de atualização).
 
 - ``build(player, settings)`` é síncrono, sem ``await`` e sem I/O: lê o player, o modo rádio pela cópia imutável
   ``JukeboxRadio.view(player)`` (nunca ``player.radio_mode``) e devolve o ``CardSpec`` já selado (``rules.card.seal``).
 - **Call privada:** um ponto só, ``jukebox_panel.player_hides_details``: oculta numa call privada (ou sem call conhecida),
   salvo com o player no chat de texto da própria call.
-- **Estação do servidor (S):** pela cópia ``JukeboxRadio.station_view(player)`` (J2b); a faixa que veio da estação sai
-  com ``By.STATION`` (sem quem pediu).
-- **Nada que envelhece:** a posição só entra na pausa (``paused_at_s``); o tempo vivo vai ao embed como ``<t:…:R>``.
 - **Texto de fora:** todo campo passa pelos construtores de ``rules.card`` (``external_text(markdown=False)`` no teto).
 """
 
 from __future__ import annotations
 
 import math
-from itertools import islice
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
-from empiremuse.rules.card import (
-    QUEUE_FACTS_MAX,
-    RENDER_VERSION,
-    UNKNOWN_SOURCE,
-    By,
-    CardItem,
-    CardRadio,
-    CardSpec,
-    CardState,
-    CardTrack,
-    make_item,
-    make_radio,
-    make_station,
-    make_track,
-    motion_allowed,
-    seal,
-)
+from empiremuse.rules.card import CardSpec, CardState, make_radio, make_track, motion_allowed, seal
 from empiremuse.rules.skins import disc_motion_on
-from empiremuse.utils.jukebox_panel import player_hides_details, player_voice_channel
+from empiremuse.utils.jukebox_panel import player_hides_details
 from empiremuse.utils.music.cover_fetch import cover_url
-
-# A sigla fixa da fonte (``sourceName`` do Lavalink); o que não está aqui vira ``WEB``.
-SOURCE_CODES = {
-    "youtube": "YT",
-    "soundcloud": "SC",
-    "spotify": "SP",
-    "applemusic": "AM",
-    "deezer": "DZ",
-    "tidal": "TD",
-    "bandcamp": "BC",
-    "twitch": "TW",
-}
-
-FLAG_AUTOPLAY = "autoplay"
-FLAG_NIGHTCORE = "nightcore"
-FLAG_ALWAYS_ON = "24_7"
-FLAG_RESTRICTED = "restrict"
-FLAG_REPEAT_TRACK = "repeat_track"
-FLAG_REPEAT_QUEUE = "repeat_queue"
-
-QUEUE_KIND_QUEUE = "queue"
-QUEUE_KIND_RECOMMENDED = "recommended"
-QUEUE_KIND_EMPTY = "empty"
 
 # Barra em texto do embed (opção C das respostas do Alicerce): N = 15 s, 12 segmentos, edição só quando o segmento muda.
 TEXT_BAR_SEGMENTS = 12
@@ -68,42 +25,19 @@ TEXT_BAR_PLAYERS_PER_SECOND = 5  # players tocando no bot por segundo de interva
 
 AUTHOR_MAX = 256  # autor do embed
 
-Translate = Callable[..., str]
-
 
 class CardSettings(NamedTuple):
-    """O que vem da configuração, não do player: a skin já resolvida (registro), o tema dela, o idioma e o valor gravado
-    da animação do disco (``None`` = ligada)."""
+    """O que vem da configuração, não do player: o valor gravado da animação do disco (``None`` = ligada)."""
 
-    skin: str
-    theme: str
-    locale: str
     disc_motion: object = None
-    scale: int = 1
 
 
 # ---------------------------------------------------------------------- montagem
 
 
-def _jukebox(player: Any) -> Any:
-    return getattr(getattr(getattr(getattr(player, "bot", None), "pool", None), "radio", None), "jukebox", None)
-
-
 def _radio_view(player: Any) -> Any:
-    jukebox = _jukebox(player)
+    jukebox = getattr(getattr(getattr(getattr(player, "bot", None), "pool", None), "radio", None), "jukebox", None)
     return jukebox.view(player) if jukebox is not None else None
-
-
-def _station_view(player: Any) -> Any:
-    read = getattr(_jukebox(player), "station_view", None)
-    return read(player) if read is not None else None
-
-
-def _member_name(player: Any, member_id: object) -> str:
-    if not str(member_id).isdigit():
-        return ""
-    member = player.guild.get_member(int(str(member_id)))
-    return member.display_name if member is not None else ""
 
 
 def _seconds(ms: object) -> Optional[int]:
@@ -123,78 +57,6 @@ def _state(player: Any, view: Any) -> CardState:
     return CardState.STREAM if current.is_stream else CardState.PLAYING
 
 
-def _track(player: Any, current: Any, from_station: bool) -> CardTrack:
-    by = By.STATION if from_station else By.RECOMMENDED if current.autoplay else By.MEMBER
-    return make_track(
-        title=current.single_title,
-        artists=current.authors_string,
-        origin=current.album_name or current.playlist_name or "",
-        source=SOURCE_CODES.get(str(current.info.get("sourceName", "")), UNKNOWN_SOURCE),
-        duration_s=None if current.is_stream else _seconds(current.duration),
-        requester=_member_name(player, current.requester) if by is By.MEMBER else "",
-        by=by,
-    )
-
-
-def _item(player: Any, track: Any) -> CardItem:
-    return make_item(
-        title=track.single_title,
-        artists=track.authors_string,
-        duration_s=None if track.is_stream else _seconds(track.duration),
-        requester="" if track.autoplay else _member_name(player, track.requester),
-    )
-
-
-def _head(player: Any, tracks: Any) -> tuple[int, tuple[CardItem, ...]]:
-    """O total e só as primeiras ``QUEUE_FACTS_MAX`` faixas: a fila inteira nunca é copiada."""
-    return len(tracks), tuple(_item(player, t) for t in islice(tracks, QUEUE_FACTS_MAX))
-
-
-def _queue(player: Any) -> tuple[str, int, tuple[CardItem, ...]]:
-    queue = getattr(player, "queue", ())
-    if queue:
-        return QUEUE_KIND_QUEUE, *_head(player, queue)
-    recommended = getattr(player, "queue_autoplay", ()) if getattr(player, "autoplay", False) else ()
-    if recommended:
-        return QUEUE_KIND_RECOMMENDED, *_head(player, recommended)
-    return QUEUE_KIND_EMPTY, 0, ()
-
-
-def _flags(player: Any) -> frozenset[str]:
-    loop = getattr(player, "loop", False)
-    candidates = {
-        FLAG_AUTOPLAY: getattr(player, "autoplay", False),
-        FLAG_NIGHTCORE: getattr(player, "nightcore", False),
-        FLAG_ALWAYS_ON: getattr(player, "keep_connected", False),
-        FLAG_RESTRICTED: getattr(player, "restrict_mode", False),
-        FLAG_REPEAT_TRACK: loop == "current",
-        FLAG_REPEAT_QUEUE: loop == "queue",
-    }
-    return frozenset(flag for flag, on in candidates.items() if on is True)
-
-
-def _place(player: Any, node_id: object, locale: str) -> str:
-    tree = getattr(getattr(getattr(player.bot, "pool", None), "radio", None), "locations", None)
-    node = tree.node(node_id) if tree is not None and node_id else None
-    return tree.label(node, locale) if node is not None else ""
-
-
-def _radio(player: Any, view: Any, locale: str) -> CardRadio:
-    vote = view.vote
-    return make_radio(
-        name=view.name,
-        title=view.title,
-        country=view.country,
-        place=_place(player, view.place_node, locale),
-        codec=view.codec,
-        bitrate=view.bitrate,
-        attempt=view.attempt,
-        on_air=view.on_air,
-        vote=(vote.votes, vote.needed) if vote is not None else None,
-        logo_key=view.uuid or None,
-    )
-
-
 def _cover(current: Any) -> Optional[str]:
     if current is None:
         return None  # modo rádio e ocioso: o rótulo é o logo, nunca uma busca
@@ -203,36 +65,16 @@ def _cover(current: Any) -> Optional[str]:
 
 
 def build(player: Any, settings: CardSettings) -> CardSpec:
-    """O ``CardSpec`` do player agora: síncrono, sem I/O. A skin projeta depois (``project``) o que desenha."""
+    """O ``CardSpec`` do player agora: síncrono, sem I/O."""
     view = _radio_view(player)
-    station = _station_view(player) if view is None else None
     state = _state(player, view)
-    voice = player_voice_channel(player)
     current = getattr(player, "current", None) if view is None else None
-    queue_kind, queue_total, queue = _queue(player)
-    paused_at = _seconds(getattr(player, "position", None)) if state is CardState.PAUSED else None
     spec = CardSpec(
-        skin=settings.skin,
-        theme=settings.theme,
-        scale=max(1, int(settings.scale)),
-        render_version=RENDER_VERSION,
-        locale=settings.locale,
         state=state,
         hidden=player_hides_details(player),
-        track=_track(player, current, station is not None and station.playing) if current is not None else None,
+        track=make_track(title=current.single_title) if current is not None else None,
         cover=_cover(current),
-        paused_at_s=paused_at if current is not None and not current.is_stream else None,
-        queue_total=queue_total,
-        queue=queue,
-        queue_kind=queue_kind,
-        session_played=len(getattr(player, "played", ())),
-        flags=_flags(player),
-        repeat_left=int(getattr(current, "track_loops", 0) or 0) if current is not None else 0,
-        volume=int(getattr(player, "volume", 100)),
-        bot_name=getattr(getattr(player.guild, "me", None), "display_name", ""),
-        voice_name=getattr(voice, "name", ""),
-        radio=_radio(player, view, settings.locale) if view is not None else None,
-        station=make_station(name=station.name, kind=station.kind) if station is not None else None,
+        radio=make_radio(name=view.name, logo_key=view.uuid or None) if view is not None else None,
         motion=motion_allowed(disc_motion_on(settings.disc_motion), state),
     )
     return seal(spec)

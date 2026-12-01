@@ -6,7 +6,7 @@ reexportados aqui, para quem confere o orçamento ler um arquivo só.
 
 from __future__ import annotations
 
-from empiremuse.rules.card import DEGRADE_AT, QUEUE_FACTS_MAX, RENDER_VERSION
+from empiremuse.rules.card import DEGRADE_AT, RENDER_VERSION
 
 RENDER_SLOTS = 1  # uma vaga de desenho no processo, para os players dos 5 bots e o visor da rádio 24 h
 SLOT_WAIT_S = 10.0  # espera pela vaga acima disto = ``RenderBusy``
@@ -17,7 +17,6 @@ PNG_COMPRESS_LEVEL = 6  # nunca ``optimize=True`` (cerca de 5× mais CPU por alg
 __all__ = [
     "DEGRADE_AT",
     "PNG_COMPRESS_LEVEL",
-    "QUEUE_FACTS_MAX",
     "RENDER_SLOTS",
     "RENDER_VERSION",
     "SLOT_WAIT_S",
