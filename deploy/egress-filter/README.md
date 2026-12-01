@@ -17,7 +17,7 @@ Esta pasta é a **fase 1: só o repositório e a prova em CI**. Instalar no host
 | `egress-vars.nft.example` | Variáveis: uid do bot, portas locais permitidas, porta fixa do relay, modo (enforça ou observa). |
 | `empiremuse-egress-filter.service` | Carrega e mantém a tabela antes do bot; parar o serviço remove a tabela (rollback). |
 | `check-egress-filter.sh` | Confere que a tabela existe com as regras; usado no `ExecStartPre` do bot (falha fechada). |
-| `test/` | A prova (`run-tests.sh`): netns descartáveis, o mesmo arquivo de regras, clientes Python e Java. |
+| `test/` | A prova (`run-tests.bash`): netns descartáveis, o mesmo arquivo de regras, clientes Python e Java. |
 
 ## Regras (resumo)
 
@@ -49,7 +49,7 @@ o socket do updater (Unix, fora do filtro). O bot **não** disca para a rede `17
 
 1. Descubra que o bot realmente precisa dela (`ss -tnp` filtrando o cgroup da unit, em modo observação por um dia, e leia o log `empiremuse-egress`).
 2. Acrescente **IP exato e porta** em `empiremuse-egress.nft` (nunca uma faixa nem a rede inteira) e uma variável em `egress-vars.nft.example`.
-3. Acrescente o caso permitido **e** o caso vizinho negado (outra porta no mesmo IP) em `test/run-tests.sh`. A prova roda no CI.
+3. Acrescente o caso permitido **e** o caso vizinho negado (outra porta no mesmo IP) em `test/run-tests.bash`. A prova roda no CI.
 4. Justifique no PR: tudo que o bot alcança, o Lavalink também alcança.
 
 ## Instalação no host (produção: só com o OK explícito do dono)
@@ -70,14 +70,14 @@ Proposta, a executar depois do merge da fase 1; cada passo com verificação e r
 **Rollback** (cada passo é independente): `systemctl disable --now empiremuse-egress-filter` (a unit remove a tabela `inet empiremuse_egress`; nada mais) e,
 se o passo 4 foi aplicado, retirar as três propriedades da unit do bot e reiniciá-lo. Sem a tabela e sem as propriedades, o bot volta ao estado de antes.
 
-## A prova (`test/run-tests.sh`)
+## A prova (`test/run-tests.bash`)
 
 Roda **só dentro de namespaces de rede criados pelo script** (nenhuma regra toca a rede do host nem do runner): o netns `H` (o "host": filtro e clientes) e o netns `R`
 (o "resto do mundo", dono de todos os destinos), ligados por veth. Cobre, para o uid do bot, Python (socket, asyncio e urllib) e Java (`Socket`, `HttpClient`,
 `HttpURLConnection`): IP literal (decimal, hexadecimal, octal e forma curta), nome em `/etc/hosts` que resolve para interno, redirecionamento de público para interno, userinfo,
 IPv4 mapeado, IPv6, o IP local do host (o caso `fib local`), UDP, broadcast e multicast; os permitidos exatos; e os controles (sem o filtro tudo é alcançável; outro uid não
 é afetado; a resposta a uma conexão que chega passa; `check-egress-filter.sh` reprova sem a tabela e no modo observação com `--enforce`; `relay_port = 0` sem exceção).
-Rodar localmente: como root, `JAVA_BIN=... JAVA_CLASSES=... deploy/egress-filter/test/run-tests.sh` (veja o cabeçalho do script).
+Rodar localmente: como root, `JAVA_BIN=... JAVA_CLASSES=... deploy/egress-filter/test/run-tests.bash` (veja o cabeçalho do script).
 
 ## Limites
 

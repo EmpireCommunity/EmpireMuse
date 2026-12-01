@@ -6,16 +6,17 @@ set -eu
 enforce=0
 if [ "${1:-}" = "--enforce" ]; then enforce=1; shift; fi
 uid="${1:-10001}"
-table="inet empiremuse_egress"
+family="inet"
+table="empiremuse_egress"
 
 fail() { echo "filtro de saída: $1" >&2; exit 1; }
 
-chain="$(nft list chain $table output 2>/dev/null)" || fail "a tabela $table não existe; o bot não sobe sem ela"
+chain="$(nft list chain "$family" "$table" output 2>/dev/null)" || fail "a tabela $family $table não existe; o bot não sobe sem ela"
 for pattern in "meta skuid != $uid accept" "ct state established,related accept" "fib daddr type local" "ip daddr @deny4" "ip6 daddr @deny6"; do
     printf '%s\n' "$chain" | grep -qF -- "$pattern" || fail "regra ausente: $pattern"
 done
 for set in deny4 deny6; do
-    nft list set $table "$set" 2>/dev/null | grep -q "elements" || fail "o conjunto $set está vazio ou ausente"
+    nft list set "$family" "$table" "$set" 2>/dev/null | grep -q "elements" || fail "o conjunto $set está vazio ou ausente"
 done
 if printf '%s\n' "$chain" | grep -qF "jump deny_observe"; then
     [ "$enforce" -eq 0 ] || fail "MODO OBSERVAÇÃO (deny_observe) ativo, e o início exige o modo que derruba"

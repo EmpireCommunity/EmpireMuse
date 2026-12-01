@@ -57,7 +57,9 @@ def main() -> str:
             return udp(args[0], int(args[1]), mode == "udp")
         if mode == "http":
             return http(args[0])
-    except OSError, TimeoutError, ValueError:
+    except OSError:  # inclui TimeoutError e ConnectionError
+        return "BLOCKED"
+    except ValueError:
         return "BLOCKED"
     return "BLOCKED"
 

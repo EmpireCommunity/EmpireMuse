@@ -40,7 +40,7 @@ jobs:
           cp deploy/egress-filter/egress-vars.nft.example "$RUNNER_TEMP/etc/egress-vars.nft"
           sudo unshare -n nft -c -I "$RUNNER_TEMP/etc" -f deploy/egress-filter/empiremuse-egress.nft
           sh -n deploy/egress-filter/check-egress-filter.sh
-          bash -n deploy/egress-filter/test/run-tests.sh
+          bash -n deploy/egress-filter/test/run-tests.bash
 
       - name: Compilar o cliente Java (JDK do runner)
         run: |
@@ -51,4 +51,4 @@ jobs:
           echo "JAVA_CLASSES=$RUNNER_TEMP/egress-java" >> "$GITHUB_ENV"
 
       - name: Rodar a prova (netns descartáveis; o mesmo arquivo de regras de produção)
-        run: sudo -E env "PATH=$PATH" bash deploy/egress-filter/test/run-tests.sh
+        run: sudo env "PATH=$PATH" "JAVA_BIN=$JAVA_BIN" "JAVA_CLASSES=$JAVA_CLASSES" bash deploy/egress-filter/test/run-tests.bash

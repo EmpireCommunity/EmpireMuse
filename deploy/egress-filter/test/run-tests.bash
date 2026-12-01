@@ -219,13 +219,15 @@ PIDS+=($!)
 sleep 1
 got="$(in_r python3 "$CLIENT_PY" tcp 10.200.0.1 6006 2>/dev/null | tail -1)"
 check "resposta do uid do bot a conexão que chega (ct established)" allow "$got"
-if in_h "$CHECK" --enforce "$BOT_UID" > /dev/null 2>&1; then
+if out="$(in_h sh "$CHECK" --enforce "$BOT_UID" 2>&1)"; then
     check "check-egress-filter.sh com a tabela" allow OK
 else
     check "check-egress-filter.sh com a tabela" allow FALHA
+    echo "    saída do check: $out"
+    in_h nft list chain inet empiremuse_egress output | sed 's/^/    | /'
 fi
 in_h nft delete table inet empiremuse_egress
-if in_h "$CHECK" --enforce "$BOT_UID" > /dev/null 2>&1; then
+if in_h sh "$CHECK" --enforce "$BOT_UID" > /dev/null 2>&1; then
     check "check-egress-filter.sh SEM a tabela reprova" deny OK
 else
     check "check-egress-filter.sh SEM a tabela reprova" deny BLOCKED
@@ -247,12 +249,12 @@ if [ "${packets:-0}" -gt 0 ]; then
 else
     check "observação: contador do deny4 > 0" allow FALHA
 fi
-if in_h "$CHECK" "$BOT_UID" > /dev/null 2>&1; then
+if in_h sh "$CHECK" "$BOT_UID" > /dev/null 2>&1; then
     check "check aceita o modo observação sem --enforce" allow OK
 else
     check "check aceita o modo observação sem --enforce" allow FALHA
 fi
-if in_h "$CHECK" --enforce "$BOT_UID" > /dev/null 2>&1; then
+if in_h sh "$CHECK" --enforce "$BOT_UID" > /dev/null 2>&1; then
     check "check --enforce reprova o modo observação" deny OK
 else
     check "check --enforce reprova o modo observação" deny BLOCKED
