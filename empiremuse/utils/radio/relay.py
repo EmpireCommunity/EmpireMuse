@@ -17,6 +17,7 @@ como referência nova, e transforma ``icy-name`` em autor (SSRF e texto sem filt
 from __future__ import annotations
 
 import asyncio
+import errno
 import hmac
 import logging
 import re
@@ -47,6 +48,12 @@ from empiremuse.utils.radio.stream_client import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class RelayStartError(RuntimeError):
+    """A porta FIXA do relay não abriu (ocupada, sem permissão...). Nunca cai para uma efêmera: um processo local que ocupasse a porta antes
+    poderia servir áudio ao Lavalink. A mensagem tem só o endereço e o código do erro (nunca um token)."""
+
 
 LOOPBACK = "127.0.0.1"
 MAX_SOCKETS = 64
@@ -165,8 +172,10 @@ class RadioRelay:
         sleep: Callable[[float], object] = asyncio.sleep,
         idle_timeout: float = IDLE_TIMEOUT_S,
         reconnect_grace: float = RECONNECT_GRACE_S,
+        port: int = 0,
     ) -> None:
         self._grace = reconnect_grace
+        self.fixed_port = port  # ``RADIO_RELAY_PORT``; 0 = efêmera
         self._resolve = resolve
         self._public = public
         self._max_sockets = max_sockets
@@ -186,7 +195,14 @@ class RadioRelay:
     # ------------------------------------------------------------------ ciclo de vida
 
     async def start(self) -> int:
-        self._server = await asyncio.start_server(self._handle, LOOPBACK, 0)
+        """Escuta só em ``127.0.0.1``. Com ``fixed_port``, nela ou ``RelayStartError``; sem, numa porta efêmera."""
+        try:
+            self._server = await asyncio.start_server(self._handle, LOOPBACK, self.fixed_port)
+        except OSError as error:
+            if not self.fixed_port:
+                raise
+            code = errno.errorcode.get(error.errno or 0, type(error).__name__)
+            raise RelayStartError(f"o relay das rádios não abriu em {LOOPBACK}:{self.fixed_port} ({code})") from None
         self.port = self._server.sockets[0].getsockname()[1]
         return self.port
 
