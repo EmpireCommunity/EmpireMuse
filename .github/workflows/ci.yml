@@ -306,6 +306,15 @@ jobs:
             -m empiremuse.site_data --bot-version "0.0.0-rc.0" > site-data.json
           jq -e --arg v "0.0.0-rc.0" '.bot_version == $v and (.slash_commands | length) > 0 and (.prefix_commands | length) > 0' site-data.json > /dev/null
 
+      - name: Smoke da confiança de CAs na imagem (certifi, Debian e JRE como subconjunto)
+        if: steps.detect-changes.outputs.needed == 'true'
+        run: |
+          # O build já falha se o Debian ou a JRE tiverem raiz fora do certifi; aqui confere o resultado na imagem pronta, sem rede.
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python empiremuse-site-data-check:ci \
+            -I -c "import ssl, certifi; p = ssl.get_default_verify_paths(); assert p.cafile == certifi.where(), (p.cafile, certifi.where()); print('SSL_CERT_FILE e o certifi:', p.cafile)"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python empiremuse-site-data-check:ci \
+            -I -c "import base64, certifi, hashlib, re; rx = re.compile(r'-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\\s]+?)-----END CERTIFICATE-----'); fps = lambda path: {hashlib.sha256(base64.b64decode(''.join(m.split()))).hexdigest() for m in rx.findall(open(path).read())}; deb = fps('/etc/ssl/certs/ca-certificates.crt'); assert deb and deb <= fps(certifi.where()), len(deb - fps(certifi.where())); print('Debian:', len(deb), 'raizes, todas no certifi')"
+
       - name: Configurar Python 3.14
         if: steps.detect-changes.outputs.needed == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

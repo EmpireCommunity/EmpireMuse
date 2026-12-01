@@ -80,29 +80,29 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     reference_pem = _read(args.reference)
     if not fingerprints(reference_pem):
-        print("Referência sem nenhum certificado: nada a comparar.", file=sys.stderr)
+        sys.stderr.write("Referência sem nenhum certificado: nada a comparar." + "\n")
         return 2
     if args.prune_conf:
         conf = Path(args.prune_conf)
         new_conf, disabled = prune_conf(conf.read_text(encoding="utf-8"), Path(args.certs_dir), reference_pem)
         conf.write_text(new_conf, encoding="utf-8")
-        print(f"{conf}: {len(disabled)} raiz(es) fora do certifi desativada(s).")
+        sys.stdout.write(f"{conf}: {len(disabled)} raiz(es) fora do certifi desativada(s)." + "\n")
     failed = False
     for spec in args.store:
         name, _, source = spec.partition("=")
         store_pem = _read(source)
         total = len(fingerprints(store_pem))
         if not total:
-            print(f"{name}: nenhum certificado lido de {source!r}; a listagem não é confiável.", file=sys.stderr)
+            sys.stderr.write(f"{name}: nenhum certificado lido de {source!r}; a listagem não é confiável." + "\n")
             return 2
         extras = extra_roots(store_pem, reference_pem)
         if extras:
             failed = True
-            print(f"{name}: {len(extras)} raiz(es) confiada(s) que o certifi não tem (SHA-256):", file=sys.stderr)
+            sys.stderr.write(f"{name}: {len(extras)} raiz(es) confiada(s) que o certifi não tem (SHA-256):" + "\n")
             for digest in extras:
-                print(f"  {digest}", file=sys.stderr)
+                sys.stderr.write(f"  {digest}" + "\n")
         else:
-            print(f"{name}: {total} raízes, todas no certifi.")
+            sys.stdout.write(f"{name}: {total} raízes, todas no certifi." + "\n")
     return 1 if failed else 0
 
 
