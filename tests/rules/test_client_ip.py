@@ -2,7 +2,7 @@
 
 import pytest
 
-from empiremuse.rules.client_ip import client_ip_from_headers
+from empiremuse.rules.client_ip import client_ip_from_headers, proxy_header_ignored_from_private_peer
 
 pytestmark = pytest.mark.regression
 
@@ -161,14 +161,19 @@ def test_painel_le_as_redes_confiaveis_e_repassa_os_avisos_sem_citar_o_valor(cap
 
 # ----- aviso do proxy legítimo fora da lista: só par privado não confiável que manda o cabeçalho -----
 
-from empiremuse.rules.client_ip import proxy_header_ignored_from_private_peer  # noqa: E402
-
 
 @pytest.mark.parametrize(
     ("par", "cabecalhos", "avisa"),
     [
         ("10.0.0.5", {"CF-Connecting-IP": "203.0.113.7"}, True),  # o proxy esquecido
         ("192.168.1.5", {"X-Forwarded-For": "203.0.113.7"}, True),
+        ("10.0.0.5", {"X-Real-IP": "203.0.113.7"}, True),
+        ("100.64.0.1", {"CF-Connecting-IP": "203.0.113.7"}, True),  # CGNAT/Tailscale
+        ("100.127.255.255", {"X-Forwarded-For": "203.0.113.7"}, True),
+        ("100.128.0.1", {"CF-Connecting-IP": "203.0.113.7"}, False),  # logo fora do 100.64.0.0/10
+        ("fd00::2", {"CF-Connecting-IP": "203.0.113.7"}, True),
+        ("::ffff:10.0.0.5", {"CF-Connecting-IP": "203.0.113.7"}, True),  # IPv4 mapeado vale como o IPv4
+        ("::ffff:172.18.0.2", {"CF-Connecting-IP": "203.0.113.7"}, False),  # mapeado e confiável
         ("10.0.0.5", {}, False),  # sem cabeçalho de proxy
         ("172.18.0.2", {"CF-Connecting-IP": "203.0.113.7"}, False),  # confiável: o cabeçalho vale, nada a avisar
         ("203.0.113.9", {"CF-Connecting-IP": "198.51.100.1"}, False),  # cliente público direto: só ignorado

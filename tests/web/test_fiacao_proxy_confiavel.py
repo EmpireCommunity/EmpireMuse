@@ -69,3 +69,38 @@ def test_cidrs_invalidos_avisam_uma_vez_com_generico_ativo(monkeypatch, caplog):
     web_app.run_app(SimpleNamespace(database=None), config=config)
     warnings = [record for record in caplog.records if "CIDR" in record.message]
     assert len(warnings) == 1
+
+
+def _requisicao(par: str, cabecalhos: dict[str, str]) -> SimpleNamespace:
+    soquete = SimpleNamespace(getpeername=lambda: (par, 40000))
+    return SimpleNamespace(
+        headers=cabecalhos, remote_ip=par, connection=SimpleNamespace(stream=SimpleNamespace(socket=soquete))
+    )
+
+
+def test_router_avisa_uma_vez_por_processo_do_proxy_privado_fora_da_lista(caplog) -> None:
+    padrao = parse_trusted_proxy_cidrs("")[0]
+    roteador = web_app.ClientIpRouter(MagicMock(), True, padrao)
+    primeira = _requisicao("10.0.0.5", {"CF-Connecting-IP": "203.0.113.7"})
+    segunda = _requisicao("192.168.1.9", {"X-Real-IP": "203.0.113.8"})
+
+    with caplog.at_level("WARNING", logger=web_app.logger.name):
+        roteador.find_handler(primeira)
+        roteador.find_handler(segunda)
+
+    avisos = [r for r in caplog.records if "PANEL_TRUSTED_PROXY_CIDRS" in r.getMessage()]
+    assert len(avisos) == 1
+    assert "10.0.0.5" not in avisos[0].getMessage() and "203.0.113.7" not in avisos[0].getMessage()
+    assert primeira.remote_ip == "10.0.0.5"  # o cabeçalho foi ignorado: vale o IP do par
+
+
+def test_router_nao_avisa_com_par_confiavel_nem_sem_proxy_ligado(caplog) -> None:
+    padrao = parse_trusted_proxy_cidrs("")[0]
+    confiavel = web_app.ClientIpRouter(MagicMock(), True, padrao)
+    desligado = web_app.ClientIpRouter(MagicMock(), False, padrao)
+
+    with caplog.at_level("WARNING", logger=web_app.logger.name):
+        confiavel.find_handler(_requisicao("172.18.0.2", {"CF-Connecting-IP": "203.0.113.7"}))
+        desligado.find_handler(_requisicao("10.0.0.5", {"CF-Connecting-IP": "203.0.113.7"}))
+
+    assert not [r for r in caplog.records if "PANEL_TRUSTED_PROXY_CIDRS" in r.getMessage()]

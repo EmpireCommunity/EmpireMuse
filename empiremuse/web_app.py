@@ -744,7 +744,7 @@ class ClientIpRouter(tornado.routing.Router):
             ):
                 self._warned_untrusted_private_peer = True
                 logger.warning(
-                    "Uma conexão de rede privada fora de PANEL_TRUSTED_PROXY_CIDRS mandou CF-Connecting-IP ou X-Forwarded-For; "
+                    "Uma conexão de rede privada fora de PANEL_TRUSTED_PROXY_CIDRS mandou CF-Connecting-IP, X-Forwarded-For ou X-Real-IP; "
                     "o cabeçalho foi ignorado e o IP do visitante é o do par. Se esse é o seu proxy, liste a rede dele em "
                     "PANEL_TRUSTED_PROXY_CIDRS."
                 )

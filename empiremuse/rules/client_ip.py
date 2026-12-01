@@ -27,10 +27,13 @@ DEFAULT_TRUSTED_PROXY_CIDRS = (
     "172.16.0.0/12",
 )
 
-# Redes privadas (RFC 1918 e ULA) para o aviso de proxy fora da lista; ``ipaddress.is_private`` incluiria faixas de documentação.
+# Redes onde um proxy legítimo costuma ficar (RFC 1918, ULA e CGNAT/Tailscale) para o aviso de proxy fora da lista;
+# ``ipaddress.is_private`` incluiria faixas de documentação.
 _PRIVATE_NETWORKS = tuple(
-    ipaddress.ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+    ipaddress.ip_network(cidr)
+    for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")
 )
+_PROXY_IP_HEADERS = (CLOUDFLARE_IP_HEADER, "X-Forwarded-For", "X-Real-IP")
 
 type IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -132,7 +135,7 @@ def peer_is_trusted(peer: str | None, networks: tuple[IPNetwork, ...]) -> bool:
 def proxy_header_ignored_from_private_peer(
     headers: Mapping[str, str], peer: str | None, networks: tuple[IPNetwork, ...]
 ) -> bool:
-    """Se um par de rede privada FORA das redes confiáveis mandou ``CF-Connecting-IP`` ou ``X-Forwarded-For`` (o cabeçalho é ignorado).
+    """Se um par de rede privada FORA das redes confiáveis mandou ``CF-Connecting-IP``, ``X-Forwarded-For`` ou ``X-Real-IP`` (o cabeçalho é ignorado).
 
     É o sintoma de um proxy legítimo que ficou fora de ``PANEL_TRUSTED_PROXY_CIDRS`` (ex.: depois de o padrão encolher): quem o lê avisa
     uma vez. Par público ou ilegível não conta (é só um cliente direto), nem o loopback.
@@ -143,7 +146,7 @@ def proxy_header_ignored_from_private_peer(
     address = ipaddress.ip_address(canonical)
     if not any(address.version == network.version and address in network for network in _PRIVATE_NETWORKS):
         return False
-    return _header(headers, CLOUDFLARE_IP_HEADER) is not None or _header(headers, "X-Forwarded-For") is not None
+    return any(_header(headers, name) is not None for name in _PROXY_IP_HEADERS)
 
 
 def resolve_client_ip(
