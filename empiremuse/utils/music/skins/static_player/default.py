@@ -99,14 +99,15 @@ class DefaultStaticSkin:
                 mode = player.tr("player.recommendation")
             txt += player.tr("player.added_via_3", app_emoji=str(app_emoji(player.bot, "like")), mode=str(mode))
 
-        try:
-            vc_txt = player.tr(
-                "player.voice_channel",
-                app_emoji=str(app_emoji(player.bot, "speaker")),
-                mention=str(player.guild.me.voice.channel.mention),
-            )
-        except AttributeError:
-            pass
+        if details_shown(player):  # call privada: sem o canal de voz (a menção entrega a call)
+            try:
+                vc_txt = player.tr(
+                    "player.voice_channel",
+                    app_emoji=str(app_emoji(player.bot, "speaker")),
+                    mention=str(player.guild.me.voice.channel.mention),
+                )
+            except AttributeError:
+                pass
 
         if player.current.track_loops:
             txt += player.tr(

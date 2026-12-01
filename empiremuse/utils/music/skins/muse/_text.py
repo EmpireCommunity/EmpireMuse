@@ -17,7 +17,7 @@ from typing import Any, Callable, NamedTuple, Optional
 
 from empiremuse.rules.jukebox_panel import last_action_of
 from empiremuse.rules.text import external_text
-from empiremuse.utils.jukebox_panel import player_hides_details, player_voice_channel
+from empiremuse.utils.jukebox_panel import player_hides_or_unknown, player_voice_channel
 from empiremuse.utils.music.app_emojis import emoji as app_emoji
 from empiremuse.utils.music.converters import md_url
 from empiremuse.utils.music.jukebox_ui import server_station_md, station_md
@@ -57,7 +57,7 @@ def voice_channel(player: Any) -> Any:
 
 
 def is_hidden(player: Any) -> bool:
-    return player_hides_details(player)
+    return player_hides_or_unknown(player)
 
 
 def context(player: Any, now: float) -> Context:

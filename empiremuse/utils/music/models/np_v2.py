@@ -29,7 +29,7 @@ from empiremuse.utils.branding import asset_url
 from empiremuse.utils.music import card_facts
 from empiremuse.utils.music.skins.muse.muse_jukebox import NO_COVER_ASSET, Thumb
 from empiremuse.utils.render import disc_only
-from empiremuse.utils.render.disc_only import Disc, DiscImages, disc_service
+from empiremuse.utils.render.disc_only import Disc, DiscImages, cached_images, disc_service
 from empiremuse.utils.safe_error import safe_error
 
 logger = logging.getLogger(__name__)
@@ -258,8 +258,7 @@ def _fail_closed(player: Any, skin: Any) -> Optional[tuple[Picked, dict]]:
 
 
 def disc_cached(key: Optional[str]) -> Optional[DiscImages]:
-    service = disc_only._SERVICE
-    return service.cache.get(key) if service is not None and key else None
+    return cached_images(key)
 
 
 def _thumb_alt(data: dict) -> str:

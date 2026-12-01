@@ -55,9 +55,12 @@ async def sem_global(*_a, **_k):
 
 def bot_falso():
     return SimpleNamespace(
-        config={"DEFAULT_STATIC_SKIN": "muse_text"},
         get_global_data=sem_global,
-        pool=SimpleNamespace(servers=SimpleNamespace(playlists=SimpleNamespace(list=sem_playlists)), i18n=get_i18n()),
+        pool=SimpleNamespace(
+            servers=SimpleNamespace(playlists=SimpleNamespace(list=sem_playlists)),
+            i18n=get_i18n(),
+            default_static_skin="muse_text",
+        ),
         music=SimpleNamespace(nodes={}),
         get_color=lambda *a: 0,
         get_global_command_named=lambda *a, **k: None,
@@ -119,7 +122,7 @@ async def test_an_old_skin_id_as_the_configured_default_gets_the_v2_idle(default
     canal.send = AsyncMock(return_value=MagicMock(spec=disnake.Message, pinned=True, channel=canal))
     bot = bot_falso()
     bot.get_channel = lambda _id: canal
-    bot.config = {"DEFAULT_STATIC_SKIN": default}
+    bot.pool.default_static_skin = default
     dados = {"player_controller": {"channel": str(CANAL), "fav_links": {}}}
 
     await send_idle_embed(canal, bot=bot, guild_data=dados)
@@ -177,7 +180,7 @@ async def test_a_player_swap_to_v1_asks_for_a_v1_idle_whatever_the_stored_skin_i
     canal.send = AsyncMock(return_value=MagicMock(spec=disnake.Message, pinned=True, channel=canal))
     bot = bot_falso()
     bot.get_channel = lambda _id: canal
-    bot.config = {"DEFAULT_STATIC_SKIN": "muse_jukebox"}  # a skin gravada é a C
+    bot.pool.default_static_skin = "muse_jukebox"  # a skin gravada é a C
     dados = {"player_controller": {"channel": str(CANAL), "fav_links": {}}}
 
     await send_idle_embed(canal, bot=bot, guild_data=dados, as_v2=as_v2)

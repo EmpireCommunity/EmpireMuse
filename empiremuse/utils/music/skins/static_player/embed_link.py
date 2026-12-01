@@ -85,14 +85,15 @@ class EmbedLinkStaticSkin:
                 mode = player.tr("player.recommended_song_2")
             txt += player.tr("player.added_via_4", app_emoji=str(app_emoji(player.bot, "like")), mode=str(mode))
 
-        try:
-            vc_txt += player.tr(
-                "player.voice_channel_2",
-                app_emoji=str(app_emoji(player.bot, "speaker")),
-                mention=str(player.guild.me.voice.channel.mention),
-            )
-        except AttributeError:
-            pass
+        if details_shown(player):  # call privada: sem o canal de voz (a menção entrega a call)
+            try:
+                vc_txt += player.tr(
+                    "player.voice_channel_2",
+                    app_emoji=str(app_emoji(player.bot, "speaker")),
+                    mention=str(player.guild.me.voice.channel.mention),
+                )
+            except AttributeError:
+                pass
 
         if player.current.playlist_name:
             txt += f"> -# {app_emoji(player.bot, 'playlists')} **⠂{player.tr('player.playlist_prefix')}** {md_link(player.current.playlist_name or player.tr('player.view_playlist'), player.current.playlist_url)}\n"

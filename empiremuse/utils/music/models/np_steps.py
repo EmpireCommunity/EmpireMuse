@@ -30,7 +30,7 @@ from empiremuse.utils.music.models import np_v2
 from empiremuse.utils import jukebox_panel
 from empiremuse.rules.skins import JUKEBOX_IDS
 from empiremuse.utils.music.private_call import skin_view
-from empiremuse.utils.jukebox_panel import player_hides_details
+from empiremuse.utils.jukebox_panel import player_hides_or_unknown
 
 DISC_MOTION_TTL_S = 60.0  # a animação do disco é relida do banco no máximo a cada isto (ou num redesenho pedido)
 
@@ -216,7 +216,7 @@ async def _np_data(self, req):
         try:
             if self.static and isinstance(self.text_channel.parent, disnake.ForumChannel):
                 # call privada: o título real nunca vai ao conteúdo, em nenhuma skin (D10)
-                private = jukebox_panel.player_hides_details(self)
+                private = jukebox_panel.player_hides_or_unknown(self)
                 title = self.tr("jbx.hidden_track") if private else self.current.title
                 data["content"] = f"`{'▶️' if not self.paused else '⏸️'} {fix_characters(title, 50)}` |\n\n" + (
                     data.get("content") or ""
@@ -404,7 +404,7 @@ def _np_buttons_extra(self, req):
     """Acrescenta ao menu padrão as opções que dependem do estado do player."""
     data = req.data
 
-    private = player_hides_details(self)  # call privada, fora do chat dela: sem o select da fila nem a letra (D10)
+    private = player_hides_or_unknown(self)  # call privada, fora do chat dela: sem o select da fila nem a letra (D10)
 
     if self.static and not private:
         if queue := self.queue or self.queue_autoplay:
