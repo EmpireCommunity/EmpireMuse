@@ -27,6 +27,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Rádio ao vivo: a rádio guarda em memória os últimos 5 títulos que tocaram, sem repetição seguida, ("Tocou há pouco"), com a hora, para a skin de texto da 2.3 mostrar. Só os títulos já limpos do fluxo; a lista some na troca de estação (inclusive ida para a reserva e volta), fica numa reconexão da mesma estação e nunca vai ao banco, ao painel web nem ao log.
 
 ### Segurança
+- `PANEL_TRUSTED_PROXY_CIDRS`: o padrão (variável vazia) deixa de confiar em todas as redes privadas e passa a ser só loopback (`127.0.0.0/8`, `::1/128`) e `172.16.0.0/12` (redes do Docker). **Atualização para self-hosters:** com `PANEL_TRUST_PROXY=true` e o proxy em `10.0.0.0/8`, `192.168.0.0/16` ou `fc00::/7`, o `CF-Connecting-IP` passa a ser ignorado (vale o IP do proxy) até você listar a rede dele em `PANEL_TRUSTED_PROXY_CIDRS`.
 - Processo do bot endurecido na subida: no Linux ele é marcado como não despejável (`prctl(PR_SET_DUMPABLE, 0)`, `empiremuse/process_hardening.py`), antes de abrir qualquer processo filho. Fora do Linux não faz nada. O resultado sai no relatório de subida (etapa `Processo`: ok, ou aviso se a marcação falhar). Na operação, no Linux e com a marcação aplicada: o processo do bot não gera core dump, e anexar um depurador ou profiler a ele passa a exigir privilégio elevado.
 
 ### Corrigido

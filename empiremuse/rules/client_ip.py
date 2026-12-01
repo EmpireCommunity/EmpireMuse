@@ -16,14 +16,14 @@ from collections.abc import Mapping
 CLOUDFLARE_IP_HEADER = "CF-Connecting-IP"
 # IP no lugar de um par que não deu para ler: um valor só, que não é endereço de ninguém.
 UNKNOWN_PEER = "unknown"
-# Padrão de PANEL_TRUSTED_PROXY_CIDRS: loopback e redes privadas (cobre o Traefik na rede interna do compose).
+# Padrão de PANEL_TRUSTED_PROXY_CIDRS: o mínimo que mantém a hospedagem própria funcionando. Loopback (proxy no mesmo host, ou o bot
+# rodando direto no host) e 172.16.0.0/12, onde o Docker cria as redes de bridge e de compose (o proxy do compose e o gateway de uma
+# porta publicada só no loopback). 10/8, 192.168/16 e fc00::/7 ficam de fora: quem usa essas redes lista a do proxy em
+# PANEL_TRUSTED_PROXY_CIDRS (de preferência só o IP do proxy).
 DEFAULT_TRUSTED_PROXY_CIDRS = (
     "127.0.0.0/8",
     "::1/128",
-    "10.0.0.0/8",
     "172.16.0.0/12",
-    "192.168.0.0/16",
-    "fc00::/7",
 )
 
 type IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network

@@ -64,11 +64,13 @@ SO_A_REDE_X = parse_trusted_proxy_cidrs("198.51.100.0/24, 2001:db8:abcd::/48")[0
     ("par", "cabecalho", "esperado"),
     [
         ("172.18.0.2", "203.0.113.7", "203.0.113.7"),  # Traefik na rede privada do compose
-        ("10.0.0.5", "2001:db8::7", "2001:db8::7"),
+        ("172.17.0.1", "2001:db8::7", "2001:db8::7"),  # gateway do Docker de uma porta publicada no loopback
         ("127.0.0.1", "203.0.113.7", "203.0.113.7"),
         ("::1", "203.0.113.7", "203.0.113.7"),
-        ("fd00::2", "203.0.113.7", "203.0.113.7"),
-        ("::ffff:10.0.0.2", "203.0.113.7", "203.0.113.7"),  # IPv4 mapeado em IPv6 é o mesmo par
+        ("::ffff:172.18.0.2", "203.0.113.7", "203.0.113.7"),  # IPv4 mapeado em IPv6 é o mesmo par
+        ("10.0.0.5", "198.51.100.1", "10.0.0.5"),  # fora do padrão mínimo: o proxy dessas redes precisa ser listado
+        ("192.168.1.5", "198.51.100.1", "192.168.1.5"),
+        ("fd00::2", "198.51.100.1", "fd00::2"),
         ("172.18.0.2", "lixo", BORDA),  # par confiável, cabeçalho malformado: vale o IP já resolvido
         ("172.18.0.2", None, BORDA),
         ("203.0.113.9", "198.51.100.1", "203.0.113.9"),  # par público forjando o cabeçalho: vale o par
@@ -113,9 +115,9 @@ def test_lista_configurada_substitui_o_padrao(par, confiavel) -> None:
 @pytest.mark.parametrize(
     ("bruto", "redes", "avisos"),
     [
-        (None, 6, 0),
-        ("", 6, 0),
-        (" , ,", 6, 0),
+        (None, 3, 0),
+        ("", 3, 0),
+        (" , ,", 3, 0),
         ("198.51.100.0/24, 10.0.0.0/8", 2, 0),
         ("198.51.100.0/24, lixo, 300.1.1.1/8", 1, 1),  # inválida ignorada, com aviso
         ("10.0.0.5/8", 1, 1),  # bits de host: vale a rede, com aviso
