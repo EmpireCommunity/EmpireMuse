@@ -20,6 +20,7 @@ import logging
 import os
 import secrets
 import stat
+import threading
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -57,6 +58,11 @@ USERS_PER_DELETE = 1000  # ``$in`` por lote ao apagar banidos
 MS = 1000
 
 Sleep = Callable[[float], Awaitable[Any]]
+
+
+# As garantias do arquivo local (dono = euid, ``O_NOFOLLOW``, modos POSIX) não existem no Windows nativo: lá não há persistência
+# local (só memória, com aviso); o Mongo funciona em qualquer sistema.
+LOCAL_FILE_SUPPORTED = hasattr(os, "geteuid") and hasattr(os, "O_NOFOLLOW")
 
 
 class UnsafeSessionFile(OSError):
@@ -105,10 +111,21 @@ class MongoSessionBackend:
         projection = {name: True for name in (*SIGNED_FIELDS, MAC_FIELD)}
         max_ms = int(self._timeout_s * MS * MAX_TIME_SHARE)
         cursor = self._collection.find({}, projection).sort("last_seen_ms", -1).limit(limit).max_time_ms(max_ms)
-        return await cursor.to_list(None)
+        return [_plain_ints(doc) for doc in await cursor.to_list(None)]
 
     async def purge(self) -> None:
         await self._collection.drop()
+
+
+def _plain_ints(doc: Any) -> Any:
+    """O PyMongo devolve inteiros de 64 bits (os ``*_ms``, acima de 2³¹) como ``bson.int64.Int64``, que a regra estrita
+    (``type(x) is int``) recusaria: só esses viram ``int``, e só no nível de cima (onde ficam os ``*_ms``). ``bool`` e ``float``
+    seguem como vieram; o MAC não muda (o JSON canônico de ``Int64`` e de ``int`` é o mesmo)."""
+    if not isinstance(doc, dict):
+        return doc
+    from bson.int64 import Int64  # tardio: o arquivo local não depende do driver
+
+    return {name: int(value) if isinstance(value, Int64) else value for name, value in doc.items()}
 
 
 # ================================================================================================== arquivo local
@@ -125,6 +142,10 @@ def _user_id_of(doc: Mapping[str, Any]) -> Any:
     return user.get("id") if isinstance(user, dict) else None
 
 
+def _str_or_none(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) else None
+
+
 def _last_seen_of(doc: Mapping[str, Any]) -> int:
     value = doc.get("last_seen_ms")
     return value if type(value) is int else 0
@@ -139,12 +160,17 @@ class FileSessionBackend:
     Pasta 0700 do euid (``lstat``: link recusado); o arquivo é aberto com ``O_NOFOLLOW``, tem de ser regular e do euid, e o modo
     0600 é reforçado por ``fchmod`` no descritor. A gravação vai para um temporário 0600 (``O_EXCL``), ``fsync`` e ``rename``.
     Sem TTL aqui: a carga apaga o que passou do teto; o vencido e o inválido saem pelos deletes da carga.
+
+    Cada operação roda numa thread (``asyncio.to_thread``), e a carga corre fora do gravador FIFO; o ``wait_for`` da carga não
+    para a thread dela. Por isso toda leitura-alteração-gravação (e a purga) passa por uma trava única, e o cache é lido DENTRO
+    dela: nenhuma thread grava ou guarda um retrato mais velho que a última gravação.
     """
 
     def __init__(self, directory: Path) -> None:
         self._dir = Path(directory)
         self._path = self._dir / LOCAL_FILE
         self._docs: Optional[Docs] = None
+        self._lock = threading.Lock()
 
     @property
     def path(self) -> Path:
@@ -206,10 +232,11 @@ class FileSessionBackend:
             os.close(dir_fd)
 
     def _mutate(self, change: Callable[[Docs], bool]) -> None:
-        docs = dict(self._docs) if self._docs is not None else self._read()
-        if change(docs):
-            self._write(docs)
-        self._docs = docs
+        with self._lock:
+            docs = dict(self._docs) if self._docs is not None else self._read()
+            if change(docs):
+                self._write(docs)
+            self._docs = docs
 
     async def _run(self, change: Callable[[Docs], bool]) -> None:
         await asyncio.to_thread(self._mutate, change)
@@ -248,7 +275,8 @@ class FileSessionBackend:
         targets = set(user_ids)
 
         def change(docs: Docs) -> bool:
-            doomed = [doc_id for doc_id, doc in docs.items() if _user_id_of(doc) in targets]
+            # id malformado (lista, dict) num arquivo corrompido não pode levantar ``TypeError`` e travar a fila de revogações
+            doomed = [doc_id for doc_id, doc in docs.items() if _str_or_none(_user_id_of(doc)) in targets]
             for doc_id in doomed:
                 del docs[doc_id]
             return bool(doomed)
@@ -271,8 +299,9 @@ class FileSessionBackend:
 
     async def purge(self) -> None:
         def remove() -> None:
-            self._docs = {}
-            self._path.unlink(missing_ok=True)
+            with self._lock:
+                self._docs = {}
+                self._path.unlink(missing_ok=True)
 
         await asyncio.to_thread(remove)
 
@@ -428,12 +457,13 @@ class SessionWriter:
             return False
         return True
 
-    async def flush_deletes(self, timeout: float) -> bool:
-        """Espera os deletes já enfileirados (até ``timeout``); ``False`` se algum não terminou. Com o gravador parado não espera."""
-        deletes = [op for op in self._queue if op.is_delete]
+    async def wait_done(self, op: WriteOp, timeout: float) -> bool:
+        """Espera só ``op`` (até ``timeout``); ``False`` se não terminou. Com o gravador parado não espera."""
+        if op.done.is_set():
+            return True
         if self._task is None or self._task.done():
-            return not deletes
-        return await self._wait_all(deletes, timeout)
+            return False
+        return await self._wait_all([op], timeout)
 
     async def drain(self, timeout: float) -> int:
         """Desligamento: espera a fila esvaziar (até ``timeout``), para a tarefa e devolve quantas operações ficaram."""
@@ -554,6 +584,11 @@ def backend_for(pool: Any) -> Optional[SessionBackend]:
     from empiremuse.utils.db import LocalDatabase  # tardio: importar o painel não carrega o banco
 
     if isinstance(database, LocalDatabase):
+        if not LOCAL_FILE_SUPPORTED:
+            logger.warning(
+                "Sessões do painel: arquivo local só em sistemas POSIX; use o MongoDB para persistir as sessões"
+            )
+            return None
         from empiremuse import paths
 
         return FileSessionBackend(paths.RUNTIME_DIR / LOCAL_DIR)

@@ -97,7 +97,13 @@ class ApiHandler(tornado.web.RequestHandler):
         com token de formato válido revoga (o hash entra no conjunto pré-``ready``) e responde 204, como de costume."""
         self._spend(self.ctx.limits.key, self.key_fingerprint)
         token = self.request.headers.get(SESSION_HEADER, "")
-        if self.revokes_before_ready and self.request.method == "DELETE" and _SESSION_TOKEN.fullmatch(token):
+        closing = getattr(self.ctx.store, "closing", False)  # no desligamento nem o logout vale: não chegaria ao banco
+        if (
+            self.revokes_before_ready
+            and not closing
+            and self.request.method == "DELETE"
+            and _SESSION_TOKEN.fullmatch(token)
+        ):
             self.ctx.store.destroy_api(token)
             self.set_status(204)
             self.finish()

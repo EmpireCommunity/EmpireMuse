@@ -148,8 +148,8 @@ class SessionHandler(ApiHandler):
 
     async def delete(self) -> None:
         store = self.ctx.store
-        store.destroy_api(self.session_token)
-        await store.flush_revocations()  # o logout espera o delete no banco (com prazo; a resposta não muda)
+        op = store.destroy_api(self.session_token)
+        await store.flush_revocations(op)  # o logout espera o delete DELE no banco (com prazo; a resposta não muda)
         self.set_status(204)
 
 

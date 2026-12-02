@@ -45,6 +45,7 @@ _MSG_DISCORD = (
 )
 _MSG_RATE = ("Muitas tentativas", "Você tentou entrar muitas vezes seguidas. Aguarde um minuto e tente de novo.")
 _MSG_UNAVAILABLE = ("Login indisponível", "O login com Discord não está disponível no momento.")
+_MSG_RESTARTING = ("Painel reiniciando", "O painel está reiniciando. Saia de novo em instantes.")
 _MSG_BLOCKED = (  # D4: curto, sem motivo; o apagamento de dados segue pelo bot (D1)
     "Acesso indisponível",
     "Esta conta não pode usar o painel. Para apagar seus dados, use o comando /apagar_meus_dados no bot.",
@@ -190,7 +191,10 @@ class LogoutHandler(AuthHandler):
 
     async def post(self) -> None:
         store = self.application.settings["session_store"]
-        store.destroy(self.session_id)  # antes do ``ready`` o hash entra no conjunto pré-``ready`` (C5)
+        if store.closing:  # o gravador parou: um logout aceito agora voltaria no reinício; 503 e o cookie fica
+            self.render_error(503, *_MSG_RESTARTING)
+            return
+        op = store.destroy(self.session_id)  # antes do ``ready`` o hash entra no conjunto pré-``ready`` (C5)
         self.clear_panel_cookie(SESSION_COOKIE)
-        await store.flush_revocations()  # espera o delete no banco (com prazo; a resposta não muda)
+        await store.flush_revocations(op)  # espera o delete DESTE logout no banco (com prazo; a resposta não muda)
         self.redirect(INDEX_PATH)

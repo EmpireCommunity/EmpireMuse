@@ -7,6 +7,7 @@ falsa que registra as chamadas; e ``ensure_panel_state`` ligando ou não a persi
 import asyncio
 import os
 import stat
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -286,3 +287,107 @@ async def test_store_sem_laco_volta_a_so_memoria(monkeypatch):
 
     assert not store.persistent and store.ready is True
     store.create_api(USER, GUILDS, FP)  # segue funcionando só em memória
+
+
+@pytest.mark.asyncio
+async def test_carga_lenta_nao_traz_de_volta_um_delete_feito_durante_ela(tmp_path, monkeypatch):
+    seed = FileSessionBackend(tmp_path / "s")
+    await seed.insert(doc("vai", "1"))
+    await seed.insert(doc("fica", "2"))
+    backend = FileSessionBackend(tmp_path / "s")  # cache frio: a carga e o delete leem o disco
+    other_read = threading.Event()
+    real_read = backend._read
+    reads = 0
+
+    def slow_read():
+        nonlocal reads
+        reads += 1
+        if reads == 1:  # a carga: lê e espera o delete correr (sem a trava ele corre e lê o disco em paralelo)
+            snapshot = real_read()
+            other_read.wait(timeout=0.5)
+            return snapshot
+        other_read.set()
+        return real_read()
+
+    monkeypatch.setattr(backend, "_read", slow_read)
+    loading = asyncio.ensure_future(backend.load(10))
+    await asyncio.sleep(0)
+    await backend.delete_one("vai")  # o gravador apaga enquanto a carga ainda está na thread dela
+    await loading
+    await backend.insert(doc("novo", "3"))  # a próxima gravação regrava o arquivo a partir do cache
+
+    on_disk = {d["_id"] for d in await FileSessionBackend(tmp_path / "s").load(10)}
+    assert on_disk == {"fica", "novo"}
+
+
+# ---------------------------------------------------------------------------------------------- achados do CodeRabbit (PR 294)
+
+
+class DecodedCollection(FakeCollection):
+    """O que o PyMongo devolve de fato: cada documento passa por ``bson.encode``/``bson.decode`` (``Int64`` acima de 2³¹)."""
+
+    def __init__(self, docs):
+        super().__init__()
+        self.docs = docs
+
+    def find(self, query, projection):
+        import bson
+
+        return FakeCursor([bson.decode(bson.encode(item)) for item in self.docs], self.calls)
+
+
+@pytest.mark.asyncio
+async def test_mongo_int64_dos_ms_nao_derruba_a_restauracao_e_bool_segue_recusado():
+    from bson.int64 import Int64
+
+    from empiremuse.panel.session_persistence import session_key
+    from empiremuse.rules.panel_session_record import KIND_API, SessionRecord, _mac, canonical, seal, select_for_load
+
+    key, now = session_key("s" * 64, 1), 1_764_633_600_000
+    good = SessionRecord(
+        "a" * 64,
+        KIND_API,
+        "f" * 64,
+        {"id": "1", "username": "u", "global_name": None, "avatar": None},
+        (),
+        (),
+        now - 10,
+        now - 5,
+        None,
+    )
+    forged = {**seal(SessionRecord("b" * 64, KIND_API, "f" * 64, good.user, (), (), now - 10, now - 5, None), key)}
+    forged["created_ms"] = True
+    forged["mac"] = _mac(key, canonical({k: v for k, v in forged.items() if k != "mac"}))
+    backend = MongoSessionBackend(DecodedCollection([seal(good, key), forged]), timeout_s=30)
+
+    loaded = await backend.load(10)
+    result = select_for_load(loaded, key, now_ms=now, ttl_ms=3_600_000, idle_ms=3_600_000, limit=10)
+
+    assert all(type(item["last_seen_ms"]) is int and not isinstance(item["last_seen_ms"], Int64) for item in loaded)
+    assert [record.id_hash for record in result.kept] == ["a" * 64]
+    assert result.counts == {"format": 1}  # o bool continua recusado
+
+
+@pytest.mark.asyncio
+async def test_id_de_usuario_malformado_no_arquivo_nao_trava_a_revogacao(tmp_path):
+    backend = FileSessionBackend(tmp_path / "s")
+    await backend.insert(doc("bom", "1"))
+    await backend.insert({**doc("ruim"), "user": {"id": ["1"]}})
+
+    await backend.delete_users(["1"])
+
+    assert [d["_id"] for d in await FileSessionBackend(tmp_path / "s").load(10)] == ["ruim"]
+
+
+def test_sem_posix_o_arquivo_local_fica_desligado(tmp_path, monkeypatch, caplog):
+    from empiremuse.panel.session_persistence import backend_for
+    from empiremuse.utils.db import LocalDatabase
+
+    pool = SimpleNamespace(database=LocalDatabase(str(tmp_path / "db")))
+    assert isinstance(backend_for(pool), FileSessionBackend)
+    monkeypatch.setattr("empiremuse.panel.session_persistence.LOCAL_FILE_SUPPORTED", False)
+
+    with caplog.at_level("WARNING"):
+        assert backend_for(pool) is None
+
+    assert "POSIX" in caplog.text

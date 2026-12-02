@@ -25,7 +25,7 @@ from empiremuse.rules.panel_session_record import KIND_API, KIND_COOKIE, Session
 from empiremuse.rules.user_cleanup import UserCleanupError
 
 if TYPE_CHECKING:
-    from empiremuse.panel.session_persistence import SessionPersistence
+    from empiremuse.panel.session_persistence import SessionPersistence, WriteOp
 
 logger = logging.getLogger(__name__)
 MAX_SESSIONS_PER_USER = 5
@@ -136,6 +136,7 @@ class SessionStore:
         self._user_listeners: list[Callable[[str], None]] = []
         self._persistence: Optional[SessionPersistence] = None
         self._ready = True
+        self._closing = False  # ``close`` começou: o gravador para, nenhuma rota de sessão atende (503)
         self._pre_ids: set[str] = set()
         self._pre_users: set[str] = set()
         self._pre_dropped = 0
@@ -153,6 +154,11 @@ class SessionStore:
     def ready(self) -> bool:
         """Falso só com persistência ligada e a carga da subida ainda por terminar."""
         return self._ready
+
+    @property
+    def closing(self) -> bool:
+        """Verdadeiro desde o início de ``close``: a revogação não chegaria mais ao banco, então toda rota de sessão dá 503."""
+        return self._closing
 
     @property
     def persistent(self) -> bool:
@@ -228,7 +234,10 @@ class SessionStore:
     async def _seen_loop(self, sleep: Callable[[float], Any]) -> None:
         while True:
             await sleep(LAST_SEEN_FLUSH_SECONDS)
-            self.flush_last_seen()
+            try:
+                self.flush_last_seen()
+            except Exception as exc:  # noqa: BLE001 - o lote seguinte tenta de novo; só o tipo vai ao log
+                logger.warning("Sessões do painel: lote de last_seen falhou (%s)", type(exc).__name__)
 
     def flush_last_seen(self) -> int:
         """O lote de ``last_seen`` (C1): só sessões ainda vivas, como ``replace`` sem upsert do documento inteiro."""
@@ -247,14 +256,18 @@ class SessionStore:
         self._dirty.clear()
         return sent
 
-    async def flush_revocations(self, timeout: float = REVOCATION_FLUSH_TIMEOUT_S) -> bool:
-        """Espera os deletes enfileirados (o logout aguarda); ``True`` sem persistência."""
-        if self._persistence is None:
+    async def flush_revocations(self, op: Optional[WriteOp], timeout: float = REVOCATION_FLUSH_TIMEOUT_S) -> bool:
+        """Espera o delete DESTE logout (``op``, o que ``destroy``/``destroy_api`` devolveram), com prazo; ``True`` sem
+        persistência ou sem nada a apagar."""
+        if op is None or self._persistence is None:
             return True
-        return await self._persistence.writer.flush_deletes(timeout)
+        return await self._persistence.writer.wait_done(op, timeout)
 
     async def close(self, timeout: float = CLOSE_TIMEOUT_S) -> int:
-        """Desligamento limpo: último lote de ``last_seen`` e flush com prazo; devolve (e loga) a contagem pendente."""
+        """Desligamento limpo: último lote de ``last_seen`` e flush com prazo; devolve (e loga) a contagem pendente. Daqui em
+        diante o store fica ``closing``: as rotas de sessão (inclusive logout e ``DELETE /session``) dão 503, porque uma
+        revogação aceita agora não chegaria ao banco e a sessão voltaria no reinício."""
+        self._closing = True
         if self._seen_task is not None:
             self._seen_task.cancel()
             self._seen_task = None
@@ -349,14 +362,16 @@ class SessionStore:
 
     # ------------------------------------------------------------------ revogação
 
-    def _forget(self, id_hash: str) -> None:
-        """Sai da memória na hora e o ``delete_one`` vai para a fila (antes do ``ready``: também para o conjunto pré-``ready``)."""
+    def _forget(self, id_hash: str) -> Optional[WriteOp]:
+        """Sai da memória na hora e o ``delete_one`` vai para a fila (antes do ``ready``: também para o conjunto pré-``ready``).
+        Devolve a operação do delete (``None`` sem persistência)."""
         self._sessions.pop(id_hash, None)
         self._dirty.discard(id_hash)
         if not self._ready:
             self._remember(self._pre_ids, id_hash)
         if self._persistence is not None:
-            self._persistence.delete(id_hash)
+            return self._persistence.delete(id_hash)
+        return None
 
     def _remember(self, bucket: set[str], value: str) -> None:
         if value in bucket or len(self._pre_ids) + len(self._pre_users) < MAX_PRE_READY_REVOCATIONS:
@@ -365,13 +380,13 @@ class SessionStore:
         self._pre_dropped += 1
         logger.warning("Sessões do painel: %d revogação(ões) pré-ready além do teto", self._pre_dropped)
 
-    def destroy(self, session_id: Optional[str]) -> None:
-        if session_id:
-            self._forget(_cookie_id(session_id))
+    def destroy(self, session_id: Optional[str]) -> Optional[WriteOp]:
+        """Logout do painel genérico; devolve o delete para ``flush_revocations``."""
+        return self._forget(_cookie_id(session_id)) if session_id else None
 
-    def destroy_api(self, token: Optional[str]) -> None:
-        if token:
-            self._forget(_api_id(token))
+    def destroy_api(self, token: Optional[str]) -> Optional[WriteOp]:
+        """Logout da API; devolve o delete para ``flush_revocations``."""
+        return self._forget(_api_id(token)) if token else None
 
     def _drop_user(self, user_id: str) -> int:
         mine = [sid for sid, session in self._sessions.items() if session.user.id == user_id]
@@ -412,15 +427,28 @@ class SessionStore:
         destroyed = self._drop_user(uid)
         ops = self._persistence.delete_users([uid]) if self._persistence is not None else []
         failures = self._run_listeners(uid)
+        if ops and self._closing:  # o gravador parou: o delete não chega ao banco (apagamento PARTIAL, aviso do ban)
+            logger.warning("Sessões do painel: revogação no desligamento não gravada no banco")
+            raise SessionPurgeError(destroyed, failures + 1)
         if ops:
             from empiremuse.panel.session_persistence import wait_attempt
 
-            if not await wait_attempt(ops[0], REVOKE_USER_TIMEOUT_S):
+            purged = await wait_attempt(ops[0], REVOKE_USER_TIMEOUT_S)
+            destroyed += self._repurge(uid)
+            if not purged:
                 logger.warning("Sessões do painel: sessões guardadas de um usuário não apagadas do banco")
                 raise SessionPurgeError(destroyed, failures + 1)
         if failures:
             raise UserCleanupError(destroyed, failures)
         return destroyed
+
+    def _repurge(self, user_id: str) -> int:
+        """Depois da espera do ``revoke_user``: um login do mesmo usuário nesse meio tempo não sobrevive ao apagamento ou ao ban
+        (sai da memória e o delete por ``user.id`` volta à fila, cancelando o insert pendente dele)."""
+        late = self._drop_user(user_id)
+        if late and self._persistence is not None:
+            self._persistence.delete_users([user_id])
+        return late
 
     def purge_banned(self, user_ids: Iterable[int | str]) -> int:
         """A lista de banidos carregou: tira da memória e apaga do banco as sessões deles (T5). Devolve quantas havia na memória."""
@@ -430,6 +458,9 @@ class SessionStore:
         for sid in doomed:
             self._sessions.pop(sid, None)
             self._dirty.discard(sid)
+        if not self._ready:  # a lista carregou durante a carga das sessões: o filtro da carga também os descarta
+            for uid in ids:
+                self._remember(self._pre_users, uid)
         if ids and self._persistence is not None:
             self._persistence.delete_users(ids)
         return len(doomed)
@@ -453,8 +484,8 @@ class SessionStore:
 
 
 def sessions_available(store: Any, bans: Any) -> bool:
-    """As rotas de sessão atendem? Não antes do ``ready`` nem com a lista de banidos fora (503, nunca 401)."""
-    if not getattr(store, "ready", True):
+    """As rotas de sessão atendem? Não antes do ``ready``, nem no desligamento, nem com a lista de banidos fora (503, nunca 401)."""
+    if not getattr(store, "ready", True) or getattr(store, "closing", False):
         return False
     return bans is None or bool(getattr(bans, "loaded", True))
 

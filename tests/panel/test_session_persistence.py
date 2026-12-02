@@ -387,14 +387,37 @@ async def test_flush_revocations_espera_o_delete_com_prazo(backend, clock):
     store = await boot(backend, clock)
     token = store.create_api(USER, GUILDS, FP)
     await settle(store)
-    store.destroy_api(token)
 
-    assert await store.flush_revocations() is True and backend.docs == {}
+    assert await store.flush_revocations(store.destroy_api(token)) is True and backend.docs == {}
     gate = backend.hold["delete_one"] = asyncio.Event()
-    store.destroy_api(store.create_api(USER, GUILDS, FP))
-    assert await store.flush_revocations(timeout=0.01) is False  # a resposta do logout não espera para sempre
+    op = store.destroy_api(store.create_api(USER, GUILDS, FP))
+    assert await store.flush_revocations(op, timeout=0.01) is False  # a resposta do logout não espera para sempre
     gate.set()
     await settle(store)
+    await store.close()
+
+
+async def test_flush_revocations_espera_so_o_proprio_delete(backend, clock):
+    store = await boot(backend, clock)
+    token = store.create_api(USER, GUILDS, FP)
+    store.create_api(OTHER_USER, GUILDS, FP)
+    await settle(store)
+    backend.hold["delete_users"] = gate = asyncio.Event()
+
+    op = store.destroy_api(token)
+    store.destroy_user(OTHER_USER.id)  # outro delete, depois do meu na fila, parado no banco
+
+    assert await store.flush_revocations(op, timeout=1) is True  # não espera o delete dos outros
+    gate.set()
+    await settle(store)
+    await store.close()
+
+
+async def test_flush_revocations_sem_delete_ou_sem_persistencia(backend, clock):
+    store = await boot(backend, clock)
+
+    assert await store.flush_revocations(None) is True
+    assert await store.flush_revocations(store.destroy_api(None)) is True
     await store.close()
 
 
@@ -411,3 +434,105 @@ async def test_close_grava_o_ultimo_lote_e_conta_o_que_ficou(backend, clock, cap
 
     assert left == 1 and "1 gravação(ões) pendente(s)" in caplog.text
     gate.set()
+
+
+# ---------------------------------------------------------------------------------------------- desligamento (S-44)
+
+
+async def test_close_poe_o_store_em_desligamento_e_as_rotas_de_sessao_param(backend, clock):
+    from empiremuse.panel.sessions import sessions_available
+
+    store = await boot(backend, clock)
+    store.create_api(USER, GUILDS, FP)
+    await settle(store)
+    assert sessions_available(store, None) is True
+
+    await store.close()
+
+    assert store.closing is True and sessions_available(store, None) is False
+
+
+async def test_revoke_user_no_desligamento_reporta_parcial_na_hora(backend, clock):
+    store = await boot(backend, clock)
+    store.create_api(USER, GUILDS, FP)
+    await settle(store)
+    await store.close()
+
+    with pytest.raises(SessionPurgeError) as raised:
+        await asyncio.wait_for(store.revoke_user(USER.id), 1)  # nunca os 10 s de espera por um gravador parado
+
+    assert raised.value.destroyed == 1
+
+
+# ---------------------------------------------------------------------------------------------- lote e banidos
+
+
+async def test_lote_de_last_seen_que_falha_nao_derruba_o_laco(backend, clock, caplog):
+    store = make_store(backend, clock)
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("detalhe que não pode ir ao log")
+        return 0
+
+    store.flush_last_seen = flaky
+    ticks = 0
+
+    async def three_ticks(_seconds):
+        nonlocal ticks
+        ticks += 1
+        if ticks > 2:
+            await asyncio.Event().wait()
+
+    with caplog.at_level("WARNING"):
+        await store.start(sleep=three_ticks)
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    assert len(calls) == 2  # a falha do 1º lote não parou o 2º
+    assert "RuntimeError" in caplog.text and "detalhe" not in caplog.text
+    await store.close()
+
+
+async def test_banidos_carregados_durante_a_carga_nao_voltam(backend, clock):
+    first = await boot(backend, clock)
+    token = first.create_api(USER, GUILDS, FP)
+    await settle(first)
+    await first.close()
+    gate = backend.hold["load"] = asyncio.Event()
+    second = make_store(backend, clock)  # sem filtro de banidos: a lista ainda não tinha carregado na subida
+    starting = asyncio.ensure_future(second.start())
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+    held = backend.hold["delete_users"] = asyncio.Event()  # o delete no banco só sai depois da leitura
+    second.purge_banned([int(USER.id)])  # a lista carrega no meio da carga das sessões
+    gate.set()
+    await starting
+    assert second.get_api(token, FP) is None  # o documento lido não volta: o filtro da carga já o tira
+    held.set()
+    await settle(second)
+
+    assert second.get_api(token, FP) is None and backend.docs == {}
+    await second.close()
+
+
+async def test_login_durante_a_espera_do_revoke_user_nao_sobrevive(backend, clock):
+    store = await boot(backend, clock)
+    store.create_api(USER, GUILDS, FP)
+    await settle(store)
+    gate = backend.hold["delete_users"] = asyncio.Event()
+
+    revoking = asyncio.ensure_future(store.revoke_user(USER.id))
+    for _ in range(3):
+        await asyncio.sleep(0)
+    late = store.create_api(USER, GUILDS, FP)  # login do mesmo usuário enquanto o delete espera o banco
+    del backend.hold["delete_users"]
+    gate.set()
+    assert await revoking == 2
+    await settle(store)
+
+    assert store.get_api(late, FP) is None and backend.docs == {}
+    await store.close()

@@ -76,6 +76,21 @@ class NotReadyTest(ApiTestCase):
         assert error_code(self.api("GET", "/session", session=old)) == "session_expired"
         assert self.login().code == 201
 
+    def test_delete_session_no_desligamento_da_503_e_nao_finge_o_logout(self):
+        """S-44 (regressão): depois do ``close`` o gravador parou; um logout aceito agora voltaria no reinício."""
+        token = self.new_session()
+        self.hold_restore()
+        self.finish_restore()
+        self.io_loop.run_sync(self.store.close)
+
+        answers = [
+            self.api("DELETE", "/session", session=token),
+            self.api("GET", "/session", session=token),
+            self.login(),
+        ]
+
+        assert [(r.code, error_code(r)) for r in answers] == [UNAVAILABLE] * 3
+
 
 class SingleClockTest(ApiTestCase):
     """C3 (teste 6): o relógio do contexto não decide a recência nem as datas; só ``store.now()``."""

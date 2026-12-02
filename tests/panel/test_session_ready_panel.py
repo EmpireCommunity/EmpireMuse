@@ -57,3 +57,17 @@ class PanelNotReadyTest(LoginBase):
         replay = self.browser()
         replay.cookies[self.session_cookie_name()] = old_cookie
         assert "Entrar com Discord" in self.index_html(replay)
+
+    def test_logout_no_desligamento_da_503_e_o_cookie_fica(self):
+        browser = self.browser()
+        self.login(browser)
+        headers = xsrf_headers(browser)
+        self.hold_restore()
+        self.io_loop.run_sync(self.panel_store.start)
+        self.io_loop.run_sync(self.panel_store.close)
+
+        response = browser.post("/painel/logout", headers=headers)
+
+        assert response.code == 503 and "reiniciando" in response.body.decode()
+        assert self.session_cookie_name() in browser.cookies
+        assert browser.get("/painel/").code == 503
