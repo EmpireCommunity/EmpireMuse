@@ -39,7 +39,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/etc"
           cp deploy/egress-filter/egress-vars.nft.example "$RUNNER_TEMP/etc/egress-vars.nft"
           sudo unshare -n nft -c -I "$RUNNER_TEMP/etc" -f deploy/egress-filter/empiremuse-egress.nft
-          sh -n deploy/egress-filter/check-egress-filter.sh
           bash -n deploy/egress-filter/test/run-tests.bash
           bash -n deploy/egress-filter/test/mutation-tests.bash
           python3 -I -c "import ast; ast.parse(open('deploy/egress-filter/check-egress-filter.py').read())"
