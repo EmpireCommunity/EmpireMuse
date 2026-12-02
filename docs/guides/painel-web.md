@@ -19,7 +19,7 @@ O painel web é executado como uma sub-aplicação embutida sob a rota `/painel/
 
 Principais características de funcionamento:
 - **Zero Retenção de Tokens**: Ao fazer login com o Discord, o painel lê as informações básicas do perfil e dos servidores que você administra e **revoga imediatamente o token de acesso** no Discord. Nenhum token do Discord é armazenado em banco de dados, cookies ou logs.
-- **Sessão em Memória**: Uma sessão autenticada é mantida em memória pelo bot e associada a um cookie assinado de alta entropia.
+- **Sessão que sobrevive ao reinício**: A sessão autenticada fica em memória, presa a um cookie assinado de alta entropia, e é gravada no banco quando há um segredo persistente (veja [Sessões persistentes](#sessões-persistentes)); reiniciar o bot não desloga ninguém.
 - **Autorização Real no Servidor**: O acesso aos servidores é validado em tempo real contra o estado do bot no Discord. Para configurar um servidor, o usuário precisa ser dono do servidor ou possuir as permissões `Administrador` ou `Gerenciar Servidor`.
 
 ---
@@ -55,9 +55,25 @@ Todas as variáveis do painel possuem prefixo `PANEL_`. A tabela a seguir descre
 | `PANEL_OAUTH_CLIENT_SECRET` | `''` | **Sim** (se ativo) | Client Secret da aplicação no Developer Portal. Segredo crítico: **nunca compartilhe nem versione em repositórios públicos**. |
 | `PANEL_COOKIE_SECRET` | `''` | Não | Chave secreta persistente (mínimo de 32 caracteres, recomendável 64 hexadecimais aleatórios) para assinar os cookies de sessão. Se deixada vazia, o bot gera uma chave temporária a cada inicialização (o que invalida todas as sessões ativas ao reiniciar o bot, exigindo novo login de todos). Gere facilmente com: `python -c "import secrets; print(secrets.token_hex(32))"`. NUNCA versione este valor. |
 | `PANEL_SESSION_TTL_HOURS` | `12` | Não | Tempo máximo de vida de uma sessão em horas (limites: 1 a 168 horas / 7 dias). Após esse período, o login expira mesmo que o usuário continue ativo. |
-| `PANEL_SESSION_IDLE_MINUTES` | `60` | Não | Tempo limite de inatividade em minutos (limites: 5 a 1440 minutos / 24 horas). A cada requisição atendida, a expiração por ociosidade é renovada. |
+| `PANEL_SESSION_IDLE_MINUTES` | `60` | Não | Tempo limite de inatividade em minutos (limites: 5 a 1440 minutos / 24 horas). A cada requisição atendida, a expiração por ociosidade é renovada. O tempo com o bot desligado conta como ociosidade. |
+| `PANEL_SESSION_PERSIST` | `true` | Não | Grava as sessões no banco para sobreviverem ao reinício. Só vale com segredo persistente (`EXTERNAL_PANEL_SIGNING_SECRET`, ou `PANEL_COOKIE_SECRET` definido no painel genérico). `false` + reinício apaga as sessões gravadas e volta ao modo só memória. |
+| `PANEL_SESSION_EPOCH` | `1` | Não | Época das sessões gravadas (1 a 1.000.000). Subir o número e reiniciar desloga **todos** os usuários de uma vez (as sessões antigas deixam de validar e são apagadas na subida). |
 | `PANEL_TRUST_PROXY` | `false` | Não | Deve ser definido como `true` exclusivamente quando o bot estiver atrás de um proxy reverso confiável (ex.: Nginx, Caddy, Cloudflare, Traefik). **Afeta a porta inteira** (página de status `/`, WebSocket `/ws` do RPC e painel `/painel`). O proxy reverso deve obrigatoriamente sobrescrever e sanitizar os cabeçalhos `X-Forwarded-For`, `X-Forwarded-Proto` e `X-Real-IP`. Atrás da Cloudflare, o IP do visitante vem de `CF-Connecting-IP`; só ligue se o proxy aceitar **apenas** a Cloudflare (ou, atrás de outro proxy, se ele remover o `CF-Connecting-IP` recebido do cliente). Se exposto diretamente sem proxy, mantenha `false` para evitar falsificação de IP (*IP spoofing*). |
 | `PANEL_INSECURE_COOKIES` | `false` | Não | Destinado **exclusivamente para testes locais**. Permite a emissão de cookies de sessão sem a flag `Secure` em endereços de loopback (`localhost`, `127.0.0.1`, `::1`). Se ativado com domínio externo, o bot recusa a inicialização com erro de segurança. |
+
+
+### Sessões persistentes
+
+Com um segredo persistente, as sessões do painel e da API (`X-EM-Session`) sobrevivem ao reinício do bot:
+
+- **O que fica gravado**: na coleção `global.panel_sessions` do MongoDB, ou em `local_database/panel_sessions/panel_sessions.json` (pasta `0700`, arquivo `0600`, recusa link simbólico) sem Mongo. Cada registro guarda o **hash** do cookie ou do token (nunca o valor), o perfil e os servidores lidos no login, as datas e um MAC HMAC-SHA256 com subchave própria (`panel_sessions/v1/e{época}`). Registro alterado, sem MAC, vencido ou de outra época é descartado e apagado na subida.
+- **Prazos**: o TTL e a ociosidade valem como antes; o tempo fora do ar conta como ociosidade, e um TTL reduzido entre subidas vale já. O `last_seen` vai ao banco em lote a cada 60 s; o índice TTL do Mongo apaga o que venceu.
+- **Subida**: até carregar as sessões (ou com a lista de banidos ainda fora), as páginas e rotas de sessão respondem **503 "Painel iniciando"**, nunca "deslogado"; o logout vale assim mesmo. Banco ilegível ou lento na subida: todos começam deslogados e o login novo funciona.
+- **Revogação**: logout, ban e apagamento de dados apagam também os registros no banco (o ban e o apagamento avisam se o banco falhar). O logout espera o delete no banco por até 5 s.
+- **Deslogar todos**: suba `PANEL_SESSION_EPOCH` e reinicie. **Restaurou um backup do banco?** Suba a época **antes** de ligar o bot, para nenhuma sessão já revogada voltar do backup.
+- **Desligar**: `PANEL_SESSION_PERSIST=false` e reinicie: a coleção (ou o arquivo) é apagada, com novas tentativas se o banco estiver fora, e as sessões passam a viver só em memória.
+- **Sem segredo persistente** (`EXTERNAL_PANEL_SIGNING_SECRET` vazio e `PANEL_COOKIE_SECRET` gerado a cada subida), nada é gravado: o reinício desloga todos.
+- **Atualização**: na primeira subida com esta versão todos fazem login uma vez. Voltar à versão anterior ignora a coleção (o TTL a limpa; no modo local, apague o arquivo).
 
 ---
 
@@ -172,4 +188,4 @@ Para garantir máxima segurança operacional e estabilidade, alguns recursos for
 - **Skins Personalizadas**: A criação e edição de skins personalizadas (`G-14`) permanece temporariamente restrita aos comandos do Discord, devido ao formato binário legado que será migrado na fase de saneamento;
 - **Criação de Convites de "Ouvir Junto"**: A adição de novos links de ouvir junto (`G-15`) continua nos comandos do Discord (o painel permite listar e remover);
 - **Adição de Integrações por URL Direta**: A importação e remoção são suportadas no painel, mas o cadastro avulso de novas URLs externas (`U-03`) deve ser feito via Discord;
-- **Sessões Voláteis**: O reinício do processo do bot limpa as sessões ativas da memória, exigindo novo clique em "Entrar com Discord".
+- **Um processo por banco**: as sessões gravadas supõem um único processo do bot por banco (ou por pasta `local_database/`); dois processos no mesmo banco não veem os logouts um do outro até o próximo reinício.

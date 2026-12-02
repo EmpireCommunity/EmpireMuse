@@ -13,7 +13,12 @@ from empiremuse.api.keys import ServiceKeys
 from empiremuse.api.limits import ApiLimits
 from empiremuse.api.server import ApiHTTPServer, listen
 from empiremuse.api.signing import PURPOSE_ERASURE, PURPOSE_JUKEBOX, PURPOSE_RADIO_RESET, derive_key
-from empiremuse.api.settings import ExternalPanelConfigError, external_panel_requested, load_external_panel_settings
+from empiremuse.api.settings import (
+    SIGNING_SECRET_KEY,
+    ExternalPanelConfigError,
+    external_panel_requested,
+    load_external_panel_settings,
+)
 from empiremuse.config_loader import resolve_port
 from empiremuse.panel.authz import GuildAuthorizer
 from empiremuse.panel.member_authz import MemberAuthorizer
@@ -24,7 +29,7 @@ from empiremuse.panel.services.radio import RadioPage
 from empiremuse.panel.services.radio_setup import RadioSetupService
 from empiremuse.panel.services.radio_stations import StationsPage
 from empiremuse.panel.settings import PanelConfigError, load_session_limits
-from empiremuse.panel.state import ensure_panel_state
+from empiremuse.panel.state import SessionSecret, ensure_panel_state
 from empiremuse.version import image_version
 
 logger = logging.getLogger(__name__)
@@ -69,7 +74,13 @@ def start_external_api(
         logger.error("Painel externo desativado por configuração inválida; o bot segue sem painel e sem API: %s", error)
         return ExternalApiStatus(blocked=True)
     assert settings is not None  # ``external_panel_requested`` já foi conferido
-    state = ensure_panel_state(pool, limits, clock=clock)
+    state = ensure_panel_state(
+        pool,
+        limits,
+        clock=clock,
+        session_clock=wall_clock,  # C3: o store (e as datas da API) no relógio de parede
+        session_secret=SessionSecret(SIGNING_SECRET_KEY, settings.signing_secret),
+    )
     ctx = ApiContext(
         settings=settings,
         keys=ServiceKeys(settings.service_key, settings.previous_key, settings.previous_expires_at),

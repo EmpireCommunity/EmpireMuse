@@ -84,9 +84,9 @@ class AuthHandler(PanelHandler):
         return self.application.settings["oauth_provider"]()
 
     def login_closed(self) -> bool:
-        """D2: com a lista de banidos ainda não carregada (banco fora no boot) o login fica fechado (503); o bot e o RPC seguem abertos."""
-        bans = self.user_bans
-        if bans is None or bans.loaded:
+        """D2: com a lista de banidos ainda não carregada (banco fora no boot) ou antes do ``ready`` do store (carga das sessões na
+        subida) o login fica fechado (503); o bot e o RPC seguem abertos."""
+        if not self.sessions_unavailable():
             return False
         self.render_error(503, *_MSG_UNAVAILABLE)
         return True
@@ -188,7 +188,9 @@ class CallbackHandler(AuthHandler):
 class LogoutHandler(AuthHandler):
     """Somente POST (o XSRF é exigido pelo Tornado antes de chegar aqui)."""
 
-    def post(self) -> None:
-        self.application.settings["session_store"].destroy(self.session_id)
+    async def post(self) -> None:
+        store = self.application.settings["session_store"]
+        store.destroy(self.session_id)  # antes do ``ready`` o hash entra no conjunto pré-``ready`` (C5)
         self.clear_panel_cookie(SESSION_COOKIE)
+        await store.flush_revocations()  # espera o delete no banco (com prazo; a resposta não muda)
         self.redirect(INDEX_PATH)

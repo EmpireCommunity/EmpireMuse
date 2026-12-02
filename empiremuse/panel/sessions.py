@@ -1,26 +1,47 @@
-"""Sessões do painel e tentativas de login, em memória. Nunca guardam tokens do Discord."""
+"""Sessões do painel e tentativas de login. Nunca guardam tokens do Discord.
+
+A memória é a autoridade das leituras (lookups síncronos). Com persistência ligada (T-PZ-SESS, contrato v2), cada mudança vai
+ao banco pelo gravador FIFO de ``panel/session_persistence.py`` e o banco é lido **uma vez** na subida; até essa carga terminar o
+store não está ``ready`` e as rotas de sessão respondem 503. Revogações recebidas antes do ``ready`` (logout, ``DELETE /session``,
+``revoke_user``) ficam num conjunto pré-``ready`` que filtra a carga (C5).
+
+Um relógio só (C3): ``SessionStore.now()`` (epoch, em segundos) é a fonte do store, do apagamento e das datas da API. Os ids de
+cookie e os tokens da API ficam na memória e no banco só pelo SHA-256.
+"""
 
 from __future__ import annotations
 
-import hashlib
+import asyncio
 import logging
 import secrets
 import time
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from empiremuse.panel.settings import PanelSettings
+from empiremuse.rules.panel_session_record import KIND_API, KIND_COOKIE, SessionRecord, select_for_load, session_hash
 from empiremuse.rules.user_cleanup import UserCleanupError
+
+if TYPE_CHECKING:
+    from empiremuse.panel.session_persistence import SessionPersistence
 
 logger = logging.getLogger(__name__)
 MAX_SESSIONS_PER_USER = 5
 MAX_SESSIONS_TOTAL = 10_000
+MAX_PRE_READY_REVOCATIONS = 10_000
 # 36 bytes = 48 caracteres: o base64 do cookie assinado não leva "=" (que forçaria aspas no valor do cookie)
 SESSION_ID_BYTES = 36
 ATTEMPT_TTL_SECONDS = 10 * 60
 MAX_PENDING_ATTEMPTS = 10_000
 SWEEP_INTERVAL_SECONDS = 60
+FUTURE_SKEW_SECONDS = 60  # C3: criada ou vista mais de 60 s "no futuro" = o relógio voltou: expirada
+LAST_SEEN_FLUSH_SECONDS = 60
+REVOCATION_FLUSH_TIMEOUT_S = 5.0
+REVOKE_USER_TIMEOUT_S = 10.0
+CLOSE_TIMEOUT_S = 5.0
+MS = 1000
 # 256 bits, opaco: o token da API do painel externo (``X-EM-Session``); o store só guarda o SHA-256 dele
 API_TOKEN_BYTES = 32
 
@@ -57,6 +78,48 @@ class Session:
     member_guild_ids: frozenset[str] = field(default=frozenset(), repr=False)
 
 
+class SessionPurgeError(UserCleanupError):
+    """``revoke_user``: as sessões saíram da memória, mas o delete no banco não se confirmou (falha parcial, C2)."""
+
+
+def _ms(seconds: float) -> int:
+    return int(seconds * MS)
+
+
+def _record_of(id_hash: str, session: Session) -> SessionRecord:
+    user = session.user
+    return SessionRecord(
+        id_hash=id_hash,
+        kind=KIND_API if session.key_fingerprint is not None else KIND_COOKIE,
+        key_fingerprint=session.key_fingerprint,
+        user={"id": user.id, "username": user.username, "global_name": user.global_name, "avatar": user.avatar},
+        guilds=tuple(
+            {"id": g.id, "name": g.name, "icon": g.icon, "owner": g.owner, "permissions": str(g.permissions)}
+            for g in session.guilds
+        ),
+        member_guild_ids=tuple(session.member_guild_ids),
+        created_ms=_ms(session.created_at),
+        last_seen_ms=_ms(session.last_seen),
+        consented_ms=None if session.consented_at is None else _ms(session.consented_at),
+    )
+
+
+def _session_of(record: SessionRecord) -> Session:
+    user = record.user
+    return Session(
+        PanelUser(str(user["id"]), str(user["username"]), user["global_name"], user["avatar"]),
+        tuple(
+            ManagedGuild(str(g["id"]), str(g["name"]), g["icon"], int(g["permissions"]), bool(g["owner"]))
+            for g in record.guilds
+        ),
+        created_at=record.created_ms / MS,
+        last_seen=record.last_seen_ms / MS,
+        consented_at=None if record.consented_ms is None else record.consented_ms / MS,
+        key_fingerprint=record.key_fingerprint,
+        member_guild_ids=frozenset(record.member_guild_ids),
+    )
+
+
 class SessionStore:
     """Sessões com TTL absoluto, ociosidade e limites (5 por usuário, 10.000 no total).
 
@@ -64,17 +127,151 @@ class SessionStore:
     Expiradas são removidas no acesso e por uma varredura preguiçosa (no máximo 1 por minuto).
     """
 
-    def __init__(self, settings: PanelSettings, clock: Clock = time.monotonic) -> None:
+    def __init__(self, settings: PanelSettings, clock: Clock = time.time) -> None:
         self._ttl = settings.session_ttl_hours * 3600
         self._idle = settings.session_idle_minutes * 60
         self._clock = clock
-        self._sessions: OrderedDict[str, Session] = OrderedDict()
+        self._sessions: OrderedDict[str, Session] = OrderedDict()  # chave: SHA-256 do id do cookie ou do token
         self._next_sweep = clock() + SWEEP_INTERVAL_SECONDS
         self._user_listeners: list[Callable[[str], None]] = []
+        self._persistence: Optional[SessionPersistence] = None
+        self._ready = True
+        self._pre_ids: set[str] = set()
+        self._pre_users: set[str] = set()
+        self._pre_dropped = 0
+        self._dirty: set[str] = set()  # last_seen mudou desde a última gravação
+        self._is_blocked: Callable[[str], bool] = lambda _user_id: False
+        self._seen_task: Optional[asyncio.Task[None]] = None
+
+    # ------------------------------------------------------------------ relógio, prontidão e persistência
+
+    def now(self) -> float:
+        """O relógio único (C3): store, apagamento e datas da API leem daqui."""
+        return self._clock()
+
+    @property
+    def ready(self) -> bool:
+        """Falso só com persistência ligada e a carga da subida ainda por terminar."""
+        return self._ready
+
+    @property
+    def persistent(self) -> bool:
+        return self._persistence is not None
+
+    def attach(self, persistence: SessionPersistence, *, is_blocked: Optional[Callable[[str], bool]] = None) -> None:
+        """Liga a persistência (antes de qualquer pedido): o store fica não ``ready`` até ``start`` carregar o banco."""
+        self._persistence = persistence
+        self._ready = False
+        if is_blocked is not None:
+            self._is_blocked = is_blocked
+
+    def detach(self) -> None:
+        """Desliga a persistência antes da subida (volta ao modo só memória, ``ready``)."""
+        self._persistence = None
+        self._ready = True
+
+    async def start(self, *, sleep: Callable[[float], Any] = asyncio.sleep) -> None:
+        """Sobe o gravador, lê o banco uma vez, filtra (MAC, prazo, revogação pré-``ready``, banidos) e fica ``ready``."""
+        persistence = self._persistence
+        if persistence is None:
+            self._ready = True
+            return
+        try:
+            persistence.start()
+            await persistence.ensure_indexes()
+            docs = await persistence.read_all()
+            # daqui até ``_ready = True`` não há ``await``: o que foi revogado durante a carga já está nos conjuntos
+            restored = self._restore(persistence, docs or [])
+            logger.info(
+                "Sessões do painel: %d restaurada(s) (fonte %s)%s",
+                restored,
+                persistence.source,
+                "" if docs is not None else "; carga falhou, todos começam deslogados",
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed: store vazio e ``ready`` (nunca 503 para sempre)
+            logger.warning("Sessões do painel: subida da persistência falhou (%s); store vazio", type(exc).__name__)
+        self._pre_ids.clear()
+        self._pre_users.clear()
+        self._ready = True
+        self._seen_task = asyncio.get_running_loop().create_task(self._seen_loop(sleep))
+
+    def _restore(self, persistence: SessionPersistence, docs: list[Any]) -> int:
+        result = select_for_load(
+            docs,
+            persistence.key,
+            now_ms=_ms(self.now()),
+            ttl_ms=_ms(self._ttl),
+            idle_ms=_ms(self._idle),
+            limit=MAX_SESSIONS_TOTAL,
+            revoked_ids=self._pre_ids,
+            revoked_users=self._pre_users,
+        )
+        counts = dict(result.counts)
+        discard = list(result.discard_ids)
+        restored = 0
+        for record in result.kept:
+            if self._is_blocked(record.user_id):
+                counts["banned"] = counts.get("banned", 0) + 1
+                discard.append(record.id_hash)
+                continue
+            self._admit(record.id_hash, _session_of(record), persist=False)
+            restored += 1
+        for doc_id in discard:
+            persistence.delete(doc_id)
+        if counts:
+            logger.info(
+                "Sessões do painel: descartadas na carga: %s",
+                ", ".join(f"{reason}={count}" for reason, count in sorted(counts.items())),
+            )
+        return restored
+
+    async def _seen_loop(self, sleep: Callable[[float], Any]) -> None:
+        while True:
+            await sleep(LAST_SEEN_FLUSH_SECONDS)
+            self.flush_last_seen()
+
+    def flush_last_seen(self) -> int:
+        """O lote de ``last_seen`` (C1): só sessões ainda vivas, como ``replace`` sem upsert do documento inteiro."""
+        persistence = self._persistence
+        if persistence is None:
+            self._dirty.clear()
+            return 0
+        now = self.now()
+        self._sweep(now)
+        sent = 0
+        for id_hash in sorted(self._dirty):
+            session = self._sessions.get(id_hash)
+            if session is not None and not self._is_expired(session, now):
+                persistence.save_seen(_record_of(id_hash, session), _ms(self._ttl), _ms(self._idle))
+                sent += 1
+        self._dirty.clear()
+        return sent
+
+    async def flush_revocations(self, timeout: float = REVOCATION_FLUSH_TIMEOUT_S) -> bool:
+        """Espera os deletes enfileirados (o logout aguarda); ``True`` sem persistência."""
+        if self._persistence is None:
+            return True
+        return await self._persistence.writer.flush_deletes(timeout)
+
+    async def close(self, timeout: float = CLOSE_TIMEOUT_S) -> int:
+        """Desligamento limpo: último lote de ``last_seen`` e flush com prazo; devolve (e loga) a contagem pendente."""
+        if self._seen_task is not None:
+            self._seen_task.cancel()
+            self._seen_task = None
+        if self._persistence is None:
+            return 0
+        if self._ready:
+            self.flush_last_seen()
+        left = await self._persistence.close(timeout)
+        if left:
+            logger.warning("Sessões do painel: %d gravação(ões) pendente(s) no desligamento", left)
+        return left
+
+    # ------------------------------------------------------------------ criação e leitura
 
     def create(self, user: PanelUser, guilds: tuple[ManagedGuild, ...], *, consented: bool = False) -> str:
         session_id = secrets.token_urlsafe(SESSION_ID_BYTES)
-        self._insert(session_id, user, guilds, consented=consented)
+        self._insert(_cookie_id(session_id), user, guilds, consented=consented)
         return session_id
 
     def create_api(
@@ -92,7 +289,7 @@ class SessionStore:
 
     def _insert(
         self,
-        session_id: str,
+        id_hash: str,
         user: PanelUser,
         guilds: tuple[ManagedGuild, ...],
         *,
@@ -100,14 +297,9 @@ class SessionStore:
         key_fingerprint: Optional[str] = None,
         member_guild_ids: frozenset[str] = frozenset(),
     ) -> None:
-        now = self._clock()
+        now = self.now()
         self._sweep(now)
-        own = [sid for sid, s in self._sessions.items() if s.user.id == user.id]
-        for sid in own[: max(0, len(own) - MAX_SESSIONS_PER_USER + 1)]:
-            del self._sessions[sid]
-        while len(self._sessions) >= MAX_SESSIONS_TOTAL:
-            self._sessions.popitem(last=False)
-        self._sessions[session_id] = Session(
+        session = Session(
             user,
             tuple(guilds),
             created_at=now,
@@ -116,63 +308,140 @@ class SessionStore:
             key_fingerprint=key_fingerprint,
             member_guild_ids=frozenset(member_guild_ids),
         )
+        self._admit(id_hash, session, persist=True)
+
+    def _admit(self, id_hash: str, session: Session, *, persist: bool) -> None:
+        """Entra na memória respeitando os limites (despejo do mais antigo, que também sai do banco)."""
+        own = [sid for sid, s in self._sessions.items() if s.user.id == session.user.id]
+        for sid in own[: max(0, len(own) - MAX_SESSIONS_PER_USER + 1)]:
+            self._forget(sid)
+        while len(self._sessions) >= MAX_SESSIONS_TOTAL:
+            self._forget(next(iter(self._sessions)))
+        self._sessions[id_hash] = session
+        if persist and self._persistence is not None:
+            self._persistence.save_new(_record_of(id_hash, session), _ms(self._ttl), _ms(self._idle))
 
     def get(self, session_id: Optional[str]) -> Optional[Session]:
         """Sessão do cookie do painel genérico (uma sessão da API nunca sai por aqui)."""
-        return self._lookup(session_id, None)
+        return self._lookup(_cookie_id(session_id) if session_id else None, None)
 
     def get_api(self, token: Optional[str], key_fingerprint: str) -> Optional[Session]:
         """Sessão da API pelo token; só vale para a chave de serviço que a criou (outra impressão = ausente)."""
         return self._lookup(_api_id(token) if token else None, key_fingerprint)
 
-    def _lookup(self, session_id: Optional[str], key_fingerprint: Optional[str]) -> Optional[Session]:
-        if not session_id:
+    def _lookup(self, id_hash: Optional[str], key_fingerprint: Optional[str]) -> Optional[Session]:
+        if not id_hash:
             return None
-        session = self._sessions.get(session_id)
+        session = self._sessions.get(id_hash)
         if session is None or session.key_fingerprint != key_fingerprint:
             return None
-        now = self._clock()
+        now = self.now()
         if self._is_expired(session, now):
-            del self._sessions[session_id]
+            self._forget(id_hash)
             return None
         session.last_seen = now
+        self._dirty.add(id_hash)
         return session
 
     def expires_at(self, session: Session) -> float:
         """O fim absoluto da sessão (TTL), no relógio do store; a ociosidade pode encerrá-la antes."""
         return session.created_at + self._ttl
 
+    # ------------------------------------------------------------------ revogação
+
+    def _forget(self, id_hash: str) -> None:
+        """Sai da memória na hora e o ``delete_one`` vai para a fila (antes do ``ready``: também para o conjunto pré-``ready``)."""
+        self._sessions.pop(id_hash, None)
+        self._dirty.discard(id_hash)
+        if not self._ready:
+            self._remember(self._pre_ids, id_hash)
+        if self._persistence is not None:
+            self._persistence.delete(id_hash)
+
+    def _remember(self, bucket: set[str], value: str) -> None:
+        if value in bucket or len(self._pre_ids) + len(self._pre_users) < MAX_PRE_READY_REVOCATIONS:
+            bucket.add(value)
+            return
+        self._pre_dropped += 1
+        logger.warning("Sessões do painel: %d revogação(ões) pré-ready além do teto", self._pre_dropped)
+
     def destroy(self, session_id: Optional[str]) -> None:
         if session_id:
-            self._sessions.pop(session_id, None)
+            self._forget(_cookie_id(session_id))
 
     def destroy_api(self, token: Optional[str]) -> None:
         if token:
-            self._sessions.pop(_api_id(token), None)
+            self._forget(_api_id(token))
 
-    def destroy_user(self, user_id: str) -> int:
-        """Destrói todas as sessões do usuário (e só as dele); devolve quantas eram. Levanta ``UserCleanupError`` (depois de
-        tudo feito) se um ouvinte falhou."""
-        mine = [sid for sid, session in self._sessions.items() if session.user.id == str(user_id)]
+    def _drop_user(self, user_id: str) -> int:
+        mine = [sid for sid, session in self._sessions.items() if session.user.id == user_id]
         for sid in mine:
-            del self._sessions[sid]
+            self._sessions.pop(sid, None)
+            self._dirty.discard(sid)
+        if not self._ready:
+            self._remember(self._pre_users, user_id)
+        return len(mine)
+
+    def _run_listeners(self, user_id: str) -> int:
         failures = 0
         for listener in self._user_listeners:  # quem guarda dados do usuário fora das sessões os descarta (sempre)
             try:
-                listener(str(user_id))
+                listener(user_id)
             except Exception as exc:  # noqa: BLE001 - os outros ouvintes e as sessões seguem; só o tipo vai ao log
                 logger.warning("Sessões: falha ao limpar dados do usuário (%s)", type(exc).__name__)
                 failures += 1
+        return failures
+
+    def destroy_user(self, user_id: str) -> int:
+        """Destrói todas as sessões do usuário (e só as dele) e enfileira o delete por ``user.id``; devolve quantas havia na
+        memória. Levanta ``UserCleanupError`` (depois de tudo feito) se um ouvinte falhou. Apagamento e ban usam ``revoke_user``."""
+        uid = str(user_id)
+        destroyed = self._drop_user(uid)
+        if self._persistence is not None:
+            self._persistence.delete_users([uid])
+        failures = self._run_listeners(uid)
         if failures:
-            raise UserCleanupError(len(mine), failures)
-        return len(mine)
+            raise UserCleanupError(destroyed, failures)
+        return destroyed
+
+    async def revoke_user(self, user_id: str | int) -> int:
+        """Apagamento e ban (C2): tira da memória **e** apaga por ``user.id`` no banco, aguardando a primeira tentativa (pega
+        também o que só existe no banco). Levanta ``SessionPurgeError`` se o delete no banco falhou e ``UserCleanupError`` se
+        só um ouvinte falhou, sempre depois de tudo feito."""
+        uid = str(user_id)
+        destroyed = self._drop_user(uid)
+        ops = self._persistence.delete_users([uid]) if self._persistence is not None else []
+        failures = self._run_listeners(uid)
+        if ops:
+            from empiremuse.panel.session_persistence import wait_attempt
+
+            if not await wait_attempt(ops[0], REVOKE_USER_TIMEOUT_S):
+                logger.warning("Sessões do painel: sessões guardadas de um usuário não apagadas do banco")
+                raise SessionPurgeError(destroyed, failures + 1)
+        if failures:
+            raise UserCleanupError(destroyed, failures)
+        return destroyed
+
+    def purge_banned(self, user_ids: Iterable[int | str]) -> int:
+        """A lista de banidos carregou: tira da memória e apaga do banco as sessões deles (T5). Devolve quantas havia na memória."""
+        ids = sorted({str(user_id) for user_id in user_ids})
+        targets = set(ids)
+        doomed = [sid for sid, session in self._sessions.items() if session.user.id in targets]
+        for sid in doomed:
+            self._sessions.pop(sid, None)
+            self._dirty.discard(sid)
+        if ids and self._persistence is not None:
+            self._persistence.delete_users(ids)
+        return len(doomed)
 
     def add_user_listener(self, listener: Callable[[str], None]) -> None:
-        """Registra o que roda em ``destroy_user`` (apagamento de dados, banimento): descartar o que o usuário tem em memória."""
+        """Registra o que roda em ``destroy_user``/``revoke_user`` (apagamento de dados, banimento)."""
         if listener not in self._user_listeners:
             self._user_listeners.append(listener)
 
     def _is_expired(self, session: Session, now: float) -> bool:
+        if max(session.created_at, session.last_seen) > now + FUTURE_SKEW_SECONDS:
+            return True  # C3: o relógio voltou
         return now - session.created_at >= self._ttl or now - session.last_seen > self._idle
 
     def _sweep(self, now: float) -> None:
@@ -180,11 +449,22 @@ class SessionStore:
             return
         self._next_sweep = now + SWEEP_INTERVAL_SECONDS
         for sid in [sid for sid, s in self._sessions.items() if self._is_expired(s, now)]:
-            del self._sessions[sid]
+            self._forget(sid)
+
+
+def sessions_available(store: Any, bans: Any) -> bool:
+    """As rotas de sessão atendem? Não antes do ``ready`` nem com a lista de banidos fora (503, nunca 401)."""
+    if not getattr(store, "ready", True):
+        return False
+    return bans is None or bool(getattr(bans, "loaded", True))
 
 
 def _api_id(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return session_hash(token)
+
+
+def _cookie_id(session_id: str) -> str:
+    return session_hash(session_id)
 
 
 @dataclass(frozen=True)
