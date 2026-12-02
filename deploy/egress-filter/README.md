@@ -21,8 +21,8 @@ Esta pasta é a **fase 1: só o repositório e a prova em CI**. Instalar no host
 | `empiremuse-egress.nft` | As regras (tabela própria `inet empiremuse_egress`; não toca nas do Docker). |
 | `egress-vars.nft.example` | Variáveis: uid do bot, portas locais permitidas, porta fixa do relay, exceções extras, modo (recusa ou observa). |
 | `empiremuse-egress-filter.service` | Carrega e mantém a tabela antes do bot; `reload` troca as regras de forma atômica; `Conflicts=nftables.service`. |
-| `check-egress-filter.py` | Confere a ESTRUTURA da tabela e o env do bot; usado no `ExecStartPre` do bot e no vigia (falha fechada). |
-| `empiremuse-egress-check.service` e `.timer` | O vigia: a cada minuto roda o check; se falhar, `empiremuse-egress-alert.service` registra o alerta e para o bot. |
+| `check-egress-filter.py` | Confere a ESTRUTURA da tabela e (com `--env`) o env do bot; usado no `ExecStartPre` do bot, na unit do filtro e no vigia (falha fechada). |
+| `empiremuse-egress-check.service` e `.timer` | O vigia: a cada minuto confere só a TABELA; depois de **2 falhas consecutivas**, `empiremuse-egress-alert.service` registra o alerta e para o bot. |
 | `test/` | A prova: `run-tests.bash` (netns descartáveis) e `mutation-tests.bash` (cada mutante das regras tem de ser pego). |
 
 ## Regras (resumo)
@@ -57,14 +57,16 @@ o socket do updater (Unix, fora do filtro). O bot **não** disca para a rede `17
 
 1. Descubra que o bot realmente precisa dela (modo observação por um dia; `journalctl -k | grep empiremuse-egress` e `nft list set inet empiremuse_egress seen4`).
 2. Para um destino em `127.0.0.1`, acrescente **IP exato e porta** em `extra_loopback_tcp` no `/etc/empiremuse/egress/egress-vars.nft` (`{ 127.0.0.1 . 0, 127.0.0.1 . 27017 }`; o `127.0.0.1 . 0` é um marcador).
-   Para qualquer outro destino ou protocolo, uma regra exata nova em `empiremuse-egress.nft` (nunca uma faixa nem a rede inteira) e o caso permitido **e** o vizinho negado em `test/run-tests.bash`.
+   **Só `allow_loopback_tcp` se estende sem código.** Para qualquer outro destino, protocolo ou resolvedor, uma regra exata nova em `empiremuse-egress.nft` (nunca uma faixa nem a rede inteira) **não basta**: o
+   `check-egress-filter.py` reprova qualquer `accept` de uma classe que ele não conhece, e então o bot não sobe e o vigia o para. Uma regra nova precisa também da **classe dela no check** (forma exata, uma vez só) e
+   do teste: o caso permitido **e** o vizinho negado em `test/run-tests.bash`, mais a mutação do check correspondente.
 3. Aplique com **`systemctl reload empiremuse-egress-filter`** (atômico; não reinicia o bot).
 4. Justifique no PR: tudo que o bot alcança, o Lavalink também alcança.
 
 ### Quem hospeda sozinho (host-run)
 
 - **Mongo local** (`127.0.0.1:27017` ou o `MONGO_LOCAL_PORT`): não vem liberado. Acrescente `127.0.0.1 . 27017` em `extra_loopback_tcp` (acima).
-- **DNS:** só `127.0.0.53:53` (systemd-resolved) é liberado. Com outro resolvedor local (`127.0.0.1:53`, dnsmasq, unbound) ou DNS direto, o bot não resolve nomes; o `check-egress-filter.py` **avisa** quando o `resolv.conf` não aponta para `127.0.0.53`. Libere o seu resolvedor com uma regra exata.
+- **DNS:** só `127.0.0.53:53` (systemd-resolved) é liberado. Com outro resolvedor local (`127.0.0.1:53`, dnsmasq, unbound) ou DNS direto, o bot não resolve nomes; o `check-egress-filter.py` **avisa** quando o `resolv.conf` não aponta para `127.0.0.53`. Para liberar o seu resolvedor é preciso uma regra exata **e** a classe dela no `check-egress-filter.py` com teste (veja "Como acrescentar uma porta": só `allow_loopback_tcp` se estende sem código); sem isso o check reprova a regra e o bot não sobe.
 - **Modo compose:** não coberto (ver o aviso no topo).
 
 ## Instalação no host (produção: só com o OK explícito do dono)
@@ -76,7 +78,8 @@ Proposta, a executar depois do merge da fase 1; cada passo com verificação e r
    `systemctl mask nftables.service` (o `/etc/nftables.conf` do Debian começa com `flush ruleset` e apagaria as tabelas do Docker e esta; a unit do filtro também tem `Conflicts=nftables.service`);
    conferir que `/etc/resolv.conf` aponta para `127.0.0.53`. Copiar `empiremuse-egress.nft`, `egress-vars.nft` (de `egress-vars.nft.example`, com `relay_port` = `RADIO_RELAY_PORT` do bot e `deny_chain = deny_observe`), este README
    e as units para `/etc/empiremuse/egress/` e `/etc/systemd/system/`; `check-egress-filter.py` para `/usr/local/sbin/` (root, 0755). Criar `/etc/empiremuse/egress/check.env` com
-   `EGRESS_CHECK_ARGS=--uid 10001 --env <caminho da credencial do bot>` (as units do filtro e do vigia leem este arquivo; o `--uid` tem de ser o `bot_uid` do `egress-vars.nft`). Verificar: `nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft` e `systemctl daemon-reload`.
+   `EGRESS_UID=10001` (igual ao `bot_uid` do `egress-vars.nft`) e `EGRESS_CHECK_ARGS=--env <caminho da credencial do bot>` (as units do filtro e do vigia leem este arquivo). **A credencial e o diretório dela têm de ser do root e sem escrita para grupo e outros**
+   (o check recusa o contrário: quem edita o env decide o que ele aprova). Ela pode ficar em `/var/tmp`: as units do filtro e do vigia não usam `PrivateTmp`, de propósito. Verificar: `nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft` e `systemctl daemon-reload`.
 2. **Modo observação (24 h ou mais):** `systemctl enable --now empiremuse-egress-filter` (o bot ainda sem o `Requires=`). As negações só contam e registram. Revisar `journalctl -k | grep empiremuse-egress` e
    `nft list set inet empiremuse_egress seen4` (cada destino aparece uma vez). Qualquer destino legítimo = acrescentar a porta (seção acima) antes de enforçar. **24 h podem não cobrir rotinas raras** (semanais, mensais: backups, atualizações, relatórios): estenda a observação se houver alguma.
 3. **Enforçar:** *antes*, armar o desfazer automático, no padrão do `deploy/host/cf-firewall.sh`: `systemd-run --unit=egress-undo --on-active=10m /usr/sbin/nft delete table inet empiremuse_egress`.
@@ -85,9 +88,9 @@ Proposta, a executar depois do merge da fase 1; cada passo com verificação e r
    *Antes de desarmar*, confirme os dois estados: `nft list table inet empiremuse_egress` (a tabela tem de existir) e `systemctl is-active egress-undo.timer` (se o desfazer já disparou, a tabela foi removida:
    o filtro está inativo, reaplique-o com `systemctl reload empiremuse-egress-filter` e refaça as verificações). Só então desarmar: `systemctl stop egress-undo.timer`.
 4. **Falha fechada:** a unit transient do bot (`restart.sh`) ganha `-p Requires=empiremuse-egress-filter.service -p After=empiremuse-egress-filter.service` e
-   `-p ExecStartPre=+/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --enforce --uid 10001 --env <credencial>`. Sem a tabela, o bot não sobe. Ligar o vigia: `systemctl enable --now empiremuse-egress-check.timer`.
+   `-p ExecStartPre=+/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --enforce --uid 10001 --env <credencial>`. Sem a tabela, o bot não sobe. O `ExecStartPre` confere também o env do bot (deriva de `PORT`, `SERVER_PORT` ou `RADIO_RELAY_PORT` barra o início); o vigia **não** (ele só vê a tabela). Ligar o vigia: `systemctl enable --now empiremuse-egress-check.timer`.
 
-**Atenção ao `Requires=`:** com o passo 4, `stop` e `restart` do filtro **param o bot**. Para trocar as regras ou acrescentar uma porta use sempre `systemctl reload empiremuse-egress-filter`.
+**Atenção ao `Requires=`:** com o passo 4, `systemctl stop` do filtro **para o bot** e `systemctl restart` do filtro **reinicia o bot**. Para trocar as regras ou acrescentar uma porta use sempre `systemctl reload empiremuse-egress-filter`.
 
 ### Rollback (nesta ordem)
 
@@ -114,4 +117,5 @@ Rodar localmente: como root, `JAVA_BIN=... JAVA_CLASSES=... deploy/egress-filter
 - Vale para o bot inteiro (também protege o bot, que não precisa de destino interno além do listado).
 - Só o host-run; o modo compose volta com ganchos próprios (backlog).
 - O uid do bot roda sem `CAP_NET_ADMIN` nem `CAP_NET_RAW` e com `NoNewPrivileges` (unit `empiremuse-host`): não cria túnel nem socket raw para contornar. Mantenha assim.
-- O vigia detecta a tabela ausente ou alterada em até 1 minuto; não substitui o `Requires=` e o check do início do bot.
+- O vigia detecta a tabela ausente ou alterada e age depois de **2 falhas consecutivas** (2 a 3 minutos); não vê deriva de configuração (isso é do check do início do bot) e não substitui o `Requires=`. Ele exige o modo que recusa: **desligue o timer antes de voltar ao modo observação** (`systemctl disable --now empiremuse-egress-check.timer`) e religue depois de enforçar de novo.
+- As portas que o check espera seguem a lógica do bot (`config_loader.resolve_port`): web = `PORT`, senão `SERVER_PORT` (Pterodactyl), senão 6000; Lavalink local = `SERVER_PORT`, senão 8090. `SERVER_PORT` tem os dois papéis: com `PORT` definido ela é só a porta do Lavalink.

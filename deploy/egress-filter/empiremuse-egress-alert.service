@@ -8,4 +8,5 @@ Description=Alerta: filtro de saída do EmpireMuse ausente ou alterado
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/logger -p user.crit -t empiremuse-egress "ALERTA: o filtro de saida esta ausente, alterado ou em modo observacao; parando empiremuse-host.service"
-ExecStart=/usr/bin/systemctl stop empiremuse-host.service
+# O "-" ignora o código de saída: parar uma unit transient que já foi parada (código 5) não deve marcar o alerta como falho a cada minuto.
+ExecStart=-/usr/bin/systemctl stop empiremuse-host.service

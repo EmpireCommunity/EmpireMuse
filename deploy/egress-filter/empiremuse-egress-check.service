@@ -1,17 +1,23 @@
-# Vigia do filtro de saída: confere a ESTRUTURA da tabela (check-egress-filter.py --enforce). Se falhar (tabela apagada, regra alterada ou modo
-# observação), o OnFailure= para o bot e registra o alerta: o filtro nunca fica aberto em silêncio. Disparado a cada minuto pelo .timer.
-# Argumentos locais (arquivo /etc/empiremuse/egress/check.env, lido também pela unit do filtro: o uid e o env são UMA configuração), por exemplo:
-#   EGRESS_CHECK_ARGS=--uid 10001 --env /caminho/da/credencial-do-bot.json
-# O --uid tem de ser igual ao bot_uid do egress-vars.nft. A credencial pode ficar em /var/tmp: esta unit NÃO usa PrivateTmp justamente para enxergar o mesmo
-# /var/tmp do host; um PrivateTmp=yes esconderia o arquivo e o vigia pararia o bot com a configuração válida. Prefira um caminho persistente fora de /tmp e /var/tmp.
+# Vigia do filtro de saída (falha ABERTA): confere só a TABELA (check-egress-filter.py --enforce, sem --env) e, depois de 2 falhas CONSECUTIVAS, o OnFailure= para o
+# bot e registra o alerta. Não confere o env do bot: mudar PORT, SERVER_PORT ou RADIO_RELAY_PORT é deriva de configuração (o ExecStartPre do bot a barra no próximo início),
+# não falha aberta, e uma única chamada lenta do nft não deve derrubar um bot saudável. Disparado a cada minuto pelo .timer.
+# Configuração (arquivo opcional /etc/empiremuse/egress/check.env, lido também pela unit do filtro: uma configuração só), por exemplo:
+#   EGRESS_UID=10001
+#   EGRESS_CHECK_ARGS=--env /caminho/da/credencial-do-bot.json
+# O EGRESS_UID tem de ser igual ao bot_uid do egress-vars.nft. A credencial (lida só pela unit do filtro e pelo ExecStartPre do bot) pode ficar em /var/tmp; esta unit
+# também não usa PrivateTmp, para enxergar o mesmo /var/tmp do host. Prefira um caminho persistente fora de /tmp e /var/tmp, do root, sem escrita para grupo e outros.
 [Unit]
 Description=Confere o filtro de saída do EmpireMuse
 OnFailure=empiremuse-egress-alert.service
 
 [Service]
 Type=oneshot
+Environment=EGRESS_UID=10001
 EnvironmentFile=-/etc/empiremuse/egress/check.env
-ExecStart=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --enforce $EGRESS_CHECK_ARGS
+# O contador de falhas consecutivas vive em /run/empiremuse-egress (preservado entre as execuções do timer).
+RuntimeDirectory=empiremuse-egress
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --enforce --uid $EGRESS_UID --state /run/empiremuse-egress/falhas --failures-to-fail 2
 CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=yes
@@ -19,5 +25,7 @@ ProtectSystem=strict
 ProtectHome=read-only
 PrivateDevices=yes
 RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
 LockPersonality=yes
 SystemCallArchitectures=native

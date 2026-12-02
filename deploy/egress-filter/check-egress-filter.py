@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import os
 import json
 import re
 import subprocess
@@ -56,6 +57,7 @@ VERDICTS = ("accept", "drop", "reject", "jump", "goto", "return", "queue", "cont
 # python3 do host e do runner. Não troque por `except (A, B)` inline.
 _PARSE_ERRORS = (ValueError, KeyError, TypeError)
 _NFT_ERRORS = (OSError, subprocess.SubprocessError)
+_STATE_ERRORS = (OSError, ValueError)
 
 
 class CheckError(Exception):
@@ -224,12 +226,14 @@ def _classify_accept(rule: dict[str, Any], sets: dict[str, dict[str, Any]]) -> t
         if (
             len(matches) == 1
             and _left_is(matches[0], "ct", key="state")
+            and matches[0].get("op") in ("==", "in")
             and set(_right_values(matches[0])) == {"established"}
         ):
             return "established", []
         if (
             len(matches) == 2
             and _left_is(matches[0], "ct", key="state")
+            and matches[0].get("op") in ("==", "in")
             and set(_right_values(matches[0])) == {"related"}
         ):
             if _left_is(matches[1], "meta", key="l4proto") and _only_right(matches[1], {"icmp", "ipv6-icmp"}):
@@ -279,6 +283,10 @@ def _check_bot_out(
         verdict = _verdict(rule)
         if verdict == "accept":
             kind, found = _classify_accept(rule, sets)
+            if kind in seen_classes:
+                raise CheckError(
+                    f"a regra {kind} aparece mais de uma vez em bot_out (cada classe de exceção existe UMA vez)"
+                )
             seen_classes.append(kind)
             ports[kind] = found
             last_accept = index
@@ -291,12 +299,21 @@ def _check_bot_out(
                 raise CheckError(
                     "a regra de negação deve ter UMA condição de igualdade (o seletor), nada que a estreite ou inverta"
                 )
-            if _left_is(matches[0], "fib", result="type") and matches[0].get("right") == "local":
+            fib = matches[0].get("left", {}).get("fib", {})
+            if (
+                _left_is(matches[0], "fib", result="type")
+                and fib.get("flags") == ["daddr"]
+                and matches[0].get("right") == "local"
+            ):
                 selector = "local"
-            elif matches[0].get("right") in ("@deny4", "@deny6"):
-                selector = str(matches[0]["right"])
+            elif matches[0].get("right") == "@deny4" and _left_is(matches[0], "payload", protocol="ip", field="daddr"):
+                selector = "@deny4"
+            elif matches[0].get("right") == "@deny6" and _left_is(matches[0], "payload", protocol="ip6", field="daddr"):
+                selector = "@deny6"
             else:
-                raise CheckError("jump de negação com seletor desconhecido")
+                raise CheckError(
+                    "jump de negação com seletor desconhecido (o seletor tem de olhar o endereço de DESTINO, daddr)"
+                )
             if selector in denial_targets:
                 raise CheckError(f"negação {selector} repetida em bot_out")
             denial_targets[selector] = str(target)
@@ -318,8 +335,21 @@ def _check_bot_out(
     return next(iter(denial_targets.values())), ports
 
 
+def _require_root_owned(path: str) -> None:
+    """O arquivo e o diretório dele têm de ser do root e sem escrita para grupo e outros: quem edita o env decide o que o check aprova."""
+    for target, label in ((path, "o arquivo"), (os.path.dirname(os.path.abspath(path)), "o diretório do arquivo")):
+        info = os.stat(target)
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise CheckError(f"{label} do --env precisa ser do root e sem escrita para grupo e outros")
+
+
 def _read_env_ports(path: str) -> tuple[int, int, int]:
-    """(PORT, SERVER_PORT, RADIO_RELAY_PORT) do arquivo; só essas três chaves são lidas, nada mais é guardado nem impresso."""
+    """(porta web, porta do Lavalink, RADIO_RELAY_PORT) como o BOT as resolve; só PORT, SERVER_PORT e RADIO_RELAY_PORT são lidas.
+
+    Igual ao bot (`config_loader.resolve_port`): a web é PORT, senão SERVER_PORT (Pterodactyl), senão 6000; o Lavalink local usa SERVER_PORT, senão 8090.
+    Nada além dessas chaves é guardado nem impresso.
+    """
+    _require_root_owned(path)
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
     values: dict[str, str] = {}
@@ -339,20 +369,17 @@ def _read_env_ports(path: str) -> tuple[int, int, int]:
             if value:
                 values[name] = value
     try:
-        return (
-            int(values.get("PORT", DEFAULT_WEB_PORT)),
-            int(values.get("SERVER_PORT", DEFAULT_LAVALINK_PORT)),
-            int(values.get("RADIO_RELAY_PORT", 0)),
-        )
+        web = int(values.get("PORT") or values.get("SERVER_PORT") or DEFAULT_WEB_PORT)
+        return web, int(values.get("SERVER_PORT") or DEFAULT_LAVALINK_PORT), int(values.get("RADIO_RELAY_PORT") or 0)
     except ValueError as error:
         raise CheckError("PORT, SERVER_PORT ou RADIO_RELAY_PORT do env do bot não é número") from error
 
 
 def _check_env(path: str, ports: dict[str, list[int]]) -> None:
     web, lavalink, relay_env = _read_env_ports(path)
-    if sorted(ports["lavalink+web"]) != sorted({web, lavalink}):
+    if set(ports["lavalink+web"]) != {web, lavalink}:
         raise CheckError(
-            f"portas do filtro {sorted(ports['lavalink+web'])} diferem das do bot (web {web}, Lavalink {lavalink})"
+            f"portas do filtro {sorted(set(ports['lavalink+web']))} diferem das do bot (web {web}, Lavalink {lavalink})"
         )
     relay_filter = ports["relay"][0] if ports["relay"] else 0
     if relay_env and not relay_filter:
@@ -377,6 +404,26 @@ def _warn_resolv(path: str) -> None:
         )
 
 
+def _record_failures(path: str, *, failed: bool) -> int:
+    """Falhas CONSECUTIVAS do vigia, no arquivo de estado (em /run, gravado de forma atômica); sucesso zera. Erro de E/S conta como falha."""
+    count = 0
+    if failed:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                count = int(handle.read().strip() or 0)
+        except _STATE_ERRORS:
+            count = 0
+        count += 1
+    try:
+        temp = f"{path}.tmp"
+        with open(temp, "w", encoding="utf-8") as handle:
+            handle.write(f"{count}\n")
+        os.replace(temp, path)
+    except OSError:
+        return 1 if failed else 0
+    return count
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--enforce", action="store_true", help="o modo observação também reprova")
@@ -385,6 +432,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--env", help="arquivo de env/credencial do bot (só PORT, SERVER_PORT e RADIO_RELAY_PORT são lidas)"
     )
     parser.add_argument("--resolv", default="/etc/resolv.conf", help="resolv.conf a conferir")
+    parser.add_argument("--state", help="arquivo de estado (vigia): conta falhas consecutivas entre execuções")
+    parser.add_argument(
+        "--failures-to-fail",
+        type=int,
+        default=1,
+        help="com --state: só sai com 1 depois de N falhas CONSECUTIVAS (padrão 1)",
+    )
     parser.add_argument("--nft", default="nft", help="caminho do nft")
     args = parser.parse_args(argv)
     try:
@@ -401,7 +455,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise CheckError("MODO OBSERVAÇÃO (deny_observe) ativo, e o início exige o modo que recusa")
     except (CheckError, json.JSONDecodeError, KeyError, TypeError, OSError) as error:
         sys.stderr.write(f"filtro de saída: {error}\n")
+        if not args.state:
+            return 1
+        count = _record_failures(args.state, failed=True)
+        if count < args.failures_to_fail:
+            sys.stderr.write(
+                f"filtro de saída: falha {count} de {args.failures_to_fail}; aguardando a confirmação antes de agir\n"
+            )
+            return 0
         return 1
+    if args.state:
+        _record_failures(args.state, failed=False)
     _warn_resolv(args.resolv)
     sys.stdout.write(f"filtro de saída ativo ({mode})\n")
     return 0

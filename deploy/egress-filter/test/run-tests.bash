@@ -344,19 +344,20 @@ if old not in text:
 open(dst, "w", encoding="utf-8").write(text.replace(old, new, 1))
 PYEOF
     if [ $? -ne 0 ]; then
-        failures=$((failures + 1))
-        echo "  FALHA mutação do check inválida: $1"
-        return
+        echo "  ERRO de preparação: mutação do check inválida ($1); o arquivo de regras mudou e o texto do mutante precisa acompanhar"
+        exit 2
     fi
     mkdir -p "$WORK/etc"
     sed -e "s/^define relay_port = .*/define relay_port = 8765/" "$HERE/../egress-vars.nft.example" > "$WORK/etc/egress-vars.nft"
     if ! in_h nft -I "$WORK/etc" -f "$WORK/mut.nft"; then
-        failures=$((failures + 1))
-        echo "  FALHA mutação não carrega: $1"
-        return
+        echo "  ERRO de preparação: a tabela alterada não carrega ($1)"
+        exit 2
     fi
     expect_check "check reprova: $1" deny --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
 }
+if [ -n "${RULES_FILE:-}" ]; then
+    echo "-- mutações do check: PULADAS com RULES_FILE (as regras já são um mutante; um mutante equivalente sairia com 1 sem provar nada)"
+else
 mutate_and_check "deny_enforce com accept no lugar de reject" $'    chain deny_enforce {\n        meta l4proto tcp reject with tcp reset\n        reject with icmpx type admin-prohibited\n    }' $'    chain deny_enforce {\n        accept\n    }'
 mutate_and_check "accept extra antes das negações" '        # Negações. O log vem antes' $'        ip daddr 10.9.9.9 accept\n        # Negações. O log vem antes'
 mutate_and_check "exceção alargada para 127.0.0.0/8" 'ip daddr 127.0.0.1 tcp dport { $lavalink_port, $bot_web_port }' 'ip daddr 127.0.0.0/8 tcp dport { $lavalink_port, $bot_web_port }'
@@ -369,6 +370,41 @@ mutate_and_check "negação estreitada por uma segunda condição" 'ip daddr @de
 mutate_and_check "negação com seletor invertido (!=)" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr != @deny4 counter jump $deny_chain'
 mutate_and_check "related de qualquer protocolo" 'ct state related meta l4proto { icmp, ipv6-icmp } accept' 'ct state related accept'
 mutate_and_check "established aceitando também new" 'ct state established accept' 'ct state established,new accept'
+mutate_and_check "classe de exceção repetida (relay)" '        ip daddr 127.0.0.1 tcp dport $relay_port accept comment "relay"' $'        ip daddr 127.0.0.1 tcp dport 9999 accept comment "relay"\n        ip daddr 127.0.0.1 tcp dport $relay_port accept comment "relay"'
+mutate_and_check "classe de exceção repetida (lavalink+web)" '        ip daddr 127.0.0.1 tcp dport { $lavalink_port, $bot_web_port } accept comment "lavalink+web"' $'        ip daddr 127.0.0.1 tcp dport 9999 accept comment "lavalink+web"\n        ip daddr 127.0.0.1 tcp dport { $lavalink_port, $bot_web_port } accept comment "lavalink+web"'
+mutate_and_check "ct state com operador invertido (established)" 'ct state established accept' 'ct state != established accept'
+mutate_and_check "ct state com operador invertido (related com ICMP)" 'ct state related meta l4proto { icmp, ipv6-icmp } accept' 'ct state != related meta l4proto { icmp, ipv6-icmp } accept'
+mutate_and_check "negação IPv4 olhando a origem em vez do destino" 'ip daddr @deny4 counter jump $deny_chain' 'ip saddr @deny4 counter jump $deny_chain'
+mutate_and_check "negação IPv6 olhando a origem em vez do destino" 'ip6 daddr @deny6 counter jump $deny_chain' 'ip6 saddr @deny6 counter jump $deny_chain'
+mutate_and_check "negação de endereço local com flags erradas" 'fib daddr type local counter jump $deny_chain' 'fib saddr type local counter jump $deny_chain'
+fi
+
+# ---------- 2c. posse do --env e histerese do vigia ----------
+echo "== 2c. posse do env e vigia com 2 falhas consecutivas"
+load_rules 8765 deny_enforce
+mkdir -p "$WORK/envdir-aberto"
+chmod 775 "$WORK/envdir-aberto"
+cp "$WORK/env.ok.json" "$WORK/envdir-aberto/env.json"
+cp "$WORK/env.ok.json" "$WORK/env.gravavel.json"
+chmod 666 "$WORK/env.gravavel.json"
+cp "$WORK/env.ok.json" "$WORK/env.deoutro.json"
+chown "$OTHER_UID" "$WORK/env.deoutro.json"
+expect_check "check aceita env do root em diretório do root" allow --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
+expect_check "check recusa env com escrita para outros" deny --env "$WORK/env.gravavel.json" --resolv "$WORK/resolv.ok"
+expect_check "check recusa env de outro dono" deny --env "$WORK/env.deoutro.json" --resolv "$WORK/resolv.ok"
+expect_check "check recusa env em diretório com escrita para o grupo" deny --env "$WORK/envdir-aberto/env.json" --resolv "$WORK/resolv.ok"
+in_h nft delete table inet empiremuse_egress
+rm -f "$WORK/estado"
+watch() {
+    in_h python3 -I "$CHECK" --enforce --state "$WORK/estado" --failures-to-fail 2 --resolv "$WORK/resolv.ok" > /dev/null 2>&1
+    echo $?
+}
+if [ "$(watch)" = 0 ]; then check "vigia: 1a falha (tabela ausente) ainda não age" allow OK; else check "vigia: 1a falha (tabela ausente) ainda não age" allow FALHA; fi
+if [ "$(watch)" = 1 ]; then check "vigia: 2a falha consecutiva age" deny BLOCKED; else check "vigia: 2a falha consecutiva age" deny OK; fi
+load_rules 8765 deny_enforce
+if [ "$(watch)" = 0 ]; then check "vigia: com a tabela volta ao normal e zera o contador" allow OK; else check "vigia: com a tabela volta ao normal e zera o contador" allow FALHA; fi
+in_h nft delete table inet empiremuse_egress
+if [ "$(watch)" = 0 ]; then check "vigia: depois de zerar, uma nova falha isolada não age" allow OK; else check "vigia: depois de zerar, uma nova falha isolada não age" allow FALHA; fi
 
 # ---------- 3. modo observação ----------
 echo "== 3. deny_observe: passa, conta e registra uma vez por destino"
