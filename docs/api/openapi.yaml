@@ -347,6 +347,9 @@ paths:
         **Antes de o bot ficar pronto** (restauração das sessões na subida, ou lista de banidos não carregada): com chave
         válida e token de formato válido, o logout vale assim mesmo e responde `204` (o token não volta na restauração);
         token ausente ou fora do formato dá `503 bot_unavailable`.
+
+        **No desligamento do bot** o logout **não** vale: responde `503 bot_unavailable` (a revogação não chegaria mais ao
+        banco); o painel tenta de novo depois do reinício.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -2907,8 +2910,8 @@ components:
             $ref: "#/components/schemas/ErrorBotUnavailable"
     NotReady:
       description: |
-        O bot ainda não está pronto (bots não subiram, lista de banidos não carregada, sessões sendo restauradas na subida);
-        tente de novo. Nunca é motivo para esquecer a sessão do usuário.
+        O bot ainda não está pronto (bots não subiram, lista de banidos não carregada, sessões sendo restauradas na subida) ou
+        está desligando; tente de novo. Nunca é motivo para esquecer a sessão do usuário.
       headers:
         Cache-Control:
           $ref: "#/components/headers/CacheControl"
