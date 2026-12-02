@@ -3,7 +3,7 @@
 - ``playlist_covers``: um documento por (servidor, escopo, nome ``casefold``), com ``url_hash``, ``cover_key`` e os instantes. Fica fora
   da exportação e da importação, e gravá-lo não sobe o ``rev`` do documento único do servidor (o formulário do painel não dá conflito).
 - ``cover_refs``: por ``cover_key``, os servidores que a usam, o primeiro servidor e a data. Registro de origem para incidente: só no
-  banco, nunca no log.
+  banco, nunca no log. Sem uso, fica como lápide (``guilds`` vazio, primeiro servidor e data mantidos) até o emoji sair das listagens.
 - ``cover_blocklist``: chaves bloqueadas pelo dono (durável e global; motivo em código fixo).
 - ``cover_guilds``: a lista do dono (``allowed``) e o bloqueio por servidor (``blocked``).
 - ``cover_usage``: por ``application_id``, o ``last_used`` de cada ``plc_*`` (para o despejo LRU).
@@ -137,6 +137,10 @@ class CoverStore:
     async def block(self, key: str, reason: str, guilds: Iterable[int], now: float) -> None:
         doc = {"reason": reason if reason in BLOCK_REASONS else "other", "blocked_at": now, "guilds": sorted(guilds)}
         await self._save(key, doc, BLOCKLIST)
+
+    async def is_blocked(self, key: str) -> bool:
+        """A chave está na lista durável (leitura pontual; o erro do banco sobe e quem cria recusa)."""
+        return bool(await self._db.find_doc(key, db_name=BLOCKLIST, collection=COVERS_DB))
 
     async def unblock(self, key: str) -> int:
         return await self._delete([key], BLOCKLIST)

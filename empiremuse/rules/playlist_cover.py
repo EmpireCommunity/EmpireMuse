@@ -48,6 +48,8 @@ RECHECK_AFTER_S = 7 * 86400.0
 RECREATE_COOLDOWN_S = 3600.0  # nem despejar um recém-criado, nem recriar um despejado antes disto
 GC_GRACE_S = 600.0
 GC_MAX_DELETES = 50
+# A origem sem uso fica como lápide até o emoji sair de toda listagem e, no mínimo, por este prazo.
+REF_TOMBSTONE_S = 30 * 86400.0
 LAST_USED_WRITE_S = 600.0
 DAY_S = 86400.0
 EGRESS_PARALLEL = 1
@@ -77,6 +79,8 @@ REASONS = frozenset(
         "scan",
         "list",
         "delete",
+        "unused",
+        "internal",
     }
 )
 

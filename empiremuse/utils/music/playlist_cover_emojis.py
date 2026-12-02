@@ -7,8 +7,13 @@
 - **Fila:** serial, no máximo 60 criações por hora, em rodízio por servidor (uma de cada servidor por vez), com orçamento de 100 por
   servidor por dia, deduplicação de voo por chave, até 3 tentativas por chave por dia e 1 h antes de recriar uma chave despejada.
 - **Cota:** no teto (1800) despeja primeiro os órfãos, depois o menor ``last_used``; nunca um criado há menos de 1 h. Delete só por id.
-- **Respostas:** ``429`` espera o ``retry_after`` (com teto) e a chave volta para a frente; ``400`` de nome existente relê a listagem e
-  adota o id. Nunca ``PATCH``. O log leva só códigos e contagens (exceção só por tipo e status).
+- **Antes do upload:** quem chama passa ``refuse`` (a chave bloqueada na memória ou na lista durável, ou fora das chaves em uso, não
+  sobe), conferido de novo com a trava tomada.
+- **Respostas:** ``429`` devolve a chave para a frente e espera o ``retry_after`` (com teto) FORA da trava; ``400``/50035 só vira
+  ``name_taken`` se a listagem recém-lida tem o nome (adota o id); senão conta tentativa como qualquer outra falha. Nunca ``PATCH``.
+  O log leva só códigos e contagens (exceção só por tipo e status).
+- **Mudanças:** cada ``plc_*`` que entra ou sai do índice (criado, despejado, apagado) vai para ``take_changed``, e o serviço redesenha
+  as mensagens dos servidores que o usam.
 """
 
 from __future__ import annotations
@@ -47,6 +52,7 @@ HOUR_S = 3600.0
 NAME_EXISTS_CODE = 50035
 
 PngFor = Callable[[str], Awaitable[Optional[bytes]]]
+Refuse = Callable[[str], Awaitable[Optional[str]]]
 Sleep = Callable[[float], Awaitable[object]]
 
 
@@ -83,6 +89,8 @@ class AppCoverEmojis:
         self._evicted: dict[str, float] = {}
         self._flushed: dict[str, float] = {}
         self._dirty = False
+        self._retry_wait = 0.0
+        self._changed: set[str] = set()
         self.wake = asyncio.Event()
 
     # ------------------------------------------------------------------ índice
@@ -98,6 +106,8 @@ class AppCoverEmojis:
         for item in listing:
             created = snowflake_ms(item.emoji_id)
             index[item.name] = IndexEntry(item.emoji_id, created, max(created, known.get(item.name, created)))
+        if self.ready:  # outro processo criou ou apagou: as mensagens que mostram essas chaves mudam
+            self._changed.update(key_of(name) or "" for name in set(self.index) ^ set(index))
         self.index = index
         self.ready = True
 
@@ -134,7 +144,21 @@ class AppCoverEmojis:
 
     def drop(self, names: Iterable[str]) -> None:
         for name in names:
-            self.index.pop(name, None)
+            if self.index.pop(name, None) is not None:
+                self._changed.add(key_of(name) or "")
+
+    def take_changed(self) -> frozenset[str]:
+        """As chaves que entraram ou saíram do índice desde a última chamada (as mensagens que as mostram precisam ser refeitas)."""
+        changed, self._changed = frozenset(self._changed - {""}), set()
+        return changed
+
+    def prune(self) -> None:
+        """Esquece contadores de dias passados, despejos fora da espera e gravações de uso de emojis que saíram do índice."""
+        day, now = self._day(), self._clock()
+        self._guild_day = {k: v for k, v in self._guild_day.items() if k[1] >= day}
+        self._tries = {k: v for k, v in self._tries.items() if k[1] >= day}
+        self._evicted = {k: t for k, t in self._evicted.items() if now - t < RECREATE_COOLDOWN_S}
+        self._flushed = {name: t for name, t in self._flushed.items() if name in self.index}
 
     # ------------------------------------------------------------------ fila
 
@@ -198,11 +222,12 @@ class AppCoverEmojis:
         key: str,
         png_for: PngFor,
         live_keys: Callable[[], frozenset[str]],
-        blocked: Callable[[str], bool],
+        refuse: Refuse,
     ) -> str:
-        """Uma criação. Devolve um código: ``created``, ``exists``, ou o motivo de não ter criado (``rules.playlist_cover.REASONS``)."""
-        if blocked(key):
-            return "blocked"
+        """Uma criação. Devolve um código: ``created``, ``exists``, ou o motivo de não ter criado (``rules.playlist_cover.REASONS``).
+        O ``429`` espera o ``retry_after`` depois de soltar a trava (o bloqueio do dono e o coletor deste app não ficam parados)."""
+        if (code := await refuse(key)) is not None:
+            return code
         if self._guild_day.get((guild_id, self._day()), 0) >= GUILD_DAILY_BUDGET:
             return "budget"
         self._inflight.add(key)
@@ -213,15 +238,24 @@ class AppCoverEmojis:
             if len(png) > EMOJI_MAX_BYTES:
                 return "too_big"
             async with self.lock:
-                if blocked(key):  # o dono pode ter bloqueado durante a busca dos bytes
-                    return "blocked"
-                if plc_name(key) in self.index:
-                    return "exists"
-                if not await self._make_room(live_keys()):
-                    return "cap"
-                return await self._upload(guild_id, key, png)
+                code = await self._create_locked(guild_id, key, png, live_keys, refuse)
         finally:
             self._inflight.discard(key)
+        if code == "rate_limited":
+            wait, self._retry_wait = self._retry_wait, 0.0
+            await self._sleep(wait)
+        return code
+
+    async def _create_locked(
+        self, guild_id: int, key: str, png: bytes, live_keys: Callable[[], frozenset[str]], refuse: Refuse
+    ) -> str:
+        if (code := await refuse(key)) is not None:  # o dono pode ter bloqueado durante a busca dos bytes
+            return code
+        if plc_name(key) in self.index:
+            return "exists"
+        if not await self._make_room(live_keys()):
+            return "cap"
+        return await self._upload(guild_id, key, png)
 
     async def _make_room(self, live: frozenset[str]) -> bool:
         excess = len(self.index) - PLC_CAP + 1
@@ -235,7 +269,7 @@ class AppCoverEmojis:
             except disnake.HTTPException as error:
                 logger.warning("Capas: despejo falhou (%s)", _kind(error))
                 return False
-            self.index.pop(name, None)
+            self.drop([name])
             self._evicted[key_of(name) or ""] = self._clock()
         return len(victims) >= excess
 
@@ -251,6 +285,7 @@ class AppCoverEmojis:
         now = self._clock()
         created = snowflake_ms(emoji_id)
         self.index[name] = IndexEntry(emoji_id, created, int(now * 1000))
+        self._changed.add(key)
         self._created.append(now)
         day_key = (guild_id, self._day())
         self._guild_day[day_key] = self._guild_day.get(day_key, 0) + 1
@@ -259,20 +294,25 @@ class AppCoverEmojis:
     async def _upload_failed(self, guild_id: int, key: str, error: disnake.HTTPException) -> str:
         if error.status == 429:
             self._push(guild_id, key, front=True)
-            await self._sleep(_retry_delay(error))
+            self._retry_wait = _retry_delay(error)
             return "rate_limited"
-        if error.status == 400 and getattr(error, "code", None) == NAME_EXISTS_CODE:
-            try:
-                await self.refresh()  # outro processo no mesmo token já criou: adota o id da listagem
-            except Exception as refetch:  # noqa: BLE001 - a próxima listagem resolve
-                logger.warning("Capas: listagem falhou (%s)", _kind(refetch))
-            return "name_taken"
+        if error.status == 400 and getattr(error, "code", None) == NAME_EXISTS_CODE and await self._name_listed(key):
+            return "name_taken"  # outro processo no mesmo token já criou: o id da listagem foi adotado
         tries_key = (key, self._day())
         self._tries[tries_key] = self._tries.get(tries_key, 0) + 1
         if self._tries[tries_key] < UPLOAD_TRIES_PER_DAY:
             self._push(guild_id, key, front=False)
         logger.warning("Capas: criação falhou (%s)", _kind(error))
         return "upload"
+
+    async def _name_listed(self, key: str) -> bool:
+        """O 50035 é o "corpo inválido" genérico do Discord: só é nome repetido se a listagem recém-lida tem o nome."""
+        try:
+            await self.refresh()
+        except Exception as refetch:  # noqa: BLE001 - sem listagem, conta como falha comum
+            logger.warning("Capas: listagem falhou (%s)", _kind(refetch))
+            return False
+        return plc_name(key) in self.index
 
 
 _REGISTRY: dict[int, AppCoverEmojis] = {}

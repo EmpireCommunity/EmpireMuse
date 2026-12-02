@@ -7,8 +7,14 @@
   cria ou mostra capa. Desligada: o coletor entra em modo expurgo e apaga os ``plc_*`` de cada app, 50 por ciclo.
 - **Busca (§4.3):** fila própria, uma de cada vez; o estado vai para ``playlist_covers`` (banco primeiro, memória depois) e a origem para
   ``cover_refs``. Chave em ``cover_blocklist`` nunca vira emoji, venha de qual servidor vier.
-- **Coletor (IC6):** varredura completa (estados, servidores, lista do dono, bloqueios e referências) ou nada; só então apaga órfãos,
-  depois de 10 min sem referência, com rechecagem antes de cada delete, por id da listagem recém-lida e no máximo 50 por ciclo.
+- **Coletor (IC6):** varredura completa (estados, servidores, lista do dono, bloqueios e referências, com todos os bots do pool prontos)
+  ou nada; só então apaga órfãos, depois de 10 min sem referência e nunca um emoji criado há menos de 1 h, com rechecagem antes de cada
+  delete, por id da listagem recém-lida e no máximo 50 por ciclo.
+- **Trava do serviço:** a varredura inteira, a gravação da busca e os comandos do dono (gravação no banco mais a memória) passam pela
+  mesma ``asyncio.Lock``; a ordem é sempre esta trava e depois a ``app.lock`` de um app, nunca o contrário. Assim a fotografia da
+  varredura nunca desfaz um bloqueio feito durante ela, e a chave bloqueada perde o ``cover_key`` em todo estado depois da mescla.
+- **Mensagens persistentes:** quando a capa que um servidor mostra muda (chave nova, emoji criado, despejado ou apagado, bloqueio,
+  lista do dono), o painel da Jukebox daquele servidor é redesenhado pelo ``refresh_idle`` existente (que já agrupa as edições).
 - **Log (I-T10):** só códigos e contagens; nunca URL, ``thumbnail_url``, corpo, nome de playlist ou servidor, nem ``cover_key`` com id
   de servidor.
 """
@@ -21,11 +27,14 @@ import time
 from collections.abc import Callable
 from typing import Any, Optional
 
+import aiohttp
 import disnake
 from cachetools import LRUCache
 
 from empiremuse.rules.cover import COVER_CACHE_BYTES
 from empiremuse.rules.playlist_cover import (
+    REF_TOMBSTONE_S,
+    REFRESH_MIN_S,
     CoverState,
     Listed,
     choose_emoji,
@@ -102,20 +111,28 @@ class PlaylistCoverService:
         self._fetching: set[str] = set()
         self._unreferenced_since: dict[str, float] = {}
         self._rebuilt_at: dict[str, float] = {}
+        self._retry_at: dict[str, float] = {}  # busca que falhou sem gravar estado: a janela de 1 h vale mesmo assim
+        self._tombstones: dict[str, float] = {}  # origem sem uso: chave -> desde quando
+        self._purged_clean: set[int] = set()  # apps cuja listagem já veio sem ``plc_*`` no modo expurgo
         self._tasks: dict[str, asyncio.Task] = {}
+        self._closed = False
+        # Varredura, gravação da busca e comandos do dono. Ordem fixa: esta trava e depois a ``app.lock``, nunca o contrário.
+        self._state_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ carga e ciclo de vida
 
     async def load(self) -> bool:
         """Estados, lista do dono e bloqueios para a memória. Falha do banco: tudo na reserva até a próxima tentativa."""
-        try:
-            states, bad = await self.store.states()
-            guilds = await self.store.guilds()
-            blocked = set(await self.store.blocklist())
-        except Exception as error:  # noqa: BLE001 - sem o estado a função só fica na reserva
-            logger.warning("Capas: carga falhou (db, %s)", _kind(error))
-            return False
-        self.states, self.guilds, self.blocked, self.loaded = states, guilds, blocked, True
+        async with self._state_lock:
+            try:
+                states, bad = await self.store.states()
+                guilds = await self.store.guilds()
+                blocked = set(await self.store.blocklist())
+            except Exception as error:  # noqa: BLE001 - sem o estado a função só fica na reserva
+                logger.warning("Capas: carga falhou (db, %s)", _kind(error))
+                return False
+            self.states, self.guilds, self.blocked, self.loaded = states, guilds, blocked, True
+            self._clear_blocked()
         if bad:
             logger.warning("Capas: %d estados ilegíveis ignorados", bad)
         return True
@@ -125,17 +142,22 @@ class PlaylistCoverService:
 
     def _spawn(self, name: str, coro: Any) -> None:
         task = self._tasks.get(name)
-        if task is not None and not task.done():
+        if self._closed or (task is not None and not task.done()):
             coro.close()
             return
-        self._tasks[name] = asyncio.get_running_loop().create_task(coro)
+        task = asyncio.get_running_loop().create_task(coro)
+        self._tasks[name] = task
+        task.add_done_callback(lambda done: self._tasks.pop(name, None) if self._tasks.get(name) is done else None)
 
     async def close(self) -> None:
+        """Para as filas e o coletor (nenhuma tarefa nova depois disto) e grava o uso pendente."""
+        self._closed = True
         tasks = list(self._tasks.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
+        await self._flush_usage()
 
     async def _loop(self) -> None:
         await asyncio.sleep(FIRST_COLLECT_S)
@@ -179,7 +201,7 @@ class PlaylistCoverService:
             return None
         sid = state_id(guild_id, playlist.scope, playlist.name)
         state = self.states.get(sid)
-        if needs_fetch(state, url_hash(playlist.url), self._clock()):
+        if self._due(sid, state, url_hash(playlist.url), self._clock()):
             self.schedule(guild_id, playlist)
         if state is None or state.cover_key is None or state.cover_key in self.blocked:
             return None
@@ -196,6 +218,12 @@ class PlaylistCoverService:
         return choose_emoji(cover, playlist.icon, platform_emoji, cover_over_icon=self.cover_over_icon)
 
     # ------------------------------------------------------------------ busca (§2, §3, §4.3)
+
+    def _due(self, sid: str, state: Optional[CoverState], uhash: str, now: float) -> bool:
+        """``needs_fetch``, mais a espera de 1 h depois de uma busca que falhou sem deixar estado (rede ou banco)."""
+        if now - self._retry_at.get(sid, -REFRESH_MIN_S) < REFRESH_MIN_S:
+            return False
+        return needs_fetch(state, uhash, now)
 
     def schedule(self, guild_id: int, playlist: Playlist) -> None:
         sid = state_id(guild_id, playlist.scope, playlist.name)
@@ -218,8 +246,8 @@ class PlaylistCoverService:
             return
         now = self._clock()
         for playlist in playlists:
-            state = self.states.get(state_id(guild_id, playlist.scope, playlist.name))
-            if needs_fetch(state, url_hash(playlist.url), now):
+            sid = state_id(guild_id, playlist.scope, playlist.name)
+            if self._due(sid, self.states.get(sid), url_hash(playlist.url), now):
                 self.schedule(guild_id, playlist)
 
     async def _fetch_loop(self) -> None:
@@ -230,6 +258,8 @@ class PlaylistCoverService:
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 - uma playlist que falha não para a fila
+                # sem estado gravado (rede, banco ou defeito): a janela de 1 h vale mesmo assim
+                self._retry_at[state_id(guild_id, scope, name)] = self._clock()
                 logger.warning("Capas: busca falhou (internal, %s)", _kind(error))
             finally:
                 self._fetching.discard(state_id(guild_id, scope, name))
@@ -245,7 +275,7 @@ class PlaylistCoverService:
             return None, error.code
         except TimeoutError:
             return None, "deadline"
-        except OSError:
+        except OSError, aiohttp.ClientError:  # conexão derrubada e corpo truncado não são ``OSError``
             return None, "network"
         self.png[icon.cover_key] = icon.png
         return icon.cover_key, "ok"
@@ -254,22 +284,30 @@ class PlaylistCoverService:
         """Busca, desenha e grava a capa de uma playlist; devolve a ``cover_key`` (ou ``None``: reserva)."""
         now = self._clock()
         sid, uhash = state_id(guild_id, scope, name), url_hash(url)
-        if not self.guild_enabled(guild_id) or not needs_fetch(self.states.get(sid), uhash, now):
+        if not self.guild_enabled(guild_id) or not self._due(sid, self.states.get(sid), uhash, now):
             return self.states[sid].cover_key if sid in self.states else None
         key, code = await self.build(url)
-        if key is not None and key in self.blocked:
-            key, code = None, "blocked"
-        state = CoverState(int(guild_id), scope, name_hash(name), uhash, key, now, now)
-        await self.store.save_state(sid, state)  # banco primeiro: a memória nunca fica à frente do que foi gravado
-        self.states[sid] = state
+        async with self._state_lock:  # o bloqueio do dono e a varredura nunca se intercalam com esta gravação
+            if key is not None and key in self.blocked:
+                key, code = None, "blocked"
+            old = self.states.get(sid)
+            state = CoverState(int(guild_id), scope, name_hash(name), uhash, key, now, now)
+            await self.store.save_state(sid, state)  # banco primeiro: a memória nunca fica à frente do que foi gravado
+            self.states[sid] = state
+            self._retry_at.pop(sid, None)
+            if key is not None:
+                await self._add_ref(key, int(guild_id), now)
+        if (old.cover_key if old is not None else None) != key:
+            self._touch({int(guild_id)})
         if key is None:
             logger.info("Capas: playlist sem capa (%s)", code)
             return None
-        await self._add_ref(key, int(guild_id), now)
         self._enqueue_everywhere(int(guild_id), key)
         return key
 
     async def _add_ref(self, key: str, guild_id: int, now: float) -> None:
+        """Soma o servidor à origem da chave (uma lápide volta a ter uso e mantém o primeiro servidor). Chame com a trava."""
+        self._tombstones.pop(key, None)
         record = await self.store.ref(key)
         if record is None:
             record = RefRecord(frozenset({guild_id}), guild_id, now, now)
@@ -301,9 +339,34 @@ class PlaylistCoverService:
                 wait = app.hour_wait()
                 if wait > 0:
                     await asyncio.sleep(wait)
-                code = await app.create(item[0], item[1], self.png_for, self.live_keys, self.is_blocked)
-                if code not in ("created", "exists"):
-                    logger.info("Capas: emoji não criado (%s)", code)
+                await self._create_one(app, *item)
+
+    async def _create_one(self, app: AppCoverEmojis, guild_id: int, key: str) -> None:
+        """Uma criação da fila; nenhum erro derruba o laço (o log leva só o tipo e o status, I-T10)."""
+        try:
+            code = await app.create(guild_id, key, self.png_for, self.live_keys, self.creation_refused)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - uma criação que falha não para a fila do app
+            logger.warning("Capas: criação falhou (internal, %s)", _kind(error))
+            return
+        if code not in ("created", "exists"):
+            logger.info("Capas: emoji não criado (%s)", code)
+        self._refresh_changed(app)
+
+    async def creation_refused(self, key: str) -> Optional[str]:
+        """O motivo para NÃO criar o emoji da chave agora, ou ``None``: bloqueada (na memória ou na lista durável) ou fora das chaves
+        em uso. Sem resposta do banco, não cria."""
+        if key in self.blocked:
+            return "blocked"
+        if key not in self.live_keys():
+            return "unused"
+        try:
+            durable = await self.store.is_blocked(key)
+        except Exception as error:  # noqa: BLE001 - na dúvida, não sobe
+            logger.warning("Capas: lista de bloqueio indisponível (db, %s)", _kind(error))
+            return "db"
+        return "blocked" if durable else None
 
     async def png_for(self, key: str) -> Optional[bytes]:
         """O PNG da chave: do cache, ou desenhado de novo a partir de uma playlist que a usa (no máximo 1 vez por hora por chave)."""
@@ -327,58 +390,112 @@ class PlaylistCoverService:
             return None
         return next((p for p in playlists if name_hash(p.name) == state.name_hash), None)
 
-    def live_keys(self) -> frozenset[str]:
-        """As chaves em uso pela memória (servidor liberado, não bloqueada). O coletor soma a varredura completa a isto."""
-        return frozenset(
-            s.cover_key
-            for s in self.states.values()
-            if s.cover_key is not None and s.cover_key not in self.blocked and self.guilds.get(s.guild_id) == ALLOWED
+    def _is_live(self, state: CoverState) -> bool:
+        """A chave do estado está em uso: não bloqueada, servidor liberado e algum bot do pool nele (o único predicado de "em uso")."""
+        return (
+            state.cover_key is not None
+            and state.cover_key not in self.blocked
+            and self.guilds.get(state.guild_id) == ALLOWED
+            and self._bot_in_guild(state.guild_id)
         )
+
+    def live_keys(self) -> frozenset[str]:
+        """As chaves em uso pela memória. O coletor soma a varredura completa a isto; a criação recusa o que não está aqui."""
+        return frozenset(s.cover_key for s in self.states.values() if s.cover_key is not None and self._is_live(s))
+
+    def _clear_blocked(self) -> None:
+        """Defesa em profundidade: todo estado com chave bloqueada perde a chave na memória."""
+        if any(s.cover_key in self.blocked for s in self.states.values()):
+            self.states = {
+                sid: s._replace(cover_key=None) if s.cover_key in self.blocked else s for sid, s in self.states.items()
+            }
+
+    # ------------------------------------------------------------------ mensagens persistentes (C6, C13)
+
+    def _visible(self) -> frozenset[tuple[int, str]]:
+        return frozenset((s.guild_id, s.cover_key) for s in self.states.values() if s.cover_key and self._is_live(s))
+
+    def _touch(self, guild_ids: Any) -> None:
+        """Redesenha o painel da Jukebox desses servidores (o ``refresh_idle`` agrupa as edições por servidor)."""
+        refresh = getattr(getattr(getattr(self.pool, "servers", None), "playlists", None), "refresh_idle", None)
+        if refresh is None:
+            return
+        for gid in sorted(set(guild_ids)):
+            try:
+                refresh(gid)
+            except Exception as error:  # noqa: BLE001 - enfeite: o próximo render corrige
+                logger.warning("Capas: painel não atualizado (%s)", _kind(error))
+
+    def _refresh_changed(self, app: AppCoverEmojis) -> None:
+        """Os servidores que usam uma chave cujo emoji entrou ou saiu do índice do app."""
+        keys = app.take_changed()
+        if keys:
+            self._touch(s.guild_id for s in self.states.values() if s.cover_key in keys)
 
     # ------------------------------------------------------------------ coletor (IC6)
 
     def _bot_in_guild(self, guild_id: int) -> bool:
         return any(bot.get_guild(guild_id) is not None for bot in self.pool.get_all_bots())
 
+    def _pool_ready(self) -> bool:
+        """Todos os bots do pool prontos e abertos: um bot fora do ar teria o cache de servidores vazio (leitura parcial)."""
+        return all(bot.is_ready() and not bot.is_closed() for bot in self.pool.get_all_bots())
+
+    async def _server_docs(self, states: dict[str, CoverState]) -> list[dict]:
+        """Só os documentos dos servidores que têm estado de capa, e só as playlists deles."""
+        gids = sorted({s.guild_id for s in states.values()})
+        if not gids:
+            return []
+        docs = await self.pool.database.query_data(
+            db_name=DBModel.servers,
+            collection=SERVERS_DB,
+            filter={"_id": {"$in": [str(gid) for gid in gids]}},
+            projection={"playlists": 1},
+        )
+        return [dict(doc) for doc in docs]
+
     async def _scan(self, now: float) -> frozenset[str]:
-        """A varredura COMPLETA: qualquer erro levanta ``ScanFailed`` (nunca vira "sem referência")."""
-        try:
-            states, _bad = await self.store.states()
-            guilds = await self.store.guilds()
-            blocked = set(await self.store.blocklist())
-            docs = list(await self.pool.database.query_data(db_name=DBModel.servers, collection=SERVERS_DB))
-            refs = await self.store.refs()
-        except Exception as error:
-            raise ScanFailed(_kind(error)) from error
-        names, unknown = _guild_names([dict(doc) for doc in docs])
-        orphans = [
-            sid
-            for sid, s in states.items()
-            if s.guild_id not in unknown and (s.scope, s.name_hash) not in names.get(s.guild_id, set())
-        ]
-        for sid, mine in self.states.items():  # gravado por esta memória depois da leitura: o mais novo vale
-            if sid not in states or mine.fetched_at > states[sid].fetched_at:
-                states[sid] = mine
-        alive = {sid: s for sid, s in states.items() if sid not in orphans}
-        self.states, self.guilds, self.blocked = alive, guilds, blocked
-        usage: dict[str, set[int]] = {}
-        for s in alive.values():
-            if (
-                s.cover_key
-                and s.cover_key not in blocked
-                and guilds.get(s.guild_id) == ALLOWED
-                and self._bot_in_guild(s.guild_id)
-            ):
-                usage.setdefault(s.cover_key, set()).add(s.guild_id)
-        try:
-            await self.store.delete_states(orphans)
-            await self._reconcile_refs(refs, usage, now)
-        except Exception as error:
-            raise ScanFailed(_kind(error)) from error
+        """A varredura COMPLETA, inteira sob a trava do serviço: qualquer erro, ou um bot do pool fora do ar, levanta ``ScanFailed``
+        (nunca vira "sem referência")."""
+        if not self._pool_ready():
+            raise ScanFailed("bots")
+        async with self._state_lock:
+            try:
+                states, _bad = await self.store.states()
+                guilds = await self.store.guilds()
+                blocked = set(await self.store.blocklist())
+                docs = await self._server_docs(states)
+                refs = await self.store.refs()
+            except Exception as error:
+                raise ScanFailed(_kind(error)) from error
+            names, unknown = _guild_names(docs)
+            orphans = [
+                sid
+                for sid, s in states.items()
+                if s.guild_id not in unknown and (s.scope, s.name_hash) not in names.get(s.guild_id, set())
+            ]
+            for sid, mine in self.states.items():  # gravado por esta memória e não lido (outro processo apagou): fica
+                if sid not in states or mine.fetched_at > states[sid].fetched_at:
+                    states[sid] = mine
+            before = self._visible()
+            self.states = {sid: s for sid, s in states.items() if sid not in orphans}
+            self.guilds, self.blocked = guilds, blocked
+            self._clear_blocked()
+            usage: dict[str, set[int]] = {}
+            for s in self.states.values():
+                if s.cover_key is not None and self._is_live(s):
+                    usage.setdefault(s.cover_key, set()).add(s.guild_id)
+            try:
+                await self.store.delete_states(orphans)
+                await self._reconcile_refs(refs, usage, now)
+            except Exception as error:
+                raise ScanFailed(_kind(error)) from error
+            self._touch(gid for gid, _key in before ^ self._visible())  # mudou por outro processo ou pelo dono
         return frozenset(usage)
 
     async def _reconcile_refs(self, refs: dict[str, RefRecord], usage: dict[str, set[int]], now: float) -> None:
-        """``cover_refs`` = quem usa cada chave agora (o primeiro servidor e a data ficam)."""
+        """``cover_refs`` = quem usa cada chave agora (o primeiro servidor e a data ficam). Sem uso, vira lápide (``guilds`` vazio):
+        a origem continua respondendo enquanto o emoji ainda pode existir."""
         for key, guilds in usage.items():
             old = refs.get(key)
             if old is None:
@@ -386,8 +503,35 @@ class PlaylistCoverService:
                 await self.store.save_ref(key, RefRecord(frozenset(guilds), first, now, now))
             elif old.guilds != guilds:
                 await self.store.save_ref(key, old._replace(guilds=frozenset(guilds), changed_at=now))
-        gone = [key for key in refs if key not in usage and key not in self.blocked]
-        await self.store.delete_refs(gone)
+        tombstones: dict[str, float] = {}
+        for key, old in refs.items():
+            if key in usage or key in self.blocked:
+                continue
+            if old.guilds:
+                old = old._replace(guilds=frozenset(), changed_at=now)
+                await self.store.save_ref(key, old)
+            tombstones[key] = old.changed_at
+        self._tombstones = tombstones
+
+    async def _drop_tombstones(self, listed: frozenset[str], now: float) -> None:
+        """Apaga a lápide da origem depois que o emoji saiu de TODAS as listagens deste ciclo e passou o prazo. Relê cada uma sob a
+        trava: uma busca que voltou a usar a chave nunca perde a origem."""
+        due = [k for k, since in self._tombstones.items() if k not in listed and now - since >= REF_TOMBSTONE_S]
+        if not due:
+            return
+        async with self._state_lock:
+            try:
+                gone = [
+                    key
+                    for key in due
+                    if key not in self.blocked and (rec := await self.store.ref(key)) and not rec.guilds
+                ]
+                await self.store.delete_refs(gone)
+            except Exception as error:  # noqa: BLE001 - fica para o próximo ciclo
+                logger.warning("Capas: lápides não apagadas (db, %s)", _kind(error))
+                return
+            for key in gone:
+                self._tombstones.pop(key, None)
 
     async def collect(self) -> int:
         """Um ciclo do coletor; devolve quantos ``plc_*`` apagou."""
@@ -400,13 +544,27 @@ class PlaylistCoverService:
             logger.warning("Capas: varredura incompleta, nada apagado (scan, %s)", error)
             return 0
         deleted = 0
+        listed: Optional[frozenset[str]] = frozenset()
         for app in list(registry().values()):
-            if app.bot is not None:
-                deleted += await self._collect_app(app, live, now)
+            if app.bot is None:
+                continue
+            count, keys = await self._collect_app(app, live, now)
+            deleted += count
+            listed = None if keys is None or listed is None else listed | keys
+            self._refresh_changed(app)
+            app.prune()
+        if listed is not None:  # só com todas as listagens deste ciclo lidas
+            await self._drop_tombstones(listed, now)
+            self._unreferenced_since = {k: t for k, t in self._unreferenced_since.items() if k in listed}
+        self._prune(now)
         await self._flush_usage()
         if deleted:
             logger.info("Capas: %d emojis órfãos apagados", deleted)
         return deleted
+
+    def _prune(self, now: float) -> None:
+        self._rebuilt_at = {k: t for k, t in self._rebuilt_at.items() if now - t < REFRESH_MIN_S}
+        self._retry_at = {k: t for k, t in self._retry_at.items() if now - t < REFRESH_MIN_S}
 
     async def _listing(self, app: AppCoverEmojis) -> Optional[list[Listed]]:
         try:
@@ -424,11 +582,14 @@ class PlaylistCoverService:
         app.drop([item.name])
         return True
 
-    async def _collect_app(self, app: AppCoverEmojis, live: frozenset[str], now: float) -> int:
+    async def _collect_app(
+        self, app: AppCoverEmojis, live: frozenset[str], now: float
+    ) -> tuple[int, Optional[frozenset[str]]]:
+        """``(apagados, chaves da listagem recém-lida)``; sem listagem, ``(0, None)``."""
         async with app.lock:
             listing = await self._listing(app)
             if listing is None:
-                return 0
+                return 0, None
             for item in listing:
                 key = key_of(item.name) or ""
                 if key in live:
@@ -438,21 +599,26 @@ class PlaylistCoverService:
             listed = frozenset(item.emoji_id for item in listing)
             deleted = 0
             for item in plan_collection(listing, live, self._unreferenced_since, now, purge=False):
+                if not self._pool_ready():
+                    break  # um bot caiu no meio: a presença nos servidores deixou de ser confiável
                 if not still_deletable(item, live | self.live_keys(), listed, self._clock()):
                     continue  # ganhou referência depois da varredura
                 if not await self._delete(app, item):
                     break
                 deleted += 1
-            return deleted
+            return deleted, frozenset(key_of(item.name) or "" for item in listing)
 
     async def _purge(self, now: float) -> int:
         """Modo expurgo (chave global desligada): todos os ``plc_*`` de cada app, 50 por ciclo, sem exigir órfão."""
         deleted = 0
         for app in list(registry().values()):
-            if app.bot is None:
+            if app.bot is None or app.application_id in self._purged_clean:
                 continue
             async with app.lock:
                 listing = await self._listing(app)
+                if listing is not None and not listing:
+                    self._purged_clean.add(app.application_id)  # nada a expurgar: não lista de novo até reiniciar
+                    continue
                 for item in plan_collection(listing or [], None, {}, now, purge=True):
                     if not await self._delete(app, item):
                         break
@@ -477,15 +643,24 @@ class PlaylistCoverService:
         """Bloqueia a capa: lista durável primeiro, depois zera o ``cover_key`` das playlists e apaga o emoji em TODOS os apps.
         Devolve ``(apagados, apps que falharam)``; o erro do banco sobe (o dono precisa saber que não valeu)."""
         now = self._clock()
-        record = await self.store.ref(key)
-        await self.store.block(key, reason, record.guilds if record else (), now)
-        self.blocked.add(key)
-        self.png.pop(key, None)
-        for sid, state in list(self.states.items()):
-            if state.cover_key == key:
-                cleared = state._replace(cover_key=None)
-                await self.store.save_state(sid, cleared)
-                self.states[sid] = cleared
+        async with self._state_lock:  # a varredura nunca desfaz este bloqueio na memória
+            record = await self.store.ref(key)
+            await self.store.block(key, reason, record.guilds if record else (), now)
+            self.blocked.add(key)
+            self.png.pop(key, None)
+            cleared = {sid: s._replace(cover_key=None) for sid, s in self.states.items() if s.cover_key == key}
+            touched = {s.guild_id for s in cleared.values()} | set(record.guilds if record else ())
+            self.states = {**self.states, **cleared}
+            for sid, state in cleared.items():
+                try:  # a lista durável já vale para todos; o estado gravado é só arrumação
+                    await self.store.save_state(sid, state)
+                except Exception as error:  # noqa: BLE001 - o bloqueio já está gravado
+                    logger.warning("Capas: estado não zerado no banco (db, %s)", _kind(error))
+        deleted, failed = await self._delete_everywhere(key)  # fora da trava do serviço: só a app.lock de cada app
+        self._touch(touched)
+        return deleted, failed
+
+    async def _delete_everywhere(self, key: str) -> tuple[int, int]:
         deleted = failed = 0
         for app in list(registry().values()):
             if app.bot is None:
@@ -498,21 +673,25 @@ class PlaylistCoverService:
                 for item in listing:
                     if key_of(item.name) == key and await self._delete(app, item):
                         deleted += 1
+            self._refresh_changed(app)
         return deleted, failed
 
     async def unblock_key(self, key: str) -> bool:
-        removed = await self.store.unblock(key)
-        self.blocked.discard(key)
+        async with self._state_lock:
+            removed = await self.store.unblock(key)
+            self.blocked.discard(key)
         return bool(removed)
 
     async def set_guild(self, guild_id: int, status: Optional[str]) -> None:
         """``allowed``, ``blocked`` ou ``None`` (sai da lista). Bloquear ou tirar faz as playlists caírem na reserva já; o coletor limpa."""
-        if status is None:
-            await self.store.remove_guild(guild_id)
-            self.guilds.pop(int(guild_id), None)
-            return
-        await self.store.set_guild(guild_id, status, self._clock())
-        self.guilds[int(guild_id)] = status
+        async with self._state_lock:  # a varredura nunca desfaz esta mudança na memória
+            if status is None:
+                await self.store.remove_guild(guild_id)
+                self.guilds.pop(int(guild_id), None)
+            else:
+                await self.store.set_guild(guild_id, status, self._clock())
+                self.guilds[int(guild_id)] = status
+        self._touch({int(guild_id)})
 
     async def origin(self, key: str) -> Optional[RefRecord]:
         return await self.store.ref(key)
@@ -523,4 +702,8 @@ def playlist_emoji(bot: Any, guild_id: Optional[int], playlist: Playlist, platfo
     service = getattr(getattr(bot, "pool", None), "playlist_covers", None)
     if not isinstance(service, PlaylistCoverService):
         return playlist.icon or platform_emoji
-    return service.resolve(bot, guild_id, playlist, platform_emoji)
+    try:
+        return service.resolve(bot, guild_id, playlist, platform_emoji)
+    except Exception as error:  # noqa: BLE001 - um defeito no caminho da capa nunca derruba os selects (S1 a S4)
+        logger.warning("Capas: resolvedor falhou (internal, %s)", _kind(error))
+        return playlist.icon or platform_emoji

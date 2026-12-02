@@ -231,6 +231,11 @@ class CustomTinyMongoClient(TinyMongoClient):
         return serialization
 
 
+def _find_args(filter: Optional[dict], projection: Optional[dict]) -> tuple:
+    """Os argumentos do ``find``: a projeção só vai quando foi pedida (quem não pede chama como sempre)."""
+    return (filter or {},) if projection is None else (filter or {}, projection)
+
+
 class LocalDatabase(BaseDB):
     def __init__(self, dir_=None, cache_maxsize=1000, cache_ttl=300):
         super().__init__(cache_maxsize=cache_maxsize, cache_ttl=cache_ttl)
@@ -293,9 +298,17 @@ class LocalDatabase(BaseDB):
 
         return data
 
-    async def query_data(self, db_name: str, collection: str, filter: dict = None, limit: Optional[int] = None):
-        """Os documentos que casam com ``filter``; ``limit`` (se informado) é o máximo devolvido. Sem ``limit`` vem tudo."""
-        cursor = self._connect[collection][db_name].find(filter or {})
+    async def query_data(
+        self,
+        db_name: str,
+        collection: str,
+        filter: dict = None,
+        limit: Optional[int] = None,
+        projection: Optional[dict] = None,
+    ):
+        """Os documentos que casam com ``filter``; ``limit`` (se informado) é o máximo devolvido. Sem ``limit`` vem tudo.
+        ``projection`` (se informada) escolhe os campos devolvidos."""
+        cursor = self._connect[collection][db_name].find(*_find_args(filter, projection))
         return cursor if limit is None else cursor.limit(limit)
 
     async def iter_data(self, db_name: str, collection: str, filter: dict = None):
@@ -507,9 +520,17 @@ class MongoDatabase(BaseDB):
         )
         return data
 
-    async def query_data(self, db_name: str, collection: str, filter: dict = None, limit: Optional[int] = None) -> list:
-        """Os documentos que casam com ``filter`` numa lista; ``limit`` (se informado) é o máximo puxado do cursor."""
-        cursor = self._connect[collection][db_name].find(filter or {})
+    async def query_data(
+        self,
+        db_name: str,
+        collection: str,
+        filter: dict = None,
+        limit: Optional[int] = None,
+        projection: Optional[dict] = None,
+    ) -> list:
+        """Os documentos que casam com ``filter`` numa lista; ``limit`` (se informado) é o máximo puxado do cursor.
+        ``projection`` (se informada) escolhe os campos devolvidos."""
+        cursor = self._connect[collection][db_name].find(*_find_args(filter, projection))
         if limit is not None:
             cursor = cursor.limit(limit)
         return [d async for d in cursor]

@@ -55,16 +55,22 @@ mostrar a **capa** dela como ícone: um emoji de aplicação redondo, com aro vi
   desligada nada é buscado nem criado, e os `plc_*` que existirem são apagados aos poucos.
 - **Comandos do dono** (prefixo, só `OWNER_IDS`):
   - `capas servidor liberar <id>` põe o servidor na lista; `capas servidor remover <id>` tira; `capas servidor bloquear <id>` bloqueia a
-    função naquele servidor (as playlists dele voltam à reserva e os emojis só dele são apagados em cerca de 10 min);
+    função naquele servidor (as playlists dele voltam à reserva na hora, o painel da Jukebox é redesenhado e os emojis só dele saem
+    pelo coletor, em 10 min a pouco mais de 1 h);
   - `capas bloquear <plc_… ou chave> [motivo]` apaga a capa em todas as aplicações do pool e impede que ela volte por qualquer servidor;
     `capas desbloquear <…>` desfaz;
-  - `capas origem <plc_… ou chave>` envia no seu **privado** quais servidores usam a capa (a informação fica só no banco, nunca no log);
+  - `capas origem <plc_… ou chave>` envia no seu **privado** quais servidores usam a capa e qual foi o primeiro (a informação fica só
+    no banco, nunca no log). Uma capa que perdeu o uso continua com o primeiro servidor e a data até o emoji sair de todas as
+    aplicações, e por no mínimo 30 dias;
   - `capas` sozinho mostra a ajuda e o estado.
 - **Limites:** até 1800 `plc_*` por aplicação (o resto da cota de 2000 fica para os estáticos), no máximo 60 criações por hora em
   rodízio entre servidores e 100 por servidor por dia; cada playlist busca a capa no máximo uma vez por hora (e de novo a cada 7 dias).
   No teto, sai primeiro a capa sem uso e depois a usada há mais tempo, nunca uma criada há menos de 1 hora.
-- **Coletor:** a cada 5 minutos apaga as capas que ninguém usa há 10 minutos, no máximo 50 por ciclo. Se o banco falhar ou não responder
-  por inteiro, o ciclo não apaga nada.
+- **Coletor:** a cada 5 minutos apaga as capas que ninguém usa há 10 minutos, no máximo 50 por ciclo; uma capa criada há menos de
+  1 hora nunca é apagada, então a remoção leva de 10 minutos a pouco mais de 1 hora. Se o banco falhar ou não responder por inteiro, ou
+  se algum bot do pool estiver fora do ar, o ciclo não apaga nada. Um servidor de onde o bot saiu deixa de contar como uso.
+- **Mensagens fixas:** quando a capa que um servidor mostra muda (capa nova, emoji criado ou apagado, bloqueio, lista do dono), o painel
+  da Jukebox daquele servidor é redesenhado.
 - **Onde fica:** coleções próprias do banco global (`playlist_covers`, `cover_refs`, `cover_blocklist`, `cover_guilds` e
   `cover_usage`). A capa não entra na exportação nem na importação de playlists, e gravá-la não mexe no documento das playlists do servidor.
 - **Resposta a incidente:** bloquear a capa apaga o emoji e impede a volta, mas uma cópia já servida pela CDN do Discord pode continuar

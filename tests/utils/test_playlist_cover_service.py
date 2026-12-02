@@ -64,7 +64,14 @@ class FakeBot:
         self.deleted: list[int] = []
         self.created: list[str] = []
         self.create_error: Exception | None = None
+        self.ready = True
         self.http = SimpleNamespace(delete_app_emoji=AsyncMock(side_effect=self._delete))
+
+    def is_ready(self):
+        return self.ready
+
+    def is_closed(self):
+        return False
 
     def get_guild(self, gid):
         return SimpleNamespace(id=gid, name=f"S{gid}") if gid in self.guilds else None
@@ -103,10 +110,10 @@ class FailingDB(LocalDatabase):
 
     fail_on: str | None = None
 
-    async def query_data(self, db_name, collection, filter=None, limit=None):
+    async def query_data(self, db_name, collection, filter=None, limit=None, projection=None):
         if db_name == self.fail_on:
             raise TimeoutError("banco fora")
-        return await super().query_data(db_name, collection, filter, limit)
+        return await super().query_data(db_name, collection, filter, limit, projection)
 
 
 @pytest.fixture(autouse=True)
@@ -153,7 +160,7 @@ async def test_a_failing_or_partial_database_read_means_zero_deletes(tmp_path, f
     bot = FakeBot(emojis=[listed(plc_name(ORPHAN))])
     clock = Clock()
     service, db = await make_service(tmp_path, bots=[bot], clock=clock)
-    await service.load()
+    await with_live_state(service)  # com estado, a varredura lê os 5 (servidores só os que têm estado)
     service._unreferenced_since[ORPHAN] = NOW - 2 * GC_GRACE_S  # sem a falha, seria apagado agora
     db.fail_on = failing
 
@@ -277,8 +284,8 @@ async def png(_key):
     return b"\x89PNG"
 
 
-def never(_key):
-    return False
+async def allow(_key):
+    return None
 
 
 def live_none():
@@ -302,7 +309,7 @@ async def test_a_server_past_its_daily_budget_waits_for_the_next_day():
     clock = Clock()
     app = app_with(clock=clock)
     for i in range(GUILD_DAILY_BUDGET):
-        assert await app.create(GID, f"{i:020x}", png, live_none, never) == "created"
+        assert await app.create(GID, f"{i:020x}", png, live_none, allow) == "created"
 
     assert app.enqueue(GID, "f" * 20) == "budget"
     assert app.enqueue(OTHER, "f" * 20) is None
@@ -317,12 +324,12 @@ async def test_at_the_cap_an_orphan_is_evicted_but_never_one_created_within_the_
     now_ms = int(NOW * 1000)
     app.index = {plc_name(f"{i:020x}"): IndexEntry(i + 1, now_ms - 60_000, now_ms) for i in range(PLC_CAP)}
 
-    assert await app.create(GID, "f" * 20, png, live_none, never) == "cap"
+    assert await app.create(GID, "f" * 20, png, live_none, allow) == "cap"
     assert bot.deleted == []
 
     old_ms = now_ms - 7_200_000
     app.index[plc_name("0" * 20)] = IndexEntry(1, old_ms, old_ms)
-    assert await app.create(GID, "f" * 20, png, live_none, never) == "created"
+    assert await app.create(GID, "f" * 20, png, live_none, allow) == "created"
     assert bot.deleted == [1] and app.enqueue(GID, "0" * 20) == "cooldown"
 
 
@@ -332,7 +339,7 @@ async def test_a_429_waits_retry_after_and_puts_the_key_back_in_front():
     app = app_with(bot)
     bot.create_error = erro_http(429, retry_after=7.0)
 
-    assert await app.create(GID, LIVE, png, live_none, never) == "rate_limited"
+    assert await app.create(GID, LIVE, png, live_none, allow) == "rate_limited"
     app._sleep.assert_awaited_once_with(7.0)
     assert app.next_item() == (GID, LIVE)
 
@@ -343,7 +350,7 @@ async def test_a_400_name_taken_adopts_the_id_from_a_fresh_listing():
     app = app_with(bot)
     bot.create_error = erro_http(400, codigo=50035)
 
-    assert await app.create(GID, LIVE, png, live_none, never) == "name_taken"
+    assert await app.create(GID, LIVE, png, live_none, allow) == "name_taken"
     assert app.emoji(LIVE) == f"<:{plc_name(LIVE)}:{bot.emojis[0].id}>"
 
 
@@ -353,7 +360,7 @@ async def test_other_upload_failures_stop_after_three_tries_a_day():
     app = app_with(bot)
     for _ in range(3):
         bot.create_error = erro_http(500)
-        assert await app.create(GID, LIVE, png, live_none, never) == "upload"
+        assert await app.create(GID, LIVE, png, live_none, allow) == "upload"
         app.next_item()
 
     assert app.enqueue(GID, LIVE) == "tries"
@@ -366,7 +373,7 @@ async def test_an_oversized_png_is_never_uploaded():
     async def huge(_key):
         return b"x" * (256 * 1024 + 1)
 
-    assert await app_with(bot).create(GID, LIVE, huge, live_none, never) == "too_big"
+    assert await app_with(bot).create(GID, LIVE, huge, live_none, allow) == "too_big"
     assert bot.created == []
 
 
@@ -432,7 +439,7 @@ async def test_a_render_schedules_the_fetch_and_the_creation_without_waiting(tmp
     key = await service.fetch(GID, "jukebox", PLAYLIST.name, PLAYLIST.url)
     app = registry()[9]
     item = app.next_item()
-    code = await app.create(*item, service.png_for, service.live_keys, service.is_blocked)
+    code = await app.create(*item, service.png_for, service.live_keys, service.creation_refused)
 
     assert key is not None and code == "created" and bot.created == [plc_name(key)]
     assert playlist_emoji(bot, GID, PLAYLIST, "▶️").startswith(f"<:{plc_name(key)}:")
