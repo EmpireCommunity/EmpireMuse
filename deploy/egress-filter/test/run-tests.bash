@@ -353,7 +353,12 @@ PYEOF
         echo "  ERRO de preparação: a tabela alterada não carrega ($1)"
         exit 2
     fi
-    expect_check "check reprova: $1" deny --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
+    if [ "${4:-}" = noenv ]; then
+        # sem --env: prova o ramo da própria validação (com --env a checagem cruzada de portas também mataria o mutante)
+        expect_check "check reprova (sem --env): $1" deny --enforce --resolv "$WORK/resolv.ok"
+    else
+        expect_check "check reprova: $1" deny --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
+    fi
 }
 if [ -n "${RULES_FILE:-}" ]; then
     echo "-- mutações do check: PULADAS com RULES_FILE (as regras já são um mutante; um mutante equivalente sairia com 1 sem provar nada)"
@@ -386,7 +391,8 @@ mutate_and_check "outra expressão (marca) no despacho por uid" 'meta skuid $bot
 mutate_and_check "faixa IPv4 removida de deny4" '192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4' '192.168.0.0/16, 224.0.0.0/4'
 mutate_and_check "faixa IPv6 removida de deny6" '64:ff9b::/96, 64:ff9b:1::/48' '64:ff9b:1::/48'
 mutate_and_check "prioridade da cadeia base alterada" 'type filter hook output priority filter; policy accept;' 'type filter hook output priority -300; policy accept;'
-mutate_and_check "porta extra na exceção lavalink+web" '{ $lavalink_port, $bot_web_port }' '{ $lavalink_port, $bot_web_port, 9999 }'
+mutate_and_check "porta extra na exceção lavalink+web" '{ $lavalink_port, $bot_web_port }' '{ $lavalink_port, $bot_web_port, 9999 }' noenv
+mutate_and_check "tabela com flags (dormant: não registra hooks e não filtra)" 'table inet empiremuse_egress {' $'table inet empiremuse_egress {\n    flags dormant'
 fi
 
 # ---------- 2c. posse do --env, listas de cobertura e vigia por retrato ----------
@@ -401,12 +407,14 @@ chmod 666 "$WORK/env.gravavel.json"
 cp "$WORK/env.ok.json" "$WORK/env.deoutro.json"
 chown "$OTHER_UID" "$WORK/env.deoutro.json"
 ln -s "$WORK/anc-aberto/sub/env.json" "$WORK/env.elo.json"
+ln -s "$WORK/env.ok.json" "$WORK/env.elo-seguro.json"
 expect_check "check aceita env do root em diretório do root" allow --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
 expect_check "check recusa env com escrita para outros" deny --env "$WORK/env.gravavel.json" --resolv "$WORK/resolv.ok"
 expect_check "check recusa env de outro dono" deny --env "$WORK/env.deoutro.json" --resolv "$WORK/resolv.ok"
 expect_check "check recusa env em diretório com escrita para o grupo" deny --env "$WORK/envdir-aberto/env.json" --resolv "$WORK/resolv.ok"
 expect_check "check recusa env cujo ANCESTRAL (não o pai) tem escrita para o grupo" deny --env "$WORK/anc-aberto/sub/env.json" --resolv "$WORK/resolv.ok"
 expect_check "check recusa env por link simbólico que leva a um caminho inseguro (realpath)" deny --env "$WORK/env.elo.json" --resolv "$WORK/resolv.ok"
+expect_check "check aceita env por link simbólico entre caminhos seguros (abre o realpath)" allow --enforce --env "$WORK/env.elo-seguro.json" --resolv "$WORK/resolv.ok"
 # As listas de cobertura do check têm de ser IGUAIS às do arquivo de regras (não podem divergir).
 cat > "$WORK/lista.py" <<'PYEOF'
 import importlib.util
@@ -438,7 +446,7 @@ rm -f "$SNAP" "$WORK/estado"
 expect_check "check grava o retrato (validação aprovada, --write-snapshot)" allow --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok" --write-snapshot "$SNAP"
 if [ "$(stat -c '%a %U' "$SNAP")" = "600 root" ]; then check "retrato gravado como root 0600" allow OK; else check "retrato gravado como root 0600" allow FALHA; fi
 watch() { # roda o vigia (retrato, 2 falhas consecutivas) e imprime o código de saída
-    in_h python3 -I "$CHECK" --compare-snapshot "$SNAP" --state "$WORK/estado" --failures-to-fail 2 > /dev/null 2>&1
+    in_h python3 -I "$CHECK" --compare-snapshot "$SNAP" --enforce --state "$WORK/estado" --failures-to-fail 2 > /dev/null 2>&1
     echo $?
 }
 cmp_snap() {
@@ -452,6 +460,8 @@ py tcp 192.168.1.1 443 > /dev/null
 py tcp "$PUBLIC4" 443 > /dev/null
 if in_h nft list set inet empiremuse_egress seen4 | grep -q "10.9.9.9 . 443"; then check "seen4 encheu durante o teste (elementos dinâmicos)" allow OK; else check "seen4 encheu durante o teste (elementos dinâmicos)" allow FALHA; fi
 if [ "$(cmp_snap)" = 0 ]; then check "vigia: contadores e seen4 mexendo não são diferença" allow OK; else check "vigia: contadores e seen4 mexendo não são diferença" allow FALHA; fi
+# o vigia COMPLETO (igualdade + validação --enforce, como na unit) passa na tabela que recusa
+if [ "$(in_h python3 -I "$CHECK" --compare-snapshot "$SNAP" --enforce > /dev/null 2>&1; echo $?)" = 0 ]; then check "vigia completo (igualdade + --enforce) passa na tabela que recusa" allow OK; else check "vigia completo (igualdade + --enforce) passa na tabela que recusa" allow FALHA; fi
 # um retrato ausente, ou com permissão frouxa, é falha
 if [ "$(cmp_snap "$WORK/nao-existe.json")" = 1 ]; then check "vigia: retrato ausente é falha" deny BLOCKED; else check "vigia: retrato ausente é falha" deny OK; fi
 cp "$SNAP" "$WORK/retrato-solto.json"
@@ -480,6 +490,20 @@ load_rules 8765 deny_enforce
 if [ "$(watch)" = 0 ]; then check "vigia: com a tabela de volta zera o contador" allow OK; else check "vigia: com a tabela de volta zera o contador" allow FALHA; fi
 in_h nft delete table inet empiremuse_egress
 if [ "$(watch)" = 0 ]; then check "vigia: depois de zerar, uma nova falha isolada não age" allow OK; else check "vigia: depois de zerar, uma nova falha isolada não age" allow FALHA; fi
+# reload para o modo OBSERVAÇÃO com o vigia ligado: o retrato é regravado, mas a validação --enforce da tabela viva reprova (2 falhas consecutivas agem)
+load_rules 8765 deny_observe
+SNAP_OBS="$WORK/retrato-observacao.json"
+expect_check "check grava o retrato da tabela de observação (como o reload faria)" allow --resolv "$WORK/resolv.ok" --write-snapshot "$SNAP_OBS"
+if [ "$(in_h python3 -I "$CHECK" --compare-snapshot "$SNAP_OBS" > /dev/null 2>&1; echo $?)" = 0 ]; then check "retrato da observação: só a igualdade aprovaria (é a brecha que o --enforce fecha)" allow OK; else check "retrato da observação: só a igualdade aprovaria (é a brecha que o --enforce fecha)" allow FALHA; fi
+rm -f "$WORK/estado"
+watch_obs() {
+    in_h python3 -I "$CHECK" --compare-snapshot "$SNAP_OBS" --enforce --state "$WORK/estado" --failures-to-fail 2 > /dev/null 2>&1
+    echo $?
+}
+if [ "$(watch_obs)" = 0 ]; then check "vigia no modo observação: 1a falha ainda não age" allow OK; else check "vigia no modo observação: 1a falha ainda não age" allow FALHA; fi
+if [ "$(watch_obs)" = 1 ]; then check "vigia no modo observação: 2a falha consecutiva age" deny BLOCKED; else check "vigia no modo observação: 2a falha consecutiva age" deny OK; fi
+load_rules 8765 deny_enforce
+rm -f "$WORK/estado"
 # se o estado não pode ser gravado, o vigia AGE (não fica cego)
 if [ "$(in_h python3 -I "$CHECK" --compare-snapshot "$SNAP" --state "$WORK/diretorio-inexistente/falhas" --failures-to-fail 2 > /dev/null 2>&1; echo $?)" = 1 ]; then check "vigia: sem poder gravar o estado, age na primeira falha" deny BLOCKED; else check "vigia: sem poder gravar o estado, age na primeira falha" deny OK; fi
 load_rules 8765 deny_enforce

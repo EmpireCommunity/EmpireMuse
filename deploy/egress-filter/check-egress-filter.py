@@ -8,7 +8,7 @@ Só biblioteca padrão; roda com `python3 -I`. Na unit do bot: ExecStartPre=+/us
 (o "+" roda com privilégios: o bot não tem CAP_NET_ADMIN).
 
 CAMADA 1, validar uma tabela nova (instalação, reload, ExecStartPre do bot): MUNDO FECHADO sobre `nft -j list table inet empiremuse_egress`.
-- Só existem as 4 cadeias e os 5 conjuntos esperados, nenhum outro tipo de objeto; `output` é cadeia base (type filter, hook output, prioridade 0, policy accept)
+- Só existe a tabela inet empiremuse_egress, sem flags (uma tabela `dormant` não registra hooks e não filtra), com as 4 cadeias e os 5 conjuntos esperados, nenhum outro tipo de objeto; `output` é cadeia base (type filter, hook output, prioridade 0, policy accept)
   e as demais não têm hook.
 - Cada classe de regra tem uma LISTA PERMITIDA de expressões e qualquer outra chave reprova (limit, quota, ct count, mark, nat... estreitam ou desviam a regra):
   despacho e negações só `match`, `counter`, `jump`; exceções só `match`, `counter`, `accept`; `deny_enforce` só `match`, `counter` e `reject`/`drop`, com a ÚLTIMA regra
@@ -22,7 +22,7 @@ CAMADA 1, validar uma tabela nova (instalação, reload, ExecStartPre do bot): M
   com a MESMA lógica do bot (web = PORT, senão SERVER_PORT, senão 6000; Lavalink = SERVER_PORT, senão 8090). O arquivo e TODOS os diretórios do caminho real (até /) têm de ser do root e sem
   escrita para grupo e outros (um diretório sticky, como /var/tmp, é aceito porque só o dono mexe nas entradas dele). Use um subdiretório do root, nunca /var/tmp direto.
 
-CAMADA 2, o vigia (`--compare-snapshot ARQ`): a tabela viva, normalizada, tem de ser IGUAL ao retrato gravado depois de uma validação aprovada. Qualquer diferença, retrato
+CAMADA 2, o vigia (`--compare-snapshot ARQ --enforce`): a tabela viva, normalizada, tem de ser IGUAL ao retrato gravado depois de uma validação aprovada E tem de passar de novo na validação em mundo fechado no modo que recusa (sem isso, um reload para o modo observação regravaria o retrato e o vigia o aprovaria). Qualquer diferença, retrato
 ausente ou com dono/permissão errados é falha. Com `--state` o vigia só sai com 1 depois de `--failures-to-fail` falhas CONSECUTIVAS; se o estado não puder ser gravado, ele age.
 - avisa (sem reprovar) se o resolv.conf não aponta para 127.0.0.53, o único DNS liberado.
 """
@@ -168,17 +168,27 @@ def _organize(
     rules: dict[str, list[dict[str, Any]]] = {}
     chains: dict[str, dict[str, Any]] = {}
     sets: dict[str, dict[str, Any]] = {}
+    tables: list[dict[str, Any]] = []
     for item in document["nftables"]:
         kind = _expr_key(item)
         if kind not in ITEM_KINDS:
             raise CheckError(f"objeto não permitido na tabela ({kind})")
         body = item[kind]
-        if kind == "chain":
+        if kind == "table":
+            tables.append(body)
+        elif kind == "chain":
             chains[body["name"]] = body
         elif kind == "set":
             sets[body["name"]] = body
         elif kind == "rule":
             rules.setdefault(body["chain"], []).append(body)
+    # O objeto table também é inspecionado: uma tabela `dormant` (flags) não registra nenhum hook e não filtra nada, mas o resto dela pareceria perfeito.
+    if len(tables) != 1 or tables[0].get("family") != FAMILY or tables[0].get("name") != TABLE:
+        raise CheckError("o documento não tem exatamente a tabela inet empiremuse_egress esperada")
+    if tables[0].get("flags") or set(tables[0]) - {"family", "name", "handle", "flags"}:
+        raise CheckError(
+            "a tabela tem flags ou propriedades fora do esperado (ex.: dormant: não registra hooks e não filtra)"
+        )
     if set(chains) != EXPECTED_CHAINS:
         raise CheckError("as cadeias da tabela não são exatamente as esperadas")
     if set(sets) != EXPECTED_SETS:
@@ -465,15 +475,28 @@ def _expand_references(values: dict[str, str]) -> dict[str, str]:
     return {name: resolve(name, 0) for name in values}
 
 
+def _read_root_owned(path: str, what: str) -> str:
+    """Lê o arquivo SÓ depois de conferir a cadeia de diretórios do caminho real e o próprio descritor aberto.
+
+    Abre o realpath com O_NOFOLLOW e confere dono e modo no descritor (fstat): um link trocado entre a checagem e a abertura não leva a outro arquivo.
+    """
+    real = os.path.realpath(path)
+    _require_root_owned_path(real, what)
+    descriptor = os.open(real, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, encoding="utf-8") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise CheckError(f"{what} precisa ser um arquivo comum do root e sem escrita para grupo e outros")
+        return handle.read()
+
+
 def _read_env_ports(path: str) -> tuple[int, int, int]:
     """(porta web, porta do Lavalink, RADIO_RELAY_PORT) como o BOT as resolve; só PORT, SERVER_PORT e RADIO_RELAY_PORT são lidas.
 
     Igual ao bot (`config_loader.resolve_port`): a web é PORT, senão SERVER_PORT (Pterodactyl), senão 6000; o Lavalink local usa SERVER_PORT, senão 8090.
     Nada além dessas chaves é guardado nem impresso.
     """
-    _require_root_owned_path(path, "o arquivo do --env")
-    with open(path, encoding="utf-8") as handle:
-        text = handle.read()
+    text = _read_root_owned(path, "o arquivo do --env")
     values: dict[str, str] = {}
     try:
         data = json.loads(text)
@@ -571,7 +594,7 @@ def _write_snapshot(path: str, document: dict[str, Any]) -> None:
     os.replace(temp, path)
 
 
-def _compare_snapshot(nft: str, path: str) -> None:
+def _compare_snapshot(document: dict[str, Any], path: str) -> None:
     """A tabela viva, normalizada, tem de ser IGUAL ao retrato aprovado; retrato ausente, adulterado ou de outro dono é falha."""
     try:
         info = os.stat(path)
@@ -586,8 +609,27 @@ def _compare_snapshot(nft: str, path: str) -> None:
         raise CheckError("o retrato da tabela não tem o formato esperado")
     if stored.get("version") != SNAPSHOT_VERSION:
         raise CheckError("versão do retrato desconhecida")
-    if stored.get("table") != normalize(_nft_document(nft)):
+    if stored.get("table") != normalize(document):
         raise CheckError("a tabela em uso difere do retrato aprovado")
+
+
+def _validate_table(
+    document: dict[str, Any], uid: int, *, enforce: bool, env: str | None
+) -> tuple[str, dict[str, list[int]]]:
+    """A validação em mundo fechado de uma tabela. Devolve (modo, portas) ou levanta CheckError."""
+    rules, chains, sets = _organize(document)
+    _check_chains(chains)
+    _check_output(rules, uid)
+    _check_deny_chains(rules)
+    _check_cover(sets, "deny4", REQUIRED_DENY4)
+    _check_cover(sets, "deny6", REQUIRED_DENY6)
+    target, ports = _check_bot_out(rules, sets)
+    if env:
+        _check_env(env, ports)
+    mode = "recusa" if target == "deny_enforce" else "OBSERVAÇÃO (só conta e registra)"
+    if target != "deny_enforce" and enforce:
+        raise CheckError("MODO OBSERVAÇÃO (deny_observe) ativo, e esta conferência exige o modo que recusa")
+    return mode, ports
 
 
 def _record_failures(path: str, *, failed: bool, limit: int) -> int:
@@ -641,7 +683,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--write-snapshot", help="com a validação aprovada, grava o retrato normalizado da tabela neste arquivo"
     )
     parser.add_argument(
-        "--compare-snapshot", help="vigia: a tabela viva tem de ser igual a este retrato (não roda a validação)"
+        "--compare-snapshot",
+        help="vigia: a tabela viva tem de ser igual a este retrato; com --enforce também passa na validação em mundo fechado (modo que recusa)",
     )
     parser.add_argument("--state", help="arquivo de estado (vigia): conta falhas consecutivas entre execuções")
     parser.add_argument(
@@ -655,7 +698,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.compare_snapshot:
         try:
-            _compare_snapshot(args.nft, args.compare_snapshot)
+            document = _nft_document(args.nft)
+            _compare_snapshot(document, args.compare_snapshot)
+            if args.enforce:
+                # O vigia exige AS DUAS coisas: igualdade com o retrato E a validação em mundo fechado da tabela viva no modo que recusa. Só a igualdade
+                # aprovaria um reload para o modo observação (o retrato seria regravado) enquanto o bot roda sem filtro.
+                _validate_table(document, args.uid, enforce=True, env=None)
             if args.state:
                 _record_failures(args.state, failed=False, limit=args.failures_to_fail)
         except _CHECK_ERRORS as error:
@@ -665,18 +713,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         document = _nft_document(args.nft)
-        rules, chains, sets = _organize(document)
-        _check_chains(chains)
-        _check_output(rules, args.uid)
-        _check_deny_chains(rules)
-        _check_cover(sets, "deny4", REQUIRED_DENY4)
-        _check_cover(sets, "deny6", REQUIRED_DENY6)
-        target, ports = _check_bot_out(rules, sets)
-        if args.env:
-            _check_env(args.env, ports)
-        mode = "recusa" if target == "deny_enforce" else "OBSERVAÇÃO (só conta e registra)"
-        if target != "deny_enforce" and args.enforce:
-            raise CheckError("MODO OBSERVAÇÃO (deny_observe) ativo, e o início exige o modo que recusa")
+        mode, _ = _validate_table(document, args.uid, enforce=args.enforce, env=args.env)
         if args.write_snapshot:
             _write_snapshot(args.write_snapshot, document)
         if args.state:

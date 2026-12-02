@@ -1,4 +1,5 @@
 # Roda o vigia do filtro de saída (empiremuse-egress-check.service) 1 minuto depois do boot e a cada minuto. O vigia só age depois de 2 falhas consecutivas (2 a 3 minutos).
+# Desligue este timer (`systemctl disable --now empiremuse-egress-check.timer`) antes de voltar ao modo observação: o vigia exige o modo que recusa.
 [Unit]
 Description=Vigia periódico do filtro de saída do EmpireMuse
 

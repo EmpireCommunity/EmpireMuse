@@ -53,6 +53,7 @@ mutant m8-sem-cgnat '100.64.0.0/10, 127.0.0.0/8' '127.0.0.0/8'
 mutant m9-sem-site-local '2001::/32, 2002::/16, fc00::/7, fe80::/10, fec0::/10, ff00::/8' '2001::/32, 2002::/16, fc00::/7, fe80::/10, ff00::/8'
 mutant m10-sem-6to4-anycast '192.0.0.0/24, 192.88.99.0/24, 192.168.0.0/16' '192.0.0.0/24, 192.168.0.0/16'
 mutant m11-loopback-inteiro 'ip daddr 127.0.0.1 tcp dport { $lavalink_port, $bot_web_port }' 'ip daddr 127.0.0.0/8 tcp dport { $lavalink_port, $bot_web_port }'
+mutant m13-tabela-dormant 'table inet empiremuse_egress {' $'table inet empiremuse_egress {\n    flags dormant'
 mutant m12-sem-extra-no-conjunto '        ip daddr . tcp dport @allow_loopback_tcp accept comment "extra"' '        # removido'
 
 echo
