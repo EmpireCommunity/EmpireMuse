@@ -13,8 +13,10 @@ O que é conferido (via `nft -j list table inet empiremuse_egress`):
   todos antes da primeira negação; as TRÊS negações (fib local, deny4, deny6) pulam para a MESMA cadeia de veredito;
 - os conjuntos deny4/deny6 cobrem as faixas obrigatórias; o conjunto de exceções extras só tem 127.0.0.1 . porta exata.
 - `--enforce`: o modo observação também reprova.
-- `--env`: lê SÓ as chaves PORT, SERVER_PORT e RADIO_RELAY_PORT (JSON ou KEY=VALUE; nunca executa nem imprime o resto) e confere as portas do
-  filtro contra elas, nos dois sentidos (relay no bot sem relay no filtro e o inverso).
+- `--env`: lê SÓ as chaves PORT, SERVER_PORT e RADIO_RELAY_PORT (JSON ou KEY=VALUE como o python-dotenv: aspas, `export`, comentário inline; nunca executa nem
+  imprime o resto) e confere as portas do filtro contra elas, nos dois sentidos (relay no bot sem relay no filtro e o inverso). Chave ausente ou vazia usa o padrão
+  (6000 e 8090; relay sem exceção); valor que não é número é erro. O arquivo precisa ser legível pela unit que roda o check: as units do filtro e do vigia não usam
+  PrivateTmp, então o `/var/tmp` do host serve; prefira mesmo um caminho persistente fora de /tmp e /var/tmp.
 - avisa (sem reprovar) se o /etc/resolv.conf não aponta para 127.0.0.53, o único DNS liberado.
 """
 
@@ -192,42 +194,74 @@ def _is_exact_daddr(match: dict[str, Any], value: str) -> bool:
     )
 
 
-def _dport_values(match_list: list[dict[str, Any]]) -> list[int] | None:
-    for match in match_list:
-        if _left_is(match, "payload", field="dport"):
-            values = _right_values(match)
-            return [v for v in values if isinstance(v, int)] if all(isinstance(v, int) for v in values) else None
-    return None
+def _exact_dports(match: dict[str, Any], protocol: str) -> list[int] | None:
+    """As portas (inteiros exatos) de um `<protocolo> dport == ...`; None se não for igualdade exata de inteiros."""
+    if not _left_is(match, "payload", protocol=protocol, field="dport") or match.get("op") != "==":
+        return None
+    values = _right_values(match)
+    return (
+        [v for v in values if isinstance(v, int) and not isinstance(v, bool)]
+        if all(isinstance(v, int) for v in values)
+        else None
+    )
+
+
+def _only_right(match: dict[str, Any], allowed: set[str]) -> bool:
+    values = _right_values(match)
+    return (
+        bool(values)
+        and all(isinstance(v, str) for v in values)
+        and set(values) <= allowed
+        and match.get("op") in ("==", "in")
+    )
 
 
 def _classify_accept(rule: dict[str, Any], sets: dict[str, dict[str, Any]]) -> tuple[str, list[int]]:
+    """Classifica um `accept` de bot_out. Cada classe tem uma FORMA exata (condições, operador e valores); o comentário só nomeia a classe."""
     matches = _matches(rule)
     comment = rule.get("comment")
     if comment is None:
-        ct = [m for m in matches if _left_is(m, "ct", key="state")]
-        if len(ct) == 1 and "established" in _right_values(ct[0]) and len(matches) == 1:
+        if (
+            len(matches) == 1
+            and _left_is(matches[0], "ct", key="state")
+            and set(_right_values(matches[0])) == {"established"}
+        ):
             return "established", []
-        if len(ct) == 1 and "related" in _right_values(ct[0]):
-            protos = [m for m in matches if _left_is(m, "meta", key="l4proto")]
-            if len(protos) == 1 and set(_right_values(protos[0])) <= {"icmp", "ipv6-icmp"} and len(matches) == 2:
+        if (
+            len(matches) == 2
+            and _left_is(matches[0], "ct", key="state")
+            and set(_right_values(matches[0])) == {"related"}
+        ):
+            if _left_is(matches[1], "meta", key="l4proto") and _only_right(matches[1], {"icmp", "ipv6-icmp"}):
                 return "related-icmp", []
         raise CheckError("`accept` inesperado em bot_out (sem classe conhecida)")
     if comment in ("lavalink+web", "relay"):
-        if not matches or not _is_exact_daddr(matches[0], "127.0.0.1"):
-            raise CheckError(f"a exceção {comment} não é de 127.0.0.1 exato")
-        ports = _dport_values(matches)
-        if not ports or len(matches) != 2:
-            raise CheckError(f"a exceção {comment} não tem portas exatas")
+        ports = _exact_dports(matches[1], "tcp") if len(matches) == 2 else None
+        if len(matches) != 2 or not _is_exact_daddr(matches[0], "127.0.0.1") or not ports:
+            raise CheckError(f"a exceção {comment} não é `127.0.0.1` exato com portas TCP exatas")
         return comment, ports
     if comment == "dns":
-        if len(matches) != 3 or not _is_exact_daddr(matches[0], "127.0.0.53") or _dport_values(matches) != [53]:
+        ports = _exact_dports(matches[2], "th") if len(matches) == 3 else None
+        if len(matches) != 3 or not _is_exact_daddr(matches[0], "127.0.0.53") or ports != [53]:
             raise CheckError("a exceção de DNS não é 127.0.0.53:53 exato")
+        if not (_left_is(matches[1], "meta", key="l4proto") and _only_right(matches[1], {"tcp", "udp"})):
+            raise CheckError("a exceção de DNS não é só TCP e UDP")
         return "dns", []
     if comment == "extra":
-        extra = sets.get("allow_loopback_tcp", {})
-        for element in extra.get("elem", []):
-            concat = element.get("concat") if isinstance(element, dict) else None
-            if not (concat and concat[0] == "127.0.0.1" and isinstance(concat[1], int)):
+        concat = matches[0].get("left", {}).get("concat") if len(matches) == 1 else None
+        shape_ok = (
+            isinstance(concat, list)
+            and len(concat) == 2
+            and _left_is({"left": concat[0]}, "payload", protocol="ip", field="daddr")
+            and _left_is({"left": concat[1]}, "payload", protocol="tcp", field="dport")
+            and matches[0].get("op") == "=="
+            and matches[0].get("right") == "@allow_loopback_tcp"
+        )
+        if not shape_ok:
+            raise CheckError("a regra `extra` não é só `ip daddr . tcp dport @allow_loopback_tcp`")
+        for element in sets.get("allow_loopback_tcp", {}).get("elem", []):
+            pair = element.get("concat") if isinstance(element, dict) else None
+            if not (pair and pair[0] == "127.0.0.1" and isinstance(pair[1], int)):
                 raise CheckError("allow_loopback_tcp só pode ter `127.0.0.1 . porta` exata")
         return "extra", []
     raise CheckError(f"`accept` com comentário desconhecido ({comment}) em bot_out")
@@ -253,12 +287,18 @@ def _check_bot_out(
             if target not in DENY_CHAINS:
                 raise CheckError(f"jump inesperado em bot_out (para {target})")
             matches = _matches(rule)
-            if matches and _left_is(matches[0], "fib"):
+            if len(matches) != 1 or matches[0].get("op") != "==":
+                raise CheckError(
+                    "a regra de negação deve ter UMA condição de igualdade (o seletor), nada que a estreite ou inverta"
+                )
+            if _left_is(matches[0], "fib", result="type") and matches[0].get("right") == "local":
                 selector = "local"
-            elif matches and matches[0].get("right") in ("@deny4", "@deny6"):
+            elif matches[0].get("right") in ("@deny4", "@deny6"):
                 selector = str(matches[0]["right"])
             else:
                 raise CheckError("jump de negação com seletor desconhecido")
+            if selector in denial_targets:
+                raise CheckError(f"negação {selector} repetida em bot_out")
             denial_targets[selector] = str(target)
             first_denial = index if first_denial is None else first_denial
         elif verdict is None:
@@ -286,12 +326,18 @@ def _read_env_ports(path: str) -> tuple[int, int, int]:
     try:
         data = json.loads(text)
         if isinstance(data, dict):
-            values = {key: str(data[key]) for key in ENV_PORT_NAMES if data.get(key) not in (None, "")}
+            values = {name: str(data[name]) for name in ENV_PORT_NAMES if data.get(name) not in (None, "")}
     except json.JSONDecodeError:
-        for key in ENV_PORT_NAMES:
-            found = re.search(rf"^\s*(?:export\s+)?{key}\s*=\s*['\"]?([0-9]*)['\"]?\s*$", text, re.MULTILINE)
-            if found and found.group(1):
-                values[key] = found.group(1)
+        for name in ENV_PORT_NAMES:
+            # Formato .env como o python-dotenv: `export` opcional, aspas opcionais, comentário inline (` # ...`) em valor sem aspas, o último vale.
+            found = re.findall(rf"^\s*(?:export\s+)?{name}\s*=(.*)$", text, re.MULTILINE)
+            if not found:
+                continue
+            raw = found[-1].strip()
+            quoted = re.match(r"""^(['"])(.*?)\1\s*(?:#.*)?$""", raw)
+            value = quoted.group(2) if quoted else re.sub(r"\s+#.*$", "", raw).strip()
+            if value:
+                values[name] = value
     try:
         return (
             int(values.get("PORT", DEFAULT_WEB_PORT)),

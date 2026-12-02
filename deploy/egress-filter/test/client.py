@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clientes Python do teste do filtro de saída. Imprime `OK`, `BODY:<texto>` ou `BLOCKED` (nunca levanta).
+"""Clientes Python do teste do filtro de saída. Imprime `OK`, `BODY:<texto>` ou `BLOCKED:<tipo do erro>` (nunca levanta; o tipo distingue recusa imediata de timeout, sem medir o relógio).
 
 client.py tcp HOST PORT        socket.create_connection e lê o "ok" do servidor
 client.py asyncio HOST PORT    o mesmo com asyncio.open_connection (o caminho do aiohttp)
@@ -19,14 +19,14 @@ TIMEOUT = 1.0
 def tcp(host: str, port: int) -> str:
     with socket.create_connection((host, port), timeout=TIMEOUT) as conn:
         conn.settimeout(TIMEOUT)
-        return "OK" if conn.recv(8).startswith(b"ok") else "BLOCKED"
+        return "OK" if conn.recv(8).startswith(b"ok") else "BLOCKED:semresposta"
 
 
 async def asyncio_tcp(host: str, port: int) -> str:
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), TIMEOUT)
     data = await asyncio.wait_for(reader.read(8), TIMEOUT)
     writer.close()
-    return "OK" if data.startswith(b"ok") else "BLOCKED"
+    return "OK" if data.startswith(b"ok") else "BLOCKED:semresposta"
 
 
 def udp(host: str, port: int, expect_reply: bool) -> str:
@@ -39,7 +39,7 @@ def udp(host: str, port: int, expect_reply: bool) -> str:
         sock.sendto(b"hi", (host, port))
         if not expect_reply:
             return "OK"
-        return "OK" if sock.recv(8).startswith(b"ok") else "BLOCKED"
+        return "OK" if sock.recv(8).startswith(b"ok") else "BLOCKED:semresposta"
 
 
 def http(url: str) -> str:
@@ -58,11 +58,11 @@ def main() -> str:
             return udp(args[0], int(args[1]), mode == "udp")
         if mode == "http":
             return http(args[0])
-    except OSError:  # inclui TimeoutError e ConnectionError
-        return "BLOCKED"
+    except OSError as error:  # inclui TimeoutError e ConnectionRefusedError
+        return "BLOCKED:" + type(error).__name__
     except ValueError:
-        return "BLOCKED"
-    return "BLOCKED"
+        return "BLOCKED:ValueError"
+    return "BLOCKED:modo"
 
 
 sys.stdout.write(main() + "\n")

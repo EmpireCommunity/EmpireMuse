@@ -1,5 +1,7 @@
 # Alerta de falha aberta: chamado pelo OnFailure= do vigia. Registra um alerta crítico no journal e PARA o bot (sem o filtro, o bot não deve rodar).
-# Para religar: restaure o filtro (`systemctl reload empiremuse-egress-filter`, ou `start` se a tabela sumiu) e inicie o bot de novo (restart.sh).
+# Para religar: restaure o filtro e inicie o bot de novo (restart.sh). Escolha o comando pelo ESTADO da unit do filtro, não pela tabela: com `RemainAfterExit=yes`
+# a unit continua "active" mesmo sem a tabela, e `start` não roda o ExecStart de novo. Unit ativa (tabela sumiu): `systemctl reload empiremuse-egress-filter` recria a
+# tabela. Unit inativa: `systemctl start empiremuse-egress-filter`. Confira com `systemctl is-active empiremuse-egress-filter` e `nft list table inet empiremuse_egress`.
 [Unit]
 Description=Alerta: filtro de saída do EmpireMuse ausente ou alterado
 

@@ -8,6 +8,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 survivors=0
 killed=0
+errors=0
 
 mutant() { # mutant NOME 'texto antigo' 'texto novo'
     local name="$1" out rc
@@ -22,7 +23,7 @@ open(dst, "w", encoding="utf-8").write(text.replace(old, new, 1))
 PYEOF
     if [ $? -ne 0 ]; then
         echo "  ERRO  $name: mutação inválida (viraria um no-op)"
-        survivors=$((survivors + 1))
+        errors=$((errors + 1))
         return
     fi
     out="$(RULES_FILE="$WORK/$name.nft" STOP_AT_FIRST_FAIL=1 bash "$HERE/run-tests.bash" 2>&1)"
@@ -30,6 +31,10 @@ PYEOF
     if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "FALHA"; then
         killed=$((killed + 1))
         echo "  morto $name ($(printf '%s' "$out" | grep -m1 FALHA | sed 's/^ *//' | cut -c1-110))"
+    elif [ "$rc" -eq 2 ]; then
+        # 2 = erro de preparação (topologia, ferramenta, regras que nem carregam): NÃO é um mutante morto e reprova a suíte.
+        errors=$((errors + 1))
+        echo "  ERRO DE PREPARAÇÃO $name: $(printf '%s' "$out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
     else
         survivors=$((survivors + 1))
         echo "  SOBREVIVEU $name (código $rc)"
@@ -51,5 +56,5 @@ mutant m11-loopback-inteiro 'ip daddr 127.0.0.1 tcp dport { $lavalink_port, $bot
 mutant m12-sem-extra-no-conjunto '        ip daddr . tcp dport @allow_loopback_tcp accept comment "extra"' '        # removido'
 
 echo
-echo "resultado: $killed morto(s), $survivors sobrevivente(s)"
-[ "$survivors" -eq 0 ]
+echo "resultado: $killed morto(s), $survivors sobrevivente(s), $errors erro(s) de preparação"
+[ "$survivors" -eq 0 ] && [ "$errors" -eq 0 ]

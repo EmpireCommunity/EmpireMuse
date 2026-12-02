@@ -1,7 +1,9 @@
 # Vigia do filtro de saída: confere a ESTRUTURA da tabela (check-egress-filter.py --enforce). Se falhar (tabela apagada, regra alterada ou modo
 # observação), o OnFailure= para o bot e registra o alerta: o filtro nunca fica aberto em silêncio. Disparado a cada minuto pelo .timer.
-# Argumentos locais (arquivo opcional /etc/empiremuse/egress/check.env), por exemplo:
+# Argumentos locais (arquivo /etc/empiremuse/egress/check.env, lido também pela unit do filtro: o uid e o env são UMA configuração), por exemplo:
 #   EGRESS_CHECK_ARGS=--uid 10001 --env /caminho/da/credencial-do-bot.json
+# O --uid tem de ser igual ao bot_uid do egress-vars.nft. A credencial pode ficar em /var/tmp: esta unit NÃO usa PrivateTmp justamente para enxergar o mesmo
+# /var/tmp do host; um PrivateTmp=yes esconderia o arquivo e o vigia pararia o bot com a configuração válida. Prefira um caminho persistente fora de /tmp e /var/tmp.
 [Unit]
 Description=Confere o filtro de saída do EmpireMuse
 OnFailure=empiremuse-egress-alert.service
@@ -15,7 +17,6 @@ AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
-PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_NETLINK AF_UNIX
 LockPersonality=yes

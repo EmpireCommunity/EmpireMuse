@@ -72,16 +72,18 @@ o socket do updater (Unix, fora do filtro). O bot **não** disca para a rede `17
 Proposta, a executar depois do merge da fase 1; cada passo com verificação e rollback. **O filtro só entra em um bot que já roda com `RADIO_RELAY_PORT` definida** (porta fixa do relay, mudança do bot) e o
 `relay_port` do filtro igual a ela: o `check-egress-filter.py --env` confere os dois lados e reprova a deriva.
 
-1. **Preparar:** `systemctl mask nftables.service` (o `/etc/nftables.conf` do Debian começa com `flush ruleset` e apagaria as tabelas do Docker e esta; a unit do filtro também tem `Conflicts=nftables.service`);
+1. **Preparar:** registrar o estado atual com `systemctl is-enabled nftables.service > /etc/empiremuse/egress/nftables.service.estado-anterior` (o rollback o restaura) e então
+   `systemctl mask nftables.service` (o `/etc/nftables.conf` do Debian começa com `flush ruleset` e apagaria as tabelas do Docker e esta; a unit do filtro também tem `Conflicts=nftables.service`);
    conferir que `/etc/resolv.conf` aponta para `127.0.0.53`. Copiar `empiremuse-egress.nft`, `egress-vars.nft` (de `egress-vars.nft.example`, com `relay_port` = `RADIO_RELAY_PORT` do bot e `deny_chain = deny_observe`), este README
    e as units para `/etc/empiremuse/egress/` e `/etc/systemd/system/`; `check-egress-filter.py` para `/usr/local/sbin/` (root, 0755). Criar `/etc/empiremuse/egress/check.env` com
-   `EGRESS_CHECK_ARGS=--uid 10001 --env <caminho da credencial do bot>`. Verificar: `nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft` e `systemctl daemon-reload`.
+   `EGRESS_CHECK_ARGS=--uid 10001 --env <caminho da credencial do bot>` (as units do filtro e do vigia leem este arquivo; o `--uid` tem de ser o `bot_uid` do `egress-vars.nft`). Verificar: `nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft` e `systemctl daemon-reload`.
 2. **Modo observação (24 h ou mais):** `systemctl enable --now empiremuse-egress-filter` (o bot ainda sem o `Requires=`). As negações só contam e registram. Revisar `journalctl -k | grep empiremuse-egress` e
    `nft list set inet empiremuse_egress seen4` (cada destino aparece uma vez). Qualquer destino legítimo = acrescentar a porta (seção acima) antes de enforçar. **24 h podem não cobrir rotinas raras** (semanais, mensais: backups, atualizações, relatórios): estenda a observação se houver alguma.
 3. **Enforçar:** *antes*, armar o desfazer automático, no padrão do `deploy/host/cf-firewall.sh`: `systemd-run --unit=egress-undo --on-active=10m /usr/sbin/nft delete table inet empiremuse_egress`.
    Trocar para `deny_chain = deny_enforce` e `systemctl reload empiremuse-egress-filter`. **Reiniciar o bot** (`restart.sh`): as conexões abertas durante a observação a destinos negados continuam passando por `ct established` até o reinício.
    Verificar como o uid do bot (`setpriv --reuid=10001 --regid=10001 --clear-groups curl -m 3 http://169.254.169.254/` falha na hora; um destino público funciona) e no Discord (YouTube, mp3 direto, rádio ao vivo, SoundCloud e um link interno recusado).
-   Só então desarmar: `systemctl stop egress-undo.timer`.
+   *Antes de desarmar*, confirme os dois estados: `nft list table inet empiremuse_egress` (a tabela tem de existir) e `systemctl is-active egress-undo.timer` (se o desfazer já disparou, a tabela foi removida:
+   o filtro está inativo, reaplique-o com `systemctl reload empiremuse-egress-filter` e refaça as verificações). Só então desarmar: `systemctl stop egress-undo.timer`.
 4. **Falha fechada:** a unit transient do bot (`restart.sh`) ganha `-p Requires=empiremuse-egress-filter.service -p After=empiremuse-egress-filter.service` e
    `-p ExecStartPre=+/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --enforce --uid 10001 --env <credencial>`. Sem a tabela, o bot não sobe. Ligar o vigia: `systemctl enable --now empiremuse-egress-check.timer`.
 
@@ -92,7 +94,8 @@ Proposta, a executar depois do merge da fase 1; cada passo com verificação e r
 1. `systemctl disable --now empiremuse-egress-check.timer` (senão o vigia pararia o bot assim que a tabela sumisse).
 2. Retirar as três propriedades da unit do bot (`restart.sh`) e reiniciá-lo.
 3. Só então `systemctl disable --now empiremuse-egress-filter` (remove a tabela `inet empiremuse_egress`; nada mais). Parar o filtro com o `Requires=` ainda no bot pararia o bot, e subir o bot com as propriedades antigas puxaria o filtro de volta.
-4. Emergência (o filtro bloqueia algo essencial agora): `nft delete table inet empiremuse_egress` desfaz na hora (desative o timer antes, ou o vigia para o bot em até 1 minuto).
+4. Restaurar o `nftables.service` **só se estava ativo antes** (`cat /etc/empiremuse/egress/nftables.service.estado-anterior`): `systemctl unmask nftables.service` e, se o estado anterior era `enabled`, `systemctl enable nftables.service`. Se já estava mascarado, deixe como está. (Num host em que o `/etc/nftables.conf` começa com `flush ruleset`, reabilitá-lo apagaria as tabelas do Docker no próximo boot: só reative com isso resolvido.)
+5. Emergência (o filtro bloqueia algo essencial agora): `nft delete table inet empiremuse_egress` desfaz na hora (desative o timer antes, ou o vigia para o bot em até 1 minuto).
 
 ## A prova (`test/`)
 

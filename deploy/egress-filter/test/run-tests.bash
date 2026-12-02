@@ -21,6 +21,7 @@ cp "$HERE/client.py" "$HERE/server.py" "$WORK/"
 CLIENT_PY="$WORK/client.py"
 failures=0
 n_ok=0
+PHASE=prep # prep: erro de topologia/carga sai com 2; filter: falha de asserção sai com 1 (o mutation-tests.bash só conta o 1 como mutante morto)
 PIDS=()
 
 [ "$(id -u)" -eq 0 ] || { echo "precisa de root (netns descartáveis)"; exit 2; }
@@ -96,8 +97,8 @@ HOST_LOCAL6=2001:db8:ff::7
 in_h ip addr add "$HOST_LOCAL4/32" dev lo
 in_h ip -6 addr add "$HOST_LOCAL6/128" dev lo nodad
 in_h ip addr add 127.0.0.53/32 dev lo
-wait_for no_tentative "$NS_H" || exit 1
-wait_for no_tentative "$NS_R" || exit 1
+wait_for no_tentative "$NS_H" || exit 2
+wait_for no_tentative "$NS_R" || exit 2
 
 start() {
     local ns="$1"
@@ -121,7 +122,7 @@ wait_for listening "$NS_H" u 5353
 check() { # check RÓTULO ESPERADO(allow|deny) RESULTADO
     local label="$1" want="$2" got="$3" ok=0
     case "$want:$got" in
-        allow:OK | allow:BODY:PUBLIC* | allow:BODY:SECRET* | deny:BLOCKED) ok=1 ;;
+        allow:OK | allow:BODY:PUBLIC* | allow:BODY:SECRET* | deny:BLOCKED*) ok=1 ;;
     esac
     if [ "$ok" -eq 1 ]; then
         n_ok=$((n_ok + 1))
@@ -131,6 +132,7 @@ check() { # check RÓTULO ESPERADO(allow|deny) RESULTADO
         printf '  FALHA %-5s %s (obtido: %s)\n' "$want" "$label" "$got"
         if [ "${STOP_AT_FIRST_FAIL:-0}" = 1 ]; then
             echo "resultado: $n_ok ok, $failures falha(s) (parou na primeira)"
+            [ "$PHASE" = prep ] && exit 2
             exit 1
         fi
     fi
@@ -177,8 +179,8 @@ load_rules() { # load_rules PORTA_DO_RELAY CADEIA_DE_VEREDITO [EXTRAS]
         -e "s/^define extra_loopback_tcp = .*/define extra_loopback_tcp = $extra/" \
         "$HERE/../egress-vars.nft.example" > "$WORK/etc/egress-vars.nft"
     in_h nft -I "$WORK/etc" -f "$RULES" || {
-        echo "FALHA ao carregar as regras"
-        exit 1
+        echo "FALHA ao carregar as regras (erro de preparação)"
+        exit 2
     }
 }
 
@@ -254,8 +256,9 @@ run_group allow "sem filtro: " "${ALLOW_CASES[@]}"
 run_group allow "sem filtro: " "${DENY_CASES[@]}"
 if [ "$failures" -ne 0 ]; then
     echo "a topologia de teste está errada (destinos inalcançáveis sem filtro)"
-    exit 1
+    exit 2
 fi
+PHASE=filter
 
 # ---------- 1. com o filtro (enforça) ----------
 echo "== 1. filtro carregado (deny_enforce, relay 8765, extra 127.0.0.1:7777)"
@@ -265,16 +268,11 @@ run_group allow "" "${ALLOW_CASES[@]}"
 check "exceção extra 127.0.0.1:7777 (allow_loopback_tcp)" allow "$(py tcp 127.0.0.1 7777)"
 echo "-- negados (uid $BOT_UID)"
 run_group deny "" "${DENY_CASES[@]}"
-# reject: o erro é imediato. Com ::1 localhost e a web só em 127.0.0.1, a tentativa em ::1:6000 é recusada na hora e a seguinte conecta.
-t0="$(date +%s%N)"
-got="$(py tcp localhost 6000)"
-elapsed_ms=$((($(date +%s%N) - t0) / 1000000))
-check "localhost:6000 com ::1 localhost conecta (${elapsed_ms} ms)" allow "$got"
-if [ "$elapsed_ms" -lt 700 ]; then
-    check "recusa imediata (reject), não espera de timeout (${elapsed_ms} ms; com drop levaria >= 1000 ms)" allow OK
-else
-    check "recusa imediata (reject), não espera de timeout (${elapsed_ms} ms)" allow FALHA
-fi
+# reject: o erro é IMEDIATO. A prova é o tipo do erro, sem medir relógio: TCP recusado (RST) chega como ConnectionRefusedError; com drop seria TimeoutError.
+check "::1:8090 negado com recusa imediata (ConnectionRefusedError, não timeout)" allow "$([ "$(py tcp ::1 8090)" = "BLOCKED:ConnectionRefusedError" ] && echo OK || echo "FALHA: $(py tcp ::1 8090)")"
+check "10.9.9.9:443 negado com recusa imediata (ConnectionRefusedError, não timeout)" allow "$([ "$(py tcp 10.9.9.9 443)" = "BLOCKED:ConnectionRefusedError" ] && echo OK || echo "FALHA: $(py tcp 10.9.9.9 443)")"
+# Com ::1 localhost, a tentativa em ::1:6000 (web só em 127.0.0.1) é recusada e a seguinte conecta em 127.0.0.1:6000.
+check "localhost:6000 com ::1 localhost conecta (a tentativa IPv6 é recusada e a IPv4 conecta)" allow "$(py tcp localhost 6000)"
 
 # ---------- 2. controles ----------
 echo "== 2. controles"
@@ -307,7 +305,8 @@ printf 'nameserver 1.1.1.1\n' > "$WORK/resolv.bad"
 echo '{"PORT": "6000", "RADIO_RELAY_PORT": "8765", "TOKEN": "valor-que-nao-pode-sair"}' > "$WORK/env.ok.json"
 echo '{"PORT": "6000", "RADIO_RELAY_PORT": ""}' > "$WORK/env.norelay.json"
 echo '{"PORT": "6100", "RADIO_RELAY_PORT": "8765"}' > "$WORK/env.otherport.json"
-printf 'PORT=6000\nRADIO_RELAY_PORT=8765\nOUTRA_CHAVE=segredo-que-nao-pode-sair\n' > "$WORK/env.plain"
+printf 'PORT=6000 # porta web\nexport RADIO_RELAY_PORT="8765"  # relay das rádios\nOUTRA_CHAVE=segredo-que-nao-pode-sair\n' > "$WORK/env.plain"
+printf 'PORT=6100 # outra porta web\nRADIO_RELAY_PORT=8765\n' > "$WORK/env.plain.otherport"
 expect_check() { # expect_check RÓTULO allow|deny ARGS...
     local label="$1" want="$2" out rc
     shift 2
@@ -319,7 +318,8 @@ expect_check() { # expect_check RÓTULO allow|deny ARGS...
     if [ "$rc" -eq 0 ]; then check "$label" "$want" OK; else check "$label" "$want" BLOCKED; fi
 }
 expect_check "check com a tabela, --enforce, env coerente" allow --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
-expect_check "check lê KEY=VALUE sem executar o arquivo" allow --enforce --env "$WORK/env.plain" --resolv "$WORK/resolv.ok"
+expect_check "check lê KEY=VALUE (aspas, export e comentário inline) sem executar o arquivo" allow --enforce --env "$WORK/env.plain" --resolv "$WORK/resolv.ok"
+expect_check "check não ignora PORT com comentário inline (usa 6100, não o padrão 6000)" deny --env "$WORK/env.plain.otherport" --resolv "$WORK/resolv.ok"
 expect_check "check reprova filtro com relay 8765 e bot sem RADIO_RELAY_PORT (deriva inversa)" deny --env "$WORK/env.norelay.json" --resolv "$WORK/resolv.ok"
 expect_check "check reprova porta web diferente do bot" deny --env "$WORK/env.otherport.json" --resolv "$WORK/resolv.ok"
 if in_h python3 -I "$CHECK" --resolv "$WORK/resolv.bad" 2>&1 | grep -q "AVISO"; then
@@ -363,6 +363,12 @@ mutate_and_check "exceção alargada para 127.0.0.0/8" 'ip daddr 127.0.0.1 tcp d
 mutate_and_check "deny4 com um elemento só" $'            0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,\n            192.0.0.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4' '            10.0.0.0/8'
 mutate_and_check "uma negação pulando para outra cadeia" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr @deny4 counter jump deny_observe'
 mutate_and_check "despacho por != (NDP quebrado)" 'meta skuid $bot_uid jump bot_out' $'meta skuid != $bot_uid accept\n        jump bot_out'
+mutate_and_check "accept sem condição própria marcado como extra" '        ip daddr . tcp dport @allow_loopback_tcp accept comment "extra"' '        accept comment "extra"'
+mutate_and_check "exceção com operador invertido (dport !=)" 'ip daddr 127.0.0.1 tcp dport { $lavalink_port, $bot_web_port } accept comment "lavalink+web"' 'ip daddr 127.0.0.1 tcp dport != { $lavalink_port, $bot_web_port } accept comment "lavalink+web"'
+mutate_and_check "negação estreitada por uma segunda condição" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr @deny4 ip saddr 1.2.3.4 counter jump $deny_chain'
+mutate_and_check "negação com seletor invertido (!=)" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr != @deny4 counter jump $deny_chain'
+mutate_and_check "related de qualquer protocolo" 'ct state related meta l4proto { icmp, ipv6-icmp } accept' 'ct state related accept'
+mutate_and_check "established aceitando também new" 'ct state established accept' 'ct state established,new accept'
 
 # ---------- 3. modo observação ----------
 echo "== 3. deny_observe: passa, conta e registra uma vez por destino"

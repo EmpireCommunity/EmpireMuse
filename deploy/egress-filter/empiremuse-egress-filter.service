@@ -16,11 +16,13 @@ Conflicts=nftables.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+EnvironmentFile=-/etc/empiremuse/egress/check.env
 # Valida a sintaxe antes de trocar a tabela; a carga e a recarga são atômicas (um único `nft -f`, que apaga e recria a tabela na mesma transação).
 ExecStartPre=/usr/sbin/nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
 ExecStart=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
 ExecReload=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
-ExecStartPost=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py
+# Confere a tabela recém-carregada com o MESMO uid e env do vigia (/etc/empiremuse/egress/check.env). Sem --enforce: a instalação começa em modo observação.
+ExecStartPost=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py $EGRESS_CHECK_ARGS
 # Parar o serviço remove só a tabela própria (rollback); as regras do Docker não são tocadas.
 ExecStop=/usr/sbin/nft delete table inet empiremuse_egress
 CapabilityBoundingSet=CAP_NET_ADMIN
