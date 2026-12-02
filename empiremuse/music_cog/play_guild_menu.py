@@ -14,6 +14,7 @@ import disnake
 from empiremuse.rules.playlists import Playlist, filter_by_genre, genres_of, select_description
 from empiremuse.utils.music.converters import fix_characters
 from empiremuse.utils.music.interactions import SelectInteraction
+from empiremuse.utils.music.playlist_cover_service import playlist_emoji
 
 ALL_GENRES = "all"  # os gêneros usam o índice como valor, então nenhum gênero (qualquer texto) colide com este
 MAX_GENRE_OPTIONS = 24  # "Todos" + 24 = 25, o teto de um select
@@ -21,10 +22,19 @@ FALLBACK_DESCRIPTION = "[📌 Favorito do servidor 📌]"
 
 
 class GuildPlaylistSelect(SelectInteraction):
-    def __init__(self, user: disnake.Member, bot, playlists: Sequence[Playlist], *, timeout: float = 75) -> None:
+    def __init__(
+        self,
+        user: disnake.Member,
+        bot,
+        playlists: Sequence[Playlist],
+        *,
+        timeout: float = 75,
+        guild_id: int | None = None,
+    ) -> None:
         from empiremuse.utils.others import music_source_emoji_url  # tarde: utils.others importa muita coisa
 
         self.bot = bot
+        self.guild_id = guild_id
         self.playlists = tuple(playlists)
         self.genre: str | None = None
         self.genres = genres_of(self.playlists)[:MAX_GENRE_OPTIONS]
@@ -37,7 +47,7 @@ class GuildPlaylistSelect(SelectInteraction):
                 label=fix_characters(p.name, 45),
                 value=f"> pin: {p.name}",
                 description=select_description(p.description) or FALLBACK_DESCRIPTION,
-                emoji=p.icon or self._emoji(p.url),
+                emoji=playlist_emoji(self.bot, self.guild_id, p, self._emoji(p.url)),
             )
             for p in filter_by_genre(self.playlists, self.genre)
         ]

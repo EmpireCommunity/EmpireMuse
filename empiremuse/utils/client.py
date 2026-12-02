@@ -742,6 +742,8 @@ class BotPool:
             from empiremuse.utils.music.covers import close_cover_service
 
             await close_cover_service()
+            if (playlist_covers := getattr(self, "playlist_covers", None)) is not None:
+                await playlist_covers.close()  # fila de busca, filas de criação e coletor do ícone de playlist
         except Exception:
             logger.warning("Falha ao fechar as buscas de capa no encerramento", exc_info=True)
         self.i18n.close()  # leituras de idioma que ficaram pendentes
