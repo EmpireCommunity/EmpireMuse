@@ -19,12 +19,23 @@ TIMEOUT = 1.0
 def tcp(host: str, port: int) -> str:
     with socket.create_connection((host, port), timeout=TIMEOUT) as conn:
         conn.settimeout(TIMEOUT)
-        return "OK" if conn.recv(8).startswith(b"ok") else "BLOCKED:semresposta"
+        reply = b""
+        while len(reply) < 2:  # TCP é fluxo de bytes: um "ok" pode chegar em dois pedaços
+            chunk = conn.recv(8)
+            if not chunk:
+                break
+            reply += chunk
+        return "OK" if reply.startswith(b"ok") else "BLOCKED:semresposta"
 
 
 async def asyncio_tcp(host: str, port: int) -> str:
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), TIMEOUT)
-    data = await asyncio.wait_for(reader.read(8), TIMEOUT)
+    data = b""
+    while len(data) < 2:
+        chunk = await asyncio.wait_for(reader.read(8), TIMEOUT)
+        if not chunk:
+            break
+        data += chunk
     writer.close()
     return "OK" if data.startswith(b"ok") else "BLOCKED:semresposta"
 
@@ -48,6 +59,8 @@ def http(url: str) -> str:
 
 
 def main() -> str:
+    if not sys.argv[1:]:
+        return "BLOCKED:modo"
     mode, *args = sys.argv[1:]
     try:
         if mode == "tcp":

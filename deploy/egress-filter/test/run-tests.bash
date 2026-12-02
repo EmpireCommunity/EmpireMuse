@@ -483,6 +483,43 @@ if [ "$(watch)" = 0 ]; then check "vigia: depois de zerar, uma nova falha isolad
 # se o estado não pode ser gravado, o vigia AGE (não fica cego)
 if [ "$(in_h python3 -I "$CHECK" --compare-snapshot "$SNAP" --state "$WORK/diretorio-inexistente/falhas" --failures-to-fail 2 > /dev/null 2>&1; echo $?)" = 1 ]; then check "vigia: sem poder gravar o estado, age na primeira falha" deny BLOCKED; else check "vigia: sem poder gravar o estado, age na primeira falha" deny OK; fi
 load_rules 8765 deny_enforce
+# referências entre variáveis no .env (como o python-dotenv), formato do retrato e reset do contador
+cat > "$WORK/refs.py" <<'PYEOF'
+import importlib.util
+import sys
+
+sys.dont_write_bytecode = True  # não deixa __pycache__ dentro do repositório
+spec = importlib.util.spec_from_file_location("check_egress", sys.argv[1])
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+expand = check._expand_references
+assert expand({"PORT": "${SERVER_PORT}", "SERVER_PORT": "8090"})["PORT"] == "8090"
+assert expand({"RADIO_RELAY_PORT": "${PORT:-9}", "PORT": ""})["RADIO_RELAY_PORT"] == "9"
+assert expand({"PORT": "6000", "RADIO_RELAY_PORT": "${PORT:-9}"})["RADIO_RELAY_PORT"] == "6000"
+try:
+    expand({"PORT": "${OUTRA_VARIAVEL}"})
+except check.CheckError:
+    pass
+else:
+    sys.exit("referência a variável desconhecida deveria reprovar")
+try:
+    expand({"PORT": "${SERVER_PORT}", "SERVER_PORT": "${PORT}"})
+except check.CheckError:
+    sys.exit(0)
+sys.exit("referência circular deveria reprovar")
+PYEOF
+if python3 "$WORK/refs.py" "$CHECK"; then check "env: \${VAR} e \${VAR:-padrão} entre as três variáveis; referência desconhecida ou circular reprova" allow OK; else check "env: \${VAR} e \${VAR:-padrão} entre as três variáveis; referência desconhecida ou circular reprova" allow FALHA; fi
+printf 'PORT=6000\nSERVER_PORT=8090\nRADIO_RELAY_PORT=${OUTRA_VARIAVEL:-8765}\n' > "$WORK/env.ref.desconhecida"
+expect_check "check recusa env que referencia variável que ele não lê" deny --env "$WORK/env.ref.desconhecida" --resolv "$WORK/resolv.ok"
+printf '[]' > "$WORK/retrato-lista.json"
+chmod 600 "$WORK/retrato-lista.json"
+out="$(in_h python3 -I "$CHECK" --compare-snapshot "$WORK/retrato-lista.json" 2>&1)"
+rc=$?
+if [ "$rc" = 1 ] && ! printf '%s' "$out" | grep -q Traceback; then check "vigia: retrato com formato errado é falha tratada (sem traceback)" deny BLOCKED; else check "vigia: retrato com formato errado é falha tratada (sem traceback)" deny OK; fi
+rm -f "$WORK/estado"
+if [ "$(in_h python3 -I "$CHECK" --compare-snapshot "$WORK/retrato-lista.json" --state "$WORK/estado" --failures-to-fail 2 > /dev/null 2>&1; echo $?)" = 0 ]; then check "vigia: retrato com formato errado segue a contagem (1a falha não age)" allow OK; else check "vigia: retrato com formato errado segue a contagem (1a falha não age)" allow FALHA; fi
+# comparação aprovada, mas o contador não pode ser zerado: não anuncia sucesso (estado indisponível: age)
+if [ "$(in_h python3 -I "$CHECK" --compare-snapshot "$SNAP" --state "$WORK/diretorio-inexistente/falhas" --failures-to-fail 2 > /dev/null 2>&1; echo $?)" = 1 ]; then check "vigia: comparação aprovada mas sem poder zerar o contador não anuncia sucesso" deny BLOCKED; else check "vigia: comparação aprovada mas sem poder zerar o contador não anuncia sucesso" deny OK; fi
 
 # ---------- 3. modo observação ----------
 echo "== 3. deny_observe: passa, conta e registra uma vez por destino"

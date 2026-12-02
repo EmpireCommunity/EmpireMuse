@@ -66,7 +66,7 @@ o socket do updater (Unix, fora do filtro). O bot **não** disca para a rede `17
 ### Quem hospeda sozinho (host-run)
 
 - **Mongo local** (`127.0.0.1:27017` ou o `MONGO_LOCAL_PORT`): não vem liberado. Acrescente `127.0.0.1 . 27017` em `extra_loopback_tcp` (acima).
-- **DNS:** só `127.0.0.53:53` (systemd-resolved) é liberado. Com outro resolvedor local (`127.0.0.1:53`, dnsmasq, unbound) ou DNS direto, o bot não resolve nomes; o `check-egress-filter.py` **avisa** quando o `resolv.conf` não aponta para `127.0.0.53`. Para liberar o seu resolvedor é preciso uma regra exata **e** a classe dela no `check-egress-filter.py` com teste (veja "Como acrescentar uma porta": só `allow_loopback_tcp` se estende sem código); sem isso o check reprova a regra e o bot não sobe.
+- **DNS:** só `127.0.0.53:53` (systemd-resolved) é liberado entre os destinos locais. Com outro resolvedor local (`127.0.0.1:53`, dnsmasq, unbound), o bot não resolve nomes. Resolvedores públicos (ex.: `8.8.8.8:53`) **não** são bloqueados por este filtro (ele nega só destinos internos e locais; bloquear DNS público seria uma decisão de política à parte); o `check-egress-filter.py` **avisa** quando o `resolv.conf` não aponta para `127.0.0.53`. Para liberar o seu resolvedor é preciso uma regra exata **e** a classe dela no `check-egress-filter.py` com teste (veja "Como acrescentar uma porta": só `allow_loopback_tcp` se estende sem código); sem isso o check reprova a regra e o bot não sobe.
 - **Modo compose:** não coberto (ver o aviso no topo).
 
 ## Instalação no host (produção: só com o OK explícito do dono)
@@ -74,7 +74,7 @@ o socket do updater (Unix, fora do filtro). O bot **não** disca para a rede `17
 Proposta, a executar depois do merge da fase 1; cada passo com verificação e rollback. **O filtro só entra em um bot que já roda com `RADIO_RELAY_PORT` definida** (porta fixa do relay, mudança do bot) e o
 `relay_port` do filtro igual a ela: o `check-egress-filter.py --env` confere os dois lados e reprova a deriva.
 
-1. **Preparar:** registrar o estado atual com `systemctl is-enabled nftables.service > /etc/empiremuse/egress/nftables.service.estado-anterior` (o rollback o restaura) e então
+1. **Preparar:** criar o diretório (`mkdir -p /etc/empiremuse/egress`), registrar o estado atual com `systemctl is-enabled nftables.service > /etc/empiremuse/egress/nftables.service.estado-anterior` (o rollback o restaura) e então
    `systemctl mask nftables.service` (o `/etc/nftables.conf` do Debian começa com `flush ruleset` e apagaria as tabelas do Docker e esta; a unit do filtro também tem `Conflicts=nftables.service`);
    conferir que `/etc/resolv.conf` aponta para `127.0.0.53`. Copiar `empiremuse-egress.nft`, `egress-vars.nft` (de `egress-vars.nft.example`, com `relay_port` = `RADIO_RELAY_PORT` do bot e `deny_chain = deny_observe`), este README
    e as units para `/etc/empiremuse/egress/` e `/etc/systemd/system/`; `check-egress-filter.py` para `/usr/local/sbin/` (root, 0755). Criar `/etc/empiremuse/egress/check.env` com
@@ -88,7 +88,7 @@ Proposta, a executar depois do merge da fase 1; cada passo com verificação e r
    Trocar para `deny_chain = deny_enforce` e `systemctl reload empiremuse-egress-filter`. **Reiniciar o bot** (`restart.sh`): as conexões abertas durante a observação a destinos negados continuam passando por `ct established` até o reinício.
    Verificar como o uid do bot (`setpriv --reuid=10001 --regid=10001 --clear-groups curl -m 3 http://169.254.169.254/` falha na hora; um destino público funciona) e no Discord (YouTube, mp3 direto, rádio ao vivo, SoundCloud e um link interno recusado).
    *Antes de desarmar*, confirme os dois estados: `nft list table inet empiremuse_egress` (a tabela tem de existir) e `systemctl is-active egress-undo.timer` (se o desfazer já disparou, a tabela foi removida:
-   o filtro está inativo, reaplique-o com `systemctl reload empiremuse-egress-filter` e refaça as verificações). Só então desarmar: `systemctl stop egress-undo.timer`.
+   o filtro está inativo, reaplique-o com `systemctl reload empiremuse-egress-filter` e refaça as verificações). Só então desarmar: `systemctl stop egress-undo.timer`. *Depois de desarmar*, confirme de novo `nft list table inet empiremuse_egress`: o timer pode ter disparado entre a checagem e o `stop`; se a tabela não existir, reaplique o filtro com `systemctl reload empiremuse-egress-filter` e refaça as verificações.
 4. **Falha fechada:** a unit transient do bot (`restart.sh`) ganha `-p Requires=empiremuse-egress-filter.service -p After=empiremuse-egress-filter.service` e
    `-p ExecStartPre=+/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --enforce --uid 10001 --env <credencial>`. Sem a tabela, o bot não sobe. O `ExecStartPre` confere também o env do bot (deriva de `PORT`, `SERVER_PORT` ou `RADIO_RELAY_PORT` barra o início); o vigia **não** (ele só vê a tabela). Ligar o vigia: `systemctl enable --now empiremuse-egress-check.timer`.
 

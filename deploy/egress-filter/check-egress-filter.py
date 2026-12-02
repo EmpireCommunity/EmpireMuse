@@ -442,6 +442,29 @@ def _require_root_owned_path(path: str, what: str) -> None:
         current = parent
 
 
+_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+def _expand_references(values: dict[str, str]) -> dict[str, str]:
+    """Expande `${NOME}` e `${NOME:-padrão}` entre as três variáveis, como o python-dotenv. Referência a QUALQUER outra variável reprova:
+    o check não lê o resto do arquivo, então não consegue saber o valor e não adivinha."""
+
+    def resolve(name: str, depth: int) -> str:
+        if depth > 4:
+            raise CheckError("referências circulares entre PORT, SERVER_PORT e RADIO_RELAY_PORT")
+        return _REFERENCE.sub(lambda match: lookup(match, depth + 1), values.get(name, ""))
+
+    def lookup(match: re.Match[str], depth: int) -> str:
+        target, default = match.group(1), match.group(2)
+        if target not in ENV_PORT_NAMES:
+            raise CheckError(
+                "o env do bot referencia uma variável que o check não lê (só PORT, SERVER_PORT e RADIO_RELAY_PORT)"
+            )
+        return resolve(target, depth) or (default or "")
+
+    return {name: resolve(name, 0) for name in values}
+
+
 def _read_env_ports(path: str) -> tuple[int, int, int]:
     """(porta web, porta do Lavalink, RADIO_RELAY_PORT) como o BOT as resolve; só PORT, SERVER_PORT e RADIO_RELAY_PORT são lidas.
 
@@ -467,6 +490,7 @@ def _read_env_ports(path: str) -> tuple[int, int, int]:
             value = quoted.group(2) if quoted else re.sub(r"\s+#.*$", "", raw).strip()
             if value:
                 values[name] = value
+    values = _expand_references(values)
     try:
         web = int(values.get("PORT") or values.get("SERVER_PORT") or DEFAULT_WEB_PORT)
         return web, int(values.get("SERVER_PORT") or DEFAULT_LAVALINK_PORT), int(values.get("RADIO_RELAY_PORT") or 0)
@@ -558,6 +582,8 @@ def _compare_snapshot(nft: str, path: str) -> None:
     _require_root_owned_path(path, "o retrato da tabela")
     with open(path, encoding="utf-8") as handle:
         stored = json.load(handle)
+    if not isinstance(stored, dict):
+        raise CheckError("o retrato da tabela não tem o formato esperado")
     if stored.get("version") != SNAPSHOT_VERSION:
         raise CheckError("versão do retrato desconhecida")
     if stored.get("table") != normalize(_nft_document(nft)):
@@ -582,8 +608,11 @@ def _record_failures(path: str, *, failed: bool, limit: int) -> int:
         with open(temp, "w", encoding="utf-8") as handle:
             handle.write(f"{count}\n")
         os.replace(temp, path)
-    except OSError:
-        return limit if failed else 0
+    except OSError as error:
+        if not failed:
+            # Zerar o contador falhou: o valor antigo continua no disco. Não anuncie sucesso; o chamador trata como estado indisponível.
+            raise CheckError("não foi possível zerar o contador de falhas do vigia") from error
+        return limit
     return count
 
 
@@ -627,10 +656,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.compare_snapshot:
         try:
             _compare_snapshot(args.nft, args.compare_snapshot)
+            if args.state:
+                _record_failures(args.state, failed=False, limit=args.failures_to_fail)
         except _CHECK_ERRORS as error:
             return _failure_exit(args, error)
-        if args.state:
-            _record_failures(args.state, failed=False, limit=args.failures_to_fail)
         sys.stdout.write("filtro de saída igual ao retrato aprovado\n")
         return 0
 
@@ -650,10 +679,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise CheckError("MODO OBSERVAÇÃO (deny_observe) ativo, e o início exige o modo que recusa")
         if args.write_snapshot:
             _write_snapshot(args.write_snapshot, document)
+        if args.state:
+            _record_failures(args.state, failed=False, limit=args.failures_to_fail)
     except _CHECK_ERRORS as error:
         return _failure_exit(args, error)
-    if args.state:
-        _record_failures(args.state, failed=False, limit=args.failures_to_fail)
     _warn_resolv(args.resolv)
     sys.stdout.write(f"filtro de saída ativo ({mode})\n")
     return 0
