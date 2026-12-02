@@ -405,7 +405,7 @@ def _warn_resolv(path: str) -> None:
 
 
 def _record_failures(path: str, *, failed: bool) -> int:
-    """Falhas CONSECUTIVAS do vigia, no arquivo de estado (em /run, gravado de forma atômica); sucesso zera. Erro de E/S conta como falha."""
+    """Falhas CONSECUTIVAS do vigia, no arquivo de estado (no diretório de runtime da unit, gravado de forma atômica); sucesso zera. Erro de E/S conta como falha."""
     count = 0
     if failed:
         try:
