@@ -1,32 +1,41 @@
 #!/usr/bin/env python3
-"""Confere a ESTRUTURA do filtro de saída carregado (não só que há texto parecido) e, opcionalmente, o env do bot. Sai com 1 se algo falhar.
+"""Confere o filtro de saída carregado: valida uma tabela NOVA (mundo fechado) e vigia a tabela em uso (igualdade com um retrato). Sai com 1 se falhar.
 
-    check-egress-filter.py [--enforce] [--uid 10001] [--env /var/tmp/.../bot.env.json] [--resolv /etc/resolv.conf]
+    check-egress-filter.py [--enforce] [--uid 10001] [--env CREDENCIAL] [--resolv /etc/resolv.conf] [--write-snapshot ARQ]
+    check-egress-filter.py --compare-snapshot ARQ [--state ARQ --failures-to-fail 2]
 
-Na unit do bot: ExecStartPre=+/usr/local/sbin/check-egress-filter.py --enforce --env <credencial> (o "+" roda com privilégios: o bot não tem
-CAP_NET_ADMIN). Só biblioteca padrão; roda com `python3 -I`.
+Só biblioteca padrão; roda com `python3 -I`. Na unit do bot: ExecStartPre=+/usr/local/sbin/check-egress-filter.py --enforce --uid N --env <credencial>
+(o "+" roda com privilégios: o bot não tem CAP_NET_ADMIN).
 
-O que é conferido (via `nft -j list table inet empiremuse_egress`):
-- a cadeia `output` (hook output, policy accept) tem UMA regra: `meta skuid == uid` e jump para `bot_out` (despacho positivo);
-- `deny_enforce` só tem vereditos que recusam (reject/drop) e `deny_observe` só `accept`;
-- em `bot_out` o único `accept` possível é o conhecido (conntrack established, related só de ICMP, e as exceções exatas 127.0.0.1/127.0.0.53),
-  todos antes da primeira negação; as TRÊS negações (fib local, deny4, deny6) pulam para a MESMA cadeia de veredito;
-- os conjuntos deny4/deny6 cobrem as faixas obrigatórias; o conjunto de exceções extras só tem 127.0.0.1 . porta exata.
-- `--enforce`: o modo observação também reprova.
-- `--env`: lê SÓ as chaves PORT, SERVER_PORT e RADIO_RELAY_PORT (JSON ou KEY=VALUE como o python-dotenv: aspas, `export`, comentário inline; nunca executa nem
-  imprime o resto) e confere as portas do filtro contra elas, nos dois sentidos (relay no bot sem relay no filtro e o inverso). Chave ausente ou vazia usa o padrão
-  (6000 e 8090; relay sem exceção); valor que não é número é erro. O arquivo precisa ser legível pela unit que roda o check: as units do filtro e do vigia não usam
-  PrivateTmp, então o `/var/tmp` do host serve; prefira mesmo um caminho persistente fora de /tmp e /var/tmp.
-- avisa (sem reprovar) se o /etc/resolv.conf não aponta para 127.0.0.53, o único DNS liberado.
+CAMADA 1, validar uma tabela nova (instalação, reload, ExecStartPre do bot): MUNDO FECHADO sobre `nft -j list table inet empiremuse_egress`.
+- Só existem as 4 cadeias e os 5 conjuntos esperados, nenhum outro tipo de objeto; `output` é cadeia base (type filter, hook output, prioridade 0, policy accept)
+  e as demais não têm hook.
+- Cada classe de regra tem uma LISTA PERMITIDA de expressões e qualquer outra chave reprova (limit, quota, ct count, mark, nat... estreitam ou desviam a regra):
+  despacho e negações só `match`, `counter`, `jump`; exceções só `match`, `counter`, `accept`; `deny_enforce` só `match`, `counter` e `reject`/`drop`, com a ÚLTIMA regra
+  recusando sem condição; `deny_observe` só `accept`; regras de log só `match`, `limit`, `log` e `set` (add em seen4/seen6).
+- Despacho positivo `meta skuid == uid` com jump para bot_out; cada classe de exceção UMA vez e com forma exata; as três negações (fib local, deny4, deny6) por DESTINO,
+  UMA condição de igualdade cada e para a MESMA cadeia de veredito; todo `accept` antes da primeira negação.
+- deny4/deny6 contêm TODAS as faixas da lista completa (REQUIRED_*, igual à do arquivo de regras; o teste compara as duas); allow_loopback_tcp só `127.0.0.1 . porta`.
+- `--enforce`: o modo observação também reprova. `--write-snapshot ARQ`: se tudo passou, grava o retrato normalizado (sem handles, valores de counter e elementos dinâmicos
+  de seen4/seen6) em ARQ, do root, 0600 e de forma atômica.
+- `--env`: lê SÓ PORT, SERVER_PORT e RADIO_RELAY_PORT (JSON ou KEY=VALUE como o python-dotenv; nunca executa nem imprime o resto) e confere as portas do filtro, nos dois sentidos,
+  com a MESMA lógica do bot (web = PORT, senão SERVER_PORT, senão 6000; Lavalink = SERVER_PORT, senão 8090). O arquivo e TODOS os diretórios do caminho real (até /) têm de ser do root e sem
+  escrita para grupo e outros (um diretório sticky, como /var/tmp, é aceito porque só o dono mexe nas entradas dele). Use um subdiretório do root, nunca /var/tmp direto.
+
+CAMADA 2, o vigia (`--compare-snapshot ARQ`): a tabela viva, normalizada, tem de ser IGUAL ao retrato gravado depois de uma validação aprovada. Qualquer diferença, retrato
+ausente ou com dono/permissão errados é falha. Com `--state` o vigia só sai com 1 depois de `--failures-to-fail` falhas CONSECUTIVAS; se o estado não puder ser gravado, ele age.
+- avisa (sem reprovar) se o resolv.conf não aponta para 127.0.0.53, o único DNS liberado.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import ipaddress
-import os
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -35,6 +44,11 @@ from typing import Any
 FAMILY = "inet"
 TABLE = "empiremuse_egress"
 DENY_CHAINS = ("deny_enforce", "deny_observe")
+EXPECTED_CHAINS = frozenset({"output", "bot_out", "deny_enforce", "deny_observe"})
+EXPECTED_SETS = frozenset({"deny4", "deny6", "allow_loopback_tcp", "seen4", "seen6"})
+DYNAMIC_SETS = ("seen4", "seen6")
+ITEM_KINDS = frozenset({"metainfo", "table", "chain", "rule", "set"})
+# Listas COMPLETAS, iguais às de empiremuse-egress.nft (o teste do harness compara as duas, para não divergirem).
 REQUIRED_DENY4 = (
     "0.0.0.0/8",
     "10.0.0.0/8",
@@ -42,15 +56,40 @@ REQUIRED_DENY4 = (
     "127.0.0.0/8",
     "169.254.0.0/16",
     "172.16.0.0/12",
+    "192.0.0.0/24",
+    "192.88.99.0/24",
     "192.168.0.0/16",
+    "198.18.0.0/15",
     "224.0.0.0/4",
     "240.0.0.0/4",
 )
-REQUIRED_DENY6 = ("::1/128", "::ffff:0:0/96", "fc00::/7", "fe80::/10", "ff00::/8")
+REQUIRED_DENY6 = (
+    "::/96",
+    "::ffff:0:0/96",
+    "64:ff9b::/96",
+    "64:ff9b:1::/48",
+    "100::/64",
+    "2001::/32",
+    "2002::/16",
+    "fc00::/7",
+    "fe80::/10",
+    "fec0::/10",
+    "ff00::/8",
+)
+# Mundo fechado: as expressões permitidas por classe de regra. Qualquer outra chave reprova.
+ALLOWED_EXPRESSIONS = {
+    "dispatch": frozenset({"match", "counter", "jump"}),
+    "denial": frozenset({"match", "counter", "jump"}),
+    "exception": frozenset({"match", "counter", "accept"}),
+    "deny_enforce": frozenset({"match", "counter", "reject", "drop"}),
+    "deny_observe": frozenset({"accept"}),
+    "log": frozenset({"match", "limit", "log", "set"}),
+}
 ENV_PORT_NAMES = ("PORT", "SERVER_PORT", "RADIO_RELAY_PORT")
 DEFAULT_WEB_PORT = 6000
 DEFAULT_LAVALINK_PORT = 8090
 VERDICTS = ("accept", "drop", "reject", "jump", "goto", "return", "queue", "continue")
+SNAPSHOT_VERSION = 1
 
 
 # Tuplas nomeadas de propósito: `except A, B:` (PEP 758, que o ruff format do projeto escreve) só existe no Python 3.14, e este script roda com o
@@ -90,6 +129,13 @@ def _matches(rule: dict[str, Any]) -> list[dict[str, Any]]:
     return [expr["match"] for expr in rule.get("expr", []) if _expr_key(expr) == "match"]
 
 
+def _require_keys(rule: dict[str, Any], kind: str, where: str) -> None:
+    """Mundo fechado: toda expressão da regra tem de estar na lista permitida da classe; qualquer outra (limit, quota, mark, nat...) reprova."""
+    extra = {_expr_key(expr) for expr in rule.get("expr", [])} - ALLOWED_EXPRESSIONS[kind]
+    if extra:
+        raise CheckError(f"expressão não permitida ({', '.join(sorted(extra))}) em {where}")
+
+
 def _left_is(match: dict[str, Any], kind: str, **fields: str) -> bool:
     left = match.get("left", {})
     body = left.get(kind) if isinstance(left, dict) else None
@@ -103,22 +149,29 @@ def _right_values(match: dict[str, Any]) -> list[Any]:
     return right if isinstance(right, list) else [right]
 
 
-def _load_table(
-    nft: str,
-) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+def _nft_document(nft: str) -> dict[str, Any]:
     try:
         raw = subprocess.run(  # noqa: S603 (caminho do nft vem do próprio operador)
             [nft, "-j", "list", "table", FAMILY, TABLE], capture_output=True, text=True, check=True, timeout=20
         ).stdout
-    except (OSError, subprocess.SubprocessError) as error:
-        raise CheckError(
-            f"a tabela {FAMILY} {TABLE} não existe ou o nft falhou; o bot não sobe sem ela ({type(error).__name__})"
-        ) from error
+    except _NFT_ERRORS as error:
+        raise CheckError(f"a tabela {FAMILY} {TABLE} não existe ou o nft falhou ({type(error).__name__})") from error
+    document = json.loads(raw)
+    if not isinstance(document, dict) or "nftables" not in document:
+        raise CheckError("saída inesperada do nft -j")
+    return document
+
+
+def _organize(
+    document: dict[str, Any],
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     rules: dict[str, list[dict[str, Any]]] = {}
     chains: dict[str, dict[str, Any]] = {}
     sets: dict[str, dict[str, Any]] = {}
-    for item in json.loads(raw)["nftables"]:
+    for item in document["nftables"]:
         kind = _expr_key(item)
+        if kind not in ITEM_KINDS:
+            raise CheckError(f"objeto não permitido na tabela ({kind})")
         body = item[kind]
         if kind == "chain":
             chains[body["name"]] = body
@@ -126,6 +179,10 @@ def _load_table(
             sets[body["name"]] = body
         elif kind == "rule":
             rules.setdefault(body["chain"], []).append(body)
+    if set(chains) != EXPECTED_CHAINS:
+        raise CheckError("as cadeias da tabela não são exatamente as esperadas")
+    if set(sets) != EXPECTED_SETS:
+        raise CheckError("os conjuntos da tabela não são exatamente os esperados")
     return rules, chains, sets
 
 
@@ -156,13 +213,25 @@ def _check_cover(sets: dict[str, dict[str, Any]], name: str, required: Sequence[
             raise CheckError(f"o conjunto {name} não cobre {text}")
 
 
-def _check_output(rules: dict[str, list[dict[str, Any]]], chains: dict[str, dict[str, Any]], uid: int) -> None:
-    chain = chains.get("output")
-    if not chain or chain.get("hook") != "output" or chain.get("policy") != "accept":
-        raise CheckError("a cadeia output não está no hook output com policy accept")
+def _check_chains(chains: dict[str, dict[str, Any]]) -> None:
+    base = chains["output"]
+    if (
+        base.get("type") != "filter"
+        or base.get("hook") != "output"
+        or base.get("prio") != 0
+        or base.get("policy") != "accept"
+    ):
+        raise CheckError("a cadeia output não é base `type filter hook output priority 0; policy accept`")
+    for name in ("bot_out", *DENY_CHAINS):
+        if "hook" in chains[name] or "type" in chains[name]:
+            raise CheckError(f"a cadeia {name} não pode ser uma cadeia base (sem hook)")
+
+
+def _check_output(rules: dict[str, list[dict[str, Any]]], uid: int) -> None:
     own = rules.get("output", [])
     if len(own) != 1:
         raise CheckError(f"a cadeia output deve ter UMA regra (despacho por uid), tem {len(own)}")
+    _require_keys(own[0], "dispatch", "output (despacho)")
     matches = _matches(own[0])
     skuid_ok = (
         len(matches) == 1
@@ -174,17 +243,19 @@ def _check_output(rules: dict[str, list[dict[str, Any]]], chains: dict[str, dict
         raise CheckError(f"a regra de output não é `meta skuid == {uid}` com jump para bot_out")
 
 
-def _check_deny_chains(rules: dict[str, list[dict[str, Any]]], chains: dict[str, dict[str, Any]]) -> None:
-    for name in DENY_CHAINS:
-        if name not in chains:
-            raise CheckError(f"falta a cadeia {name}")
+def _check_deny_chains(rules: dict[str, list[dict[str, Any]]]) -> None:
     enforce = rules.get("deny_enforce", [])
-    if not enforce or any(_verdict(rule) not in ("reject", "drop") for rule in enforce):
-        raise CheckError("deny_enforce deve ter só vereditos que recusam (reject ou drop)")
-    if _verdict(enforce[-1]) not in ("reject", "drop") or len(_matches(enforce[-1])) != 0:
-        raise CheckError("a última regra de deny_enforce deve recusar sem condição")
+    if not enforce:
+        raise CheckError("deny_enforce está vazia")
+    for rule in enforce:
+        _require_keys(rule, "deny_enforce", "deny_enforce")
+        if _verdict(rule) not in ("reject", "drop"):
+            raise CheckError("deny_enforce deve ter só vereditos que recusam (reject ou drop)")
+    last = enforce[-1]
+    if _matches(last) or {_expr_key(expr) for expr in last["expr"]} - {"counter", "reject", "drop"}:
+        raise CheckError("a última regra de deny_enforce deve recusar sem condição nem outra expressão")
     observe = rules.get("deny_observe", [])
-    if len(observe) != 1 or _verdict(observe[0]) != "accept":
+    if len(observe) != 1 or [_expr_key(expr) for expr in observe[0].get("expr", [])] != ["accept"]:
         raise CheckError("deny_observe deve ter só `accept`")
 
 
@@ -220,6 +291,7 @@ def _only_right(match: dict[str, Any], allowed: set[str]) -> bool:
 
 def _classify_accept(rule: dict[str, Any], sets: dict[str, dict[str, Any]]) -> tuple[str, list[int]]:
     """Classifica um `accept` de bot_out. Cada classe tem uma FORMA exata (condições, operador e valores); o comentário só nomeia a classe."""
+    _require_keys(rule, "exception", "uma exceção de bot_out")
     matches = _matches(rule)
     comment = rule.get("comment")
     if comment is None:
@@ -243,6 +315,8 @@ def _classify_accept(rule: dict[str, Any], sets: dict[str, dict[str, Any]]) -> t
         ports = _exact_dports(matches[1], "tcp") if len(matches) == 2 else None
         if len(matches) != 2 or not _is_exact_daddr(matches[0], "127.0.0.1") or not ports:
             raise CheckError(f"a exceção {comment} não é `127.0.0.1` exato com portas TCP exatas")
+        if len(set(ports)) > (2 if comment == "lavalink+web" else 1):
+            raise CheckError(f"a exceção {comment} libera portas demais")
         return comment, ports
     if comment == "dns":
         ports = _exact_dports(matches[2], "th") if len(matches) == 3 else None
@@ -271,6 +345,42 @@ def _classify_accept(rule: dict[str, Any], sets: dict[str, dict[str, Any]]) -> t
     raise CheckError(f"`accept` com comentário desconhecido ({comment}) em bot_out")
 
 
+def _classify_denial(rule: dict[str, Any]) -> tuple[str, str]:
+    """(seletor, cadeia de veredito) de uma negação de bot_out: UMA condição de igualdade sobre o endereço de DESTINO."""
+    _require_keys(rule, "denial", "uma negação de bot_out")
+    target = _jump_target(rule)
+    if target not in DENY_CHAINS:
+        raise CheckError(f"jump inesperado em bot_out (para {target})")
+    matches = _matches(rule)
+    if len(matches) != 1 or matches[0].get("op") != "==":
+        raise CheckError(
+            "a regra de negação deve ter UMA condição de igualdade (o seletor), nada que a estreite ou inverta"
+        )
+    fib = matches[0].get("left", {}).get("fib", {})
+    if (
+        _left_is(matches[0], "fib", result="type")
+        and fib.get("flags") == ["daddr"]
+        and matches[0].get("right") == "local"
+    ):
+        return "local", str(target)
+    if matches[0].get("right") == "@deny4" and _left_is(matches[0], "payload", protocol="ip", field="daddr"):
+        return "@deny4", str(target)
+    if matches[0].get("right") == "@deny6" and _left_is(matches[0], "payload", protocol="ip6", field="daddr"):
+        return "@deny6", str(target)
+    raise CheckError("negação com seletor desconhecido (o seletor tem de olhar o endereço de DESTINO, daddr)")
+
+
+def _check_log_rule(rule: dict[str, Any]) -> None:
+    _require_keys(rule, "log", "uma regra de log de bot_out")
+    if not any(_expr_key(expr) == "log" for expr in rule.get("expr", [])):
+        raise CheckError("regra sem veredito e sem log em bot_out")
+    for expr in rule["expr"]:
+        if _expr_key(expr) == "set":
+            statement = expr["set"]
+            if statement.get("op") != "add" or statement.get("set") not in ("@seen4", "@seen6"):
+                raise CheckError("a regra de log só pode registrar em seen4/seen6 (add)")
+
+
 def _check_bot_out(
     rules: dict[str, list[dict[str, Any]]], sets: dict[str, dict[str, Any]]
 ) -> tuple[str, dict[str, list[int]]]:
@@ -291,36 +401,13 @@ def _check_bot_out(
             ports[kind] = found
             last_accept = index
         elif verdict == "jump":
-            target = _jump_target(rule)
-            if target not in DENY_CHAINS:
-                raise CheckError(f"jump inesperado em bot_out (para {target})")
-            matches = _matches(rule)
-            if len(matches) != 1 or matches[0].get("op") != "==":
-                raise CheckError(
-                    "a regra de negação deve ter UMA condição de igualdade (o seletor), nada que a estreite ou inverta"
-                )
-            fib = matches[0].get("left", {}).get("fib", {})
-            if (
-                _left_is(matches[0], "fib", result="type")
-                and fib.get("flags") == ["daddr"]
-                and matches[0].get("right") == "local"
-            ):
-                selector = "local"
-            elif matches[0].get("right") == "@deny4" and _left_is(matches[0], "payload", protocol="ip", field="daddr"):
-                selector = "@deny4"
-            elif matches[0].get("right") == "@deny6" and _left_is(matches[0], "payload", protocol="ip6", field="daddr"):
-                selector = "@deny6"
-            else:
-                raise CheckError(
-                    "jump de negação com seletor desconhecido (o seletor tem de olhar o endereço de DESTINO, daddr)"
-                )
+            selector, target = _classify_denial(rule)
             if selector in denial_targets:
                 raise CheckError(f"negação {selector} repetida em bot_out")
-            denial_targets[selector] = str(target)
+            denial_targets[selector] = target
             first_denial = index if first_denial is None else first_denial
         elif verdict is None:
-            if not any(_expr_key(expr) == "log" for expr in rule.get("expr", [])):
-                raise CheckError("regra sem veredito e sem log em bot_out")
+            _check_log_rule(rule)
         else:
             raise CheckError(f"veredito inesperado ({verdict}) em bot_out")
     for needed in ("established", "related-icmp", "lavalink+web", "relay", "extra", "dns"):
@@ -335,12 +422,24 @@ def _check_bot_out(
     return next(iter(denial_targets.values())), ports
 
 
-def _require_root_owned(path: str) -> None:
-    """O arquivo e o diretório dele têm de ser do root e sem escrita para grupo e outros: quem edita o env decide o que o check aprova."""
-    for target, label in ((path, "o arquivo"), (os.path.dirname(os.path.abspath(path)), "o diretório do arquivo")):
-        info = os.stat(target)
-        if info.st_uid != 0 or info.st_mode & 0o022:
-            raise CheckError(f"{label} do --env precisa ser do root e sem escrita para grupo e outros")
+def _require_root_owned_path(path: str, what: str) -> None:
+    """O arquivo e TODOS os diretórios do caminho real (até /) têm de ser do root e sem escrita para grupo e outros.
+
+    Um diretório com o bit sticky (como /var/tmp, 1777) é aceito: só o dono mexe nas entradas dele. Quem edita o arquivo decide o que o check aprova.
+    """
+    real = os.path.realpath(path)
+    current = real
+    while True:
+        info = os.stat(current)
+        sticky = bool(info.st_mode & stat.S_ISVTX) and stat.S_ISDIR(info.st_mode) and current != real
+        if info.st_uid != 0 or (info.st_mode & 0o022 and not sticky):
+            raise CheckError(
+                f"{what} e cada diretório do caminho precisam ser do root e sem escrita para grupo e outros"
+            )
+        parent = os.path.dirname(current)
+        if parent == current:
+            return
+        current = parent
 
 
 def _read_env_ports(path: str) -> tuple[int, int, int]:
@@ -349,7 +448,7 @@ def _read_env_ports(path: str) -> tuple[int, int, int]:
     Igual ao bot (`config_loader.resolve_port`): a web é PORT, senão SERVER_PORT (Pterodactyl), senão 6000; o Lavalink local usa SERVER_PORT, senão 8090.
     Nada além dessas chaves é guardado nem impresso.
     """
-    _require_root_owned(path)
+    _require_root_owned_path(path, "o arquivo do --env")
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
     values: dict[str, str] = {}
@@ -404,8 +503,72 @@ def _warn_resolv(path: str) -> None:
         )
 
 
-def _record_failures(path: str, *, failed: bool) -> int:
-    """Falhas CONSECUTIVAS do vigia, no arquivo de estado (no diretório de runtime da unit, gravado de forma atômica); sucesso zera. Erro de E/S conta como falha."""
+def _scrub(value: Any) -> Any:
+    """Remove o que muda sozinho: handles e os valores dos counters. O resto, inclusive comentários e ordem das regras, fica."""
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        for key, inner in value.items():
+            if key == "handle":
+                continue
+            if key == "counter" and isinstance(inner, dict) and set(inner) <= {"packets", "bytes"}:
+                cleaned[key] = None
+            else:
+                cleaned[key] = _scrub(inner)
+        return cleaned
+    if isinstance(value, list):
+        return [_scrub(inner) for inner in value]
+    return value
+
+
+def normalize(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """A tabela em forma estável: sem metainfo, handles, valores de counter nem elementos dinâmicos de seen4/seen6; elementos dos demais conjuntos ordenados."""
+    items: list[dict[str, Any]] = []
+    for item in document["nftables"]:
+        kind = _expr_key(item)
+        if kind == "metainfo":
+            continue
+        body = _scrub(copy.deepcopy(item[kind]))
+        if kind == "set":
+            if body.get("name") in DYNAMIC_SETS:
+                body.pop("elem", None)
+            elif "elem" in body:
+                body["elem"] = sorted(body["elem"], key=lambda element: json.dumps(element, sort_keys=True))
+        items.append({kind: body})
+    return items
+
+
+def _write_snapshot(path: str, document: dict[str, Any]) -> None:
+    payload = json.dumps({"version": SNAPSHOT_VERSION, "table": normalize(document)}, sort_keys=True)
+    temp = f"{path}.tmp"
+    descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(payload)
+    os.chmod(temp, 0o600)
+    os.replace(temp, path)
+
+
+def _compare_snapshot(nft: str, path: str) -> None:
+    """A tabela viva, normalizada, tem de ser IGUAL ao retrato aprovado; retrato ausente, adulterado ou de outro dono é falha."""
+    try:
+        info = os.stat(path)
+    except OSError as error:
+        raise CheckError("o retrato da tabela não existe (o filtro não foi validado e carregado pela unit)") from error
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise CheckError("o retrato da tabela precisa ser um arquivo do root com modo 0600")
+    _require_root_owned_path(path, "o retrato da tabela")
+    with open(path, encoding="utf-8") as handle:
+        stored = json.load(handle)
+    if stored.get("version") != SNAPSHOT_VERSION:
+        raise CheckError("versão do retrato desconhecida")
+    if stored.get("table") != normalize(_nft_document(nft)):
+        raise CheckError("a tabela em uso difere do retrato aprovado")
+
+
+def _record_failures(path: str, *, failed: bool, limit: int) -> int:
+    """Falhas CONSECUTIVAS do vigia, no arquivo de estado (no diretório de runtime da unit, gravado de forma atômica); sucesso zera.
+
+    Se o estado não puder ser gravado, o vigia AGE (devolve o limite): sem contador não há como esperar a segunda falha.
+    """
     count = 0
     if failed:
         try:
@@ -420,8 +583,21 @@ def _record_failures(path: str, *, failed: bool) -> int:
             handle.write(f"{count}\n")
         os.replace(temp, path)
     except OSError:
-        return 1 if failed else 0
+        return limit if failed else 0
     return count
+
+
+def _failure_exit(args: argparse.Namespace, error: Exception) -> int:
+    sys.stderr.write(f"filtro de saída: {error}\n")
+    if not args.state:
+        return 1
+    count = _record_failures(args.state, failed=True, limit=args.failures_to_fail)
+    if count < args.failures_to_fail:
+        sys.stderr.write(
+            f"filtro de saída: falha {count} de {args.failures_to_fail}; aguardando a confirmação antes de agir\n"
+        )
+        return 0
+    return 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -432,6 +608,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--env", help="arquivo de env/credencial do bot (só PORT, SERVER_PORT e RADIO_RELAY_PORT são lidas)"
     )
     parser.add_argument("--resolv", default="/etc/resolv.conf", help="resolv.conf a conferir")
+    parser.add_argument(
+        "--write-snapshot", help="com a validação aprovada, grava o retrato normalizado da tabela neste arquivo"
+    )
+    parser.add_argument(
+        "--compare-snapshot", help="vigia: a tabela viva tem de ser igual a este retrato (não roda a validação)"
+    )
     parser.add_argument("--state", help="arquivo de estado (vigia): conta falhas consecutivas entre execuções")
     parser.add_argument(
         "--failures-to-fail",
@@ -441,10 +623,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--nft", default="nft", help="caminho do nft")
     args = parser.parse_args(argv)
+
+    if args.compare_snapshot:
+        try:
+            _compare_snapshot(args.nft, args.compare_snapshot)
+        except _CHECK_ERRORS as error:
+            return _failure_exit(args, error)
+        if args.state:
+            _record_failures(args.state, failed=False, limit=args.failures_to_fail)
+        sys.stdout.write("filtro de saída igual ao retrato aprovado\n")
+        return 0
+
     try:
-        rules, chains, sets = _load_table(args.nft)
-        _check_output(rules, chains, args.uid)
-        _check_deny_chains(rules, chains)
+        document = _nft_document(args.nft)
+        rules, chains, sets = _organize(document)
+        _check_chains(chains)
+        _check_output(rules, args.uid)
+        _check_deny_chains(rules)
         _check_cover(sets, "deny4", REQUIRED_DENY4)
         _check_cover(sets, "deny6", REQUIRED_DENY6)
         target, ports = _check_bot_out(rules, sets)
@@ -453,19 +648,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         mode = "recusa" if target == "deny_enforce" else "OBSERVAÇÃO (só conta e registra)"
         if target != "deny_enforce" and args.enforce:
             raise CheckError("MODO OBSERVAÇÃO (deny_observe) ativo, e o início exige o modo que recusa")
-    except (CheckError, json.JSONDecodeError, KeyError, TypeError, OSError) as error:
-        sys.stderr.write(f"filtro de saída: {error}\n")
-        if not args.state:
-            return 1
-        count = _record_failures(args.state, failed=True)
-        if count < args.failures_to_fail:
-            sys.stderr.write(
-                f"filtro de saída: falha {count} de {args.failures_to_fail}; aguardando a confirmação antes de agir\n"
-            )
-            return 0
-        return 1
+        if args.write_snapshot:
+            _write_snapshot(args.write_snapshot, document)
+    except _CHECK_ERRORS as error:
+        return _failure_exit(args, error)
     if args.state:
-        _record_failures(args.state, failed=False)
+        _record_failures(args.state, failed=False, limit=args.failures_to_fail)
     _warn_resolv(args.resolv)
     sys.stdout.write(f"filtro de saída ativo ({mode})\n")
     return 0

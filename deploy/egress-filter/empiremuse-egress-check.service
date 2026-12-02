@@ -1,23 +1,18 @@
-# Vigia do filtro de saída (falha ABERTA): confere só a TABELA (check-egress-filter.py --enforce, sem --env) e, depois de 2 falhas CONSECUTIVAS, o OnFailure= para o
-# bot e registra o alerta. Não confere o env do bot: mudar PORT, SERVER_PORT ou RADIO_RELAY_PORT é deriva de configuração (o ExecStartPre do bot a barra no próximo início),
-# não falha aberta, e uma única chamada lenta do nft não deve derrubar um bot saudável. Disparado a cada minuto pelo .timer.
-# Configuração (arquivo opcional /etc/empiremuse/egress/check.env, lido também pela unit do filtro: uma configuração só), por exemplo:
-#   EGRESS_UID=10001
-#   EGRESS_CHECK_ARGS=--env /caminho/da/credencial-do-bot.json
-# O EGRESS_UID tem de ser igual ao bot_uid do egress-vars.nft. A credencial (lida só pela unit do filtro e pelo ExecStartPre do bot) pode ficar em /var/tmp; esta unit
-# também não usa PrivateTmp, para enxergar o mesmo /var/tmp do host. Prefira um caminho persistente fora de /tmp e /var/tmp, do root, sem escrita para grupo e outros.
+# Vigia do filtro de saída (falha ABERTA): a cada minuto compara a tabela VIVA com o retrato que a unit do filtro gravou depois de validá-la (check-egress-filter.py
+# --compare-snapshot). Qualquer diferença, ou retrato ausente, é falha; depois de 2 falhas CONSECUTIVAS (2 a 3 minutos) o OnFailure= para o bot e registra o alerta.
+# Contadores andando e os elementos dinâmicos de seen4/seen6 NÃO são diferença; qualquer outra mudança na tabela é. Mudar PORT, SERVER_PORT ou RADIO_RELAY_PORT é deriva de
+# configuração, não falha aberta: o ExecStartPre do bot a barra no próximo início. Se o estado de falhas não puder ser gravado, o vigia age na primeira falha.
+# Para trocar as regras de propósito use `systemctl reload empiremuse-egress-filter`: ele valida e grava o retrato novo. Alterar a tabela por fora (nft -f) é visto como falha.
 [Unit]
-Description=Confere o filtro de saída do EmpireMuse
+Description=Confere o filtro de saída do EmpireMuse (tabela igual ao retrato aprovado)
 OnFailure=empiremuse-egress-alert.service
 
 [Service]
 Type=oneshot
-Environment=EGRESS_UID=10001
-EnvironmentFile=-/etc/empiremuse/egress/check.env
-# O contador de falhas consecutivas vive em /run/empiremuse-egress (preservado entre as execuções do timer).
-RuntimeDirectory=empiremuse-egress
+# O contador de falhas consecutivas vive no diretório de runtime desta unit (preservado entre as execuções do timer).
+RuntimeDirectory=empiremuse-egress-watch
 RuntimeDirectoryPreserve=yes
-ExecStart=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --enforce --uid $EGRESS_UID --state /run/empiremuse-egress/falhas --failures-to-fail 2
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --compare-snapshot /run/empiremuse-egress-filter/retrato.json --state /run/empiremuse-egress-watch/falhas --failures-to-fail 2
 CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=yes

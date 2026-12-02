@@ -19,14 +19,18 @@ RemainAfterExit=yes
 # uid e argumentos do check vêm de /etc/empiremuse/egress/check.env (os mesmos do vigia); o padrão do uid é o do bot em produção.
 Environment=EGRESS_UID=10001
 EnvironmentFile=-/etc/empiremuse/egress/check.env
+# Diretório de runtime do filtro (root, 0700): guarda o RETRATO da tabela aprovada, que o vigia compara a cada minuto. Existe enquanto a unit está ativa.
+RuntimeDirectory=empiremuse-egress-filter
+RuntimeDirectoryMode=0700
 # Valida a sintaxe antes de trocar a tabela; a carga e a recarga são atômicas (um único `nft -f`, que apaga e recria a tabela na mesma transação).
 ExecStartPre=/usr/sbin/nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
 ExecStart=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
 ExecReload=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
-# Depois de recarregar, confere a tabela nova (sem --enforce: a instalação começa em observação). Se a conferência falhar, o reload falha e o erro aparece na hora.
-ExecReload=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --uid $EGRESS_UID $EGRESS_CHECK_ARGS
-# Confere a tabela recém-carregada com o MESMO uid e env do vigia (/etc/empiremuse/egress/check.env). Sem --enforce: a instalação começa em modo observação.
-ExecStartPost=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --uid $EGRESS_UID $EGRESS_CHECK_ARGS
+# Depois de recarregar, valida a tabela nova (sem --enforce: a instalação começa em observação) e SÓ SE ela passar grava o novo retrato. Se a validação falhar, o reload
+# falha, a NOVA tabela já está ativa e o retrato antigo fica: o vigia vai notar a diferença e, em 2 a 3 minutos, parar o bot. Corrija o arquivo e recarregue de novo.
+ExecReload=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --uid $EGRESS_UID $EGRESS_CHECK_ARGS --write-snapshot /run/empiremuse-egress-filter/retrato.json
+# Valida a tabela recém-carregada (mundo fechado, com o uid e o env de /etc/empiremuse/egress/check.env) e grava o retrato aprovado. Sem --enforce: a instalação começa em modo observação.
+ExecStartPost=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --uid $EGRESS_UID $EGRESS_CHECK_ARGS --write-snapshot /run/empiremuse-egress-filter/retrato.json
 # Parar o serviço remove só a tabela própria (rollback); as regras do Docker não são tocadas.
 ExecStop=/usr/sbin/nft delete table inet empiremuse_egress
 CapabilityBoundingSet=CAP_NET_ADMIN

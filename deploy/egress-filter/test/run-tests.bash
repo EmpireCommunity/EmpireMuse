@@ -377,34 +377,112 @@ mutate_and_check "ct state com operador invertido (related com ICMP)" 'ct state 
 mutate_and_check "negação IPv4 olhando a origem em vez do destino" 'ip daddr @deny4 counter jump $deny_chain' 'ip saddr @deny4 counter jump $deny_chain'
 mutate_and_check "negação IPv6 olhando a origem em vez do destino" 'ip6 daddr @deny6 counter jump $deny_chain' 'ip6 saddr @deny6 counter jump $deny_chain'
 mutate_and_check "negação de endereço local com flags erradas" 'fib daddr type local counter jump $deny_chain' 'fib saddr type local counter jump $deny_chain'
+mutate_and_check "limite estreitando a negação IPv4" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr @deny4 limit rate 1/second counter jump $deny_chain'
+mutate_and_check "quota estreitando a negação IPv4" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr @deny4 quota 1 mbytes counter jump $deny_chain'
+mutate_and_check "limite estreitando a negação de endereço local" 'fib daddr type local counter jump $deny_chain' 'fib daddr type local limit rate 1/second counter jump $deny_chain'
+mutate_and_check "limite estreitando o despacho por uid" 'meta skuid $bot_uid jump bot_out' 'meta skuid $bot_uid limit rate 1000/second jump bot_out'
+mutate_and_check "limite estreitando a regra final de deny_enforce" '        reject with icmpx type admin-prohibited' '        limit rate 1/second reject with icmpx type admin-prohibited'
+mutate_and_check "outra expressão (marca) no despacho por uid" 'meta skuid $bot_uid jump bot_out' 'meta skuid $bot_uid meta mark set 1 jump bot_out'
+mutate_and_check "faixa IPv4 removida de deny4" '192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4' '192.168.0.0/16, 224.0.0.0/4'
+mutate_and_check "faixa IPv6 removida de deny6" '64:ff9b::/96, 64:ff9b:1::/48' '64:ff9b:1::/48'
+mutate_and_check "prioridade da cadeia base alterada" 'type filter hook output priority filter; policy accept;' 'type filter hook output priority -300; policy accept;'
+mutate_and_check "porta extra na exceção lavalink+web" '{ $lavalink_port, $bot_web_port }' '{ $lavalink_port, $bot_web_port, 9999 }'
 fi
 
-# ---------- 2c. posse do --env e histerese do vigia ----------
-echo "== 2c. posse do env e vigia com 2 falhas consecutivas"
+# ---------- 2c. posse do --env, listas de cobertura e vigia por retrato ----------
+echo "== 2c. posse do env (arquivo e ancestrais), cobertura e vigia por retrato"
 load_rules 8765 deny_enforce
-mkdir -p "$WORK/envdir-aberto"
-chmod 775 "$WORK/envdir-aberto"
+mkdir -p "$WORK/envdir-aberto" "$WORK/anc-aberto/sub"
+chmod 775 "$WORK/envdir-aberto" "$WORK/anc-aberto"
 cp "$WORK/env.ok.json" "$WORK/envdir-aberto/env.json"
+cp "$WORK/env.ok.json" "$WORK/anc-aberto/sub/env.json"
 cp "$WORK/env.ok.json" "$WORK/env.gravavel.json"
 chmod 666 "$WORK/env.gravavel.json"
 cp "$WORK/env.ok.json" "$WORK/env.deoutro.json"
 chown "$OTHER_UID" "$WORK/env.deoutro.json"
+ln -s "$WORK/anc-aberto/sub/env.json" "$WORK/env.elo.json"
 expect_check "check aceita env do root em diretório do root" allow --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
 expect_check "check recusa env com escrita para outros" deny --env "$WORK/env.gravavel.json" --resolv "$WORK/resolv.ok"
 expect_check "check recusa env de outro dono" deny --env "$WORK/env.deoutro.json" --resolv "$WORK/resolv.ok"
 expect_check "check recusa env em diretório com escrita para o grupo" deny --env "$WORK/envdir-aberto/env.json" --resolv "$WORK/resolv.ok"
-in_h nft delete table inet empiremuse_egress
-rm -f "$WORK/estado"
-watch() {
-    in_h python3 -I "$CHECK" --enforce --state "$WORK/estado" --failures-to-fail 2 --resolv "$WORK/resolv.ok" > /dev/null 2>&1
+expect_check "check recusa env cujo ANCESTRAL (não o pai) tem escrita para o grupo" deny --env "$WORK/anc-aberto/sub/env.json" --resolv "$WORK/resolv.ok"
+expect_check "check recusa env por link simbólico que leva a um caminho inseguro (realpath)" deny --env "$WORK/env.elo.json" --resolv "$WORK/resolv.ok"
+# As listas de cobertura do check têm de ser IGUAIS às do arquivo de regras (não podem divergir).
+cat > "$WORK/lista.py" <<'PYEOF'
+import importlib.util
+import ipaddress
+import re
+import sys
+
+sys.dont_write_bytecode = True  # não deixa __pycache__ dentro do repositório
+rules_text = open(sys.argv[1], encoding="utf-8").read()
+spec = importlib.util.spec_from_file_location("check_egress", sys.argv[2])
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+
+
+def elements(name: str) -> set[str]:
+    body = re.search(r"set " + name + r" \{.*?elements = \{(.*?)\}", rules_text, re.S).group(1)
+    return {str(ipaddress.ip_network(item.strip())) for item in body.replace("\n", " ").split(",") if item.strip()}
+
+
+want4 = {str(ipaddress.ip_network(x)) for x in check.REQUIRED_DENY4}
+want6 = {str(ipaddress.ip_network(x)) for x in check.REQUIRED_DENY6}
+sys.exit(0 if elements("deny4") == want4 and elements("deny6") == want6 else 1)
+PYEOF
+if python3 "$WORK/lista.py" "$HERE/../empiremuse-egress.nft" "$CHECK"; then check "listas REQUIRED_DENY4/6 do check iguais às do .nft" allow OK; else check "listas REQUIRED_DENY4/6 do check iguais às do .nft" allow FALHA; fi
+
+# O vigia: retrato gravado depois de uma validação aprovada; a tabela viva tem de ser IGUAL a ele.
+SNAP="$WORK/retrato.json"
+rm -f "$SNAP" "$WORK/estado"
+expect_check "check grava o retrato (validação aprovada, --write-snapshot)" allow --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok" --write-snapshot "$SNAP"
+if [ "$(stat -c '%a %U' "$SNAP")" = "600 root" ]; then check "retrato gravado como root 0600" allow OK; else check "retrato gravado como root 0600" allow FALHA; fi
+watch() { # roda o vigia (retrato, 2 falhas consecutivas) e imprime o código de saída
+    in_h python3 -I "$CHECK" --compare-snapshot "$SNAP" --state "$WORK/estado" --failures-to-fail 2 > /dev/null 2>&1
     echo $?
 }
+cmp_snap() {
+    in_h python3 -I "$CHECK" --compare-snapshot "${1:-$SNAP}" > /dev/null 2>&1
+    echo $?
+}
+if [ "$(cmp_snap)" = 0 ]; then check "vigia: tabela igual ao retrato passa" allow OK; else check "vigia: tabela igual ao retrato passa" allow FALHA; fi
+# contadores andando e seen4/seen6 enchendo NÃO são diferença (tráfego negado e permitido)
+py tcp 10.9.9.9 443 > /dev/null
+py tcp 192.168.1.1 443 > /dev/null
+py tcp "$PUBLIC4" 443 > /dev/null
+if in_h nft list set inet empiremuse_egress seen4 | grep -q "10.9.9.9 . 443"; then check "seen4 encheu durante o teste (elementos dinâmicos)" allow OK; else check "seen4 encheu durante o teste (elementos dinâmicos)" allow FALHA; fi
+if [ "$(cmp_snap)" = 0 ]; then check "vigia: contadores e seen4 mexendo não são diferença" allow OK; else check "vigia: contadores e seen4 mexendo não são diferença" allow FALHA; fi
+# um retrato ausente, ou com permissão frouxa, é falha
+if [ "$(cmp_snap "$WORK/nao-existe.json")" = 1 ]; then check "vigia: retrato ausente é falha" deny BLOCKED; else check "vigia: retrato ausente é falha" deny OK; fi
+cp "$SNAP" "$WORK/retrato-solto.json"
+chmod 666 "$WORK/retrato-solto.json"
+if [ "$(cmp_snap "$WORK/retrato-solto.json")" = 1 ]; then check "vigia: retrato com permissão frouxa é falha" deny BLOCKED; else check "vigia: retrato com permissão frouxa é falha" deny OK; fi
+# uma tabela mudada por UMA expressão (aqui um counter extra, que a validação por classes aceitaria) difere do retrato
+python3 - "$RULES" "$WORK/um-statement.nft" <<'PYEOF'
+import sys
+
+src, dst = sys.argv[1:3]
+text = open(src, encoding="utf-8").read()
+old = 'ip daddr 127.0.0.1 tcp dport $relay_port accept comment "relay"'
+if old not in text:
+    sys.exit("trecho não encontrado")
+open(dst, "w", encoding="utf-8").write(text.replace(old, 'ip daddr 127.0.0.1 tcp dport $relay_port counter accept comment "relay"', 1))
+PYEOF
+in_h nft -I "$WORK/etc" -f "$WORK/um-statement.nft"
+if [ "$(cmp_snap)" = 1 ]; then check "vigia: tabela mudada por um statement difere do retrato" deny BLOCKED; else check "vigia: tabela mudada por um statement difere do retrato" deny OK; fi
+load_rules 8765 deny_enforce
+if [ "$(cmp_snap)" = 0 ]; then check "vigia: a tabela original volta a ser igual ao retrato" allow OK; else check "vigia: a tabela original volta a ser igual ao retrato" allow FALHA; fi
+# histerese: 2 falhas consecutivas para agir
+in_h nft delete table inet empiremuse_egress
 if [ "$(watch)" = 0 ]; then check "vigia: 1a falha (tabela ausente) ainda não age" allow OK; else check "vigia: 1a falha (tabela ausente) ainda não age" allow FALHA; fi
 if [ "$(watch)" = 1 ]; then check "vigia: 2a falha consecutiva age" deny BLOCKED; else check "vigia: 2a falha consecutiva age" deny OK; fi
 load_rules 8765 deny_enforce
-if [ "$(watch)" = 0 ]; then check "vigia: com a tabela volta ao normal e zera o contador" allow OK; else check "vigia: com a tabela volta ao normal e zera o contador" allow FALHA; fi
+if [ "$(watch)" = 0 ]; then check "vigia: com a tabela de volta zera o contador" allow OK; else check "vigia: com a tabela de volta zera o contador" allow FALHA; fi
 in_h nft delete table inet empiremuse_egress
 if [ "$(watch)" = 0 ]; then check "vigia: depois de zerar, uma nova falha isolada não age" allow OK; else check "vigia: depois de zerar, uma nova falha isolada não age" allow FALHA; fi
+# se o estado não pode ser gravado, o vigia AGE (não fica cego)
+if [ "$(in_h python3 -I "$CHECK" --compare-snapshot "$SNAP" --state "$WORK/diretorio-inexistente/falhas" --failures-to-fail 2 > /dev/null 2>&1; echo $?)" = 1 ]; then check "vigia: sem poder gravar o estado, age na primeira falha" deny BLOCKED; else check "vigia: sem poder gravar o estado, age na primeira falha" deny OK; fi
+load_rules 8765 deny_enforce
 
 # ---------- 3. modo observação ----------
 echo "== 3. deny_observe: passa, conta e registra uma vez por destino"
