@@ -1,0 +1,9 @@
+# Alerta de falha aberta: chamado pelo OnFailure= do vigia. Registra um alerta crítico no journal e PARA o bot (sem o filtro, o bot não deve rodar).
+# Para religar: restaure o filtro (`systemctl reload empiremuse-egress-filter`, ou `start` se a tabela sumiu) e inicie o bot de novo (restart.sh).
+[Unit]
+Description=Alerta: filtro de saída do EmpireMuse ausente ou alterado
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/logger -p user.crit -t empiremuse-egress "ALERTA: o filtro de saida esta ausente, alterado ou em modo observacao; parando empiremuse-host.service"
+ExecStart=/usr/bin/systemctl stop empiremuse-host.service

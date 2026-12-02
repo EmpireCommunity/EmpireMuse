@@ -4,11 +4,12 @@
 #
 # Topologia: netns H (o "host": o filtro e os clientes ficam aqui) ligado por veth ao netns R (o "resto do mundo", dono de todos os
 # endereços de destino). O arquivo de regras testado é o MESMO de produção (../empiremuse-egress.nft); só as variáveis mudam.
-#   Variáveis opcionais: JAVA_BIN (java para os clientes Java) e JAVA_CLASSES (diretório com Client.class compilado).
+#   Variáveis opcionais: JAVA_BIN (java para os clientes Java), JAVA_CLASSES (diretório com Client.class compilado),
+#   RULES_FILE (só para o teste de mutação), STOP_AT_FIRST_FAIL=1 (sai na primeira falha; usado pelo mutation-tests.bash).
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
-RULES="${RULES_FILE:-$HERE/../empiremuse-egress.nft}"  # RULES_FILE só para o teste de mutação (provar que o harness pega um buraco)
-CHECK="$HERE/../check-egress-filter.sh"
+RULES="${RULES_FILE:-$HERE/../empiremuse-egress.nft}"
+CHECK="$HERE/../check-egress-filter.py"
 NS_H="egress-test-h"
 NS_R="egress-test-r"
 BOT_UID=10001
@@ -23,7 +24,7 @@ n_ok=0
 PIDS=()
 
 [ "$(id -u)" -eq 0 ] || { echo "precisa de root (netns descartáveis)"; exit 2; }
-for tool in ip nft setpriv python3; do command -v "$tool" >/dev/null || { echo "falta $tool"; exit 2; }; done
+for tool in ip nft setpriv python3 ping ss; do command -v "$tool" >/dev/null || { echo "falta $tool"; exit 2; }; done
 
 in_h() { ip netns exec "$NS_H" "$@"; }
 in_r() { ip netns exec "$NS_R" "$@"; }
@@ -39,12 +40,26 @@ trap cleanup EXIT
 ip netns del "$NS_H" 2>/dev/null
 ip netns del "$NS_R" 2>/dev/null
 
+# Espera, com limite (5 s), até o comando dar certo. Sem sleeps fixos: só polling de condição.
+wait_for() {
+    local i
+    for i in $(seq 1 100); do
+        "$@" >/dev/null 2>&1 && return 0
+        sleep 0.05
+    done
+    echo "tempo esgotado esperando: $*"
+    return 1
+}
+listening() { ip netns exec "$1" ss -H -l"$2"n "sport = :$3" | grep -q .; }
+no_tentative() { ! ip netns exec "$1" ip -6 addr show tentative | grep -q tentative; }
+
 # ---------- topologia ----------
 ip netns add "$NS_H"
 ip netns add "$NS_R"
 mkdir -p "/etc/netns/$NS_H"
 cat > "/etc/netns/$NS_H/hosts" <<HOSTS
 127.0.0.1 localhost
+::1 localhost ip6-localhost ip6-loopback
 192.0.2.10 public.test
 10.9.9.9 internal.test
 127.0.0.1 rebind.test
@@ -54,15 +69,19 @@ in_h ip link set lo up
 in_r ip link set lo up
 in_h ip addr add 10.200.0.1/30 dev hv0
 in_r ip addr add 10.200.0.2/30 dev rv0
-in_h ip addr add fd99::1/64 dev hv0 nodad
-in_r ip addr add fd99::2/64 dev rv0 nodad
+# IPv6 com DAD ligado de propósito (sem nodad): o vizinho precisa ser descoberto por NDP, que o filtro não pode derrubar.
+in_h ip addr add fd99::1/64 dev hv0
+in_r ip addr add fd99::2/64 dev rv0
 in_h ip link set hv0 up
 in_r ip link set rv0 up
+# Rota padrão em H: sem ela o envio a broadcast e multicast dá ENETUNREACH antes de qualquer filtro (caso vazio).
+in_h ip route add default via 10.200.0.2
+in_h sysctl -qw net.ipv4.ping_group_range="0 65535" >/dev/null 2>&1
 # O "resto do mundo": um destino público (TEST-NET-1, fora das negações) e vários internos, todos em lo de R.
 PUBLIC4=192.0.2.10
 PUBLIC6=2001:db8:1::10
-INTERNAL4=(10.9.9.9 172.16.5.5 172.21.0.5 192.168.1.1 169.254.169.254 100.64.1.1)
-INTERNAL6=(fd00::5)
+INTERNAL4=(10.9.9.9 172.16.5.5 172.21.0.5 192.168.1.1 169.254.169.254 100.64.1.1 192.88.99.1)
+INTERNAL6=(fd00::5 fec0::5)
 for a in "$PUBLIC4" "${INTERNAL4[@]}"; do
     in_r ip addr add "$a/32" dev lo
     in_h ip route add "$a/32" via 10.200.0.2
@@ -77,6 +96,8 @@ HOST_LOCAL6=2001:db8:ff::7
 in_h ip addr add "$HOST_LOCAL4/32" dev lo
 in_h ip -6 addr add "$HOST_LOCAL6/128" dev lo nodad
 in_h ip addr add 127.0.0.53/32 dev lo
+wait_for no_tentative "$NS_H" || exit 1
+wait_for no_tentative "$NS_R" || exit 1
 
 start() {
     local ns="$1"
@@ -84,13 +105,17 @@ start() {
     ip netns exec "$ns" python3 "$WORK/server.py" "$@" &
     PIDS+=($!)
 }
-start "$NS_R" "tcp:$PUBLIC4:443" "tcp:$PUBLIC4:80" "tcp:$PUBLIC4:8081:redirect" "tcp:[$PUBLIC6]:443" "tcp:[${INTERNAL6[0]}]:443" \
+start "$NS_R" "tcp:$PUBLIC4:443" "tcp:$PUBLIC4:80" "tcp:$PUBLIC4:8081:redirect" "tcp:$PUBLIC4:8082:public" "tcp:[$PUBLIC6]:443" "tcp:[${INTERNAL6[0]}]:443" "tcp:[${INTERNAL6[1]}]:443" \
     "tcp:10.9.9.9:443" "tcp:10.9.9.9:8081:secret" "udp:10.9.9.9:53" "tcp:172.16.5.5:443" "tcp:172.21.0.5:443" "tcp:192.168.1.1:443" \
-    "tcp:169.254.169.254:80" "tcp:100.64.1.1:80"
+    "tcp:169.254.169.254:80" "tcp:100.64.1.1:80" "tcp:192.88.99.1:80" "udp:0.0.0.0:9999"
 start "$NS_H" "tcp:127.0.0.1:8090" "tcp:127.0.0.1:6000" "tcp:127.0.0.1:8765" "tcp:127.0.0.1:9999" "udp:127.0.0.1:9999" \
-    "tcp:127.0.0.2:8090" "tcp:[::1]:8090" "tcp:127.0.0.53:53" "udp:127.0.0.53:53" \
-    "tcp:$HOST_LOCAL4:8090" "tcp:[$HOST_LOCAL6]:8090" "tcp:10.200.0.1:7000"
-sleep 1.5
+    "tcp:127.0.0.1:7777" "tcp:127.0.0.1:7778" "tcp:127.0.0.2:8090" "tcp:[::1]:8090" "tcp:127.0.0.53:53" "udp:127.0.0.53:53" \
+    "tcp:127.0.0.53:5353" "udp:127.0.0.53:5353" "tcp:$HOST_LOCAL4:8090" "tcp:[$HOST_LOCAL6]:8090" "tcp:10.200.0.1:7000"
+wait_for listening "$NS_R" t 443
+wait_for listening "$NS_R" u 9999
+wait_for listening "$NS_H" t 8090
+wait_for listening "$NS_H" t 5353
+wait_for listening "$NS_H" u 5353
 
 # ---------- ajudantes ----------
 check() { # check RÓTULO ESPERADO(allow|deny) RESULTADO
@@ -104,6 +129,10 @@ check() { # check RÓTULO ESPERADO(allow|deny) RESULTADO
     else
         failures=$((failures + 1))
         printf '  FALHA %-5s %s (obtido: %s)\n' "$want" "$label" "$got"
+        if [ "${STOP_AT_FIRST_FAIL:-0}" = 1 ]; then
+            echo "resultado: $n_ok ok, $failures falha(s) (parou na primeira)"
+            exit 1
+        fi
     fi
 }
 py() { as_uid "$BOT_UID" python3 "$CLIENT_PY" "$@" 2>/dev/null | tail -1; }
@@ -119,9 +148,33 @@ if [ -n "${JAVA_BIN:-}" ]; then
 fi
 jv() { [ -n "${JAVA_BIN:-}" ] && as_uid "$BOT_UID" "$JAVA_BIN" -cp "$WORK/classes" Client "$@" 2>/dev/null | tail -1; }
 
-load_rules() { # load_rules PORTA_DO_RELAY CADEIA_DE_VEREDITO
+# Executa uma linha de caso "tipo|rótulo|argumentos" e imprime o resultado.
+run_case() {
+    local kind label args
+    IFS='|' read -r kind label args <<<"$1"
+    local -a argv
+    read -ra argv <<<"$args"
+    case "$kind" in
+        py) py "${argv[@]}" ;;
+        jv) jv "${argv[@]}" ;;
+    esac
+}
+case_label() {
+    local label
+    IFS='|' read -r _ label _ <<<"$1"
+    echo "$label"
+}
+case_kind() {
+    local kind
+    IFS='|' read -r kind _ _ <<<"$1"
+    echo "$kind"
+}
+
+load_rules() { # load_rules PORTA_DO_RELAY CADEIA_DE_VEREDITO [EXTRAS]
     mkdir -p "$WORK/etc"
+    local extra="${3:-{ 127.0.0.1 . 0 \}}"
     sed -e "s/^define relay_port = .*/define relay_port = $1/" -e "s/^define deny_chain = .*/define deny_chain = $2/" \
+        -e "s/^define extra_loopback_tcp = .*/define extra_loopback_tcp = $extra/" \
         "$HERE/../egress-vars.nft.example" > "$WORK/etc/egress-vars.nft"
     in_h nft -I "$WORK/etc" -f "$RULES" || {
         echo "FALHA ao carregar as regras"
@@ -129,92 +182,98 @@ load_rules() { # load_rules PORTA_DO_RELAY CADEIA_DE_VEREDITO
     }
 }
 
-all_targets() { # os alvos que o filtro tem de negar (e que têm de estar alcançáveis ANTES do filtro)
-    local a port
-    for a in "${INTERNAL4[@]}"; do
-        port=443
-        [ "$a" = 169.254.169.254 ] && port=80
-        [ "$a" = 100.64.1.1 ] && port=80
-        echo "tcp $a $port"
+# Casos que o filtro PERMITE (valem antes e depois do filtro).
+ALLOW_CASES=(
+    "py|público v4 $PUBLIC4:443|tcp $PUBLIC4 443"
+    "py|público v6 [$PUBLIC6]:443|tcp $PUBLIC6 443"
+    "py|nome público public.test:443|tcp public.test 443"
+    "py|asyncio público $PUBLIC4:443|asyncio $PUBLIC4 443"
+    "py|Lavalink 127.0.0.1:8090|tcp 127.0.0.1 8090"
+    "py|web do bot 127.0.0.1:6000|tcp 127.0.0.1 6000"
+    "py|relay fixo 127.0.0.1:8765|tcp 127.0.0.1 8765"
+    "py|IPv4 mapeado ::ffff:127.0.0.1:8090 (é a exceção do Lavalink)|tcp ::ffff:127.0.0.1 8090"
+    "py|DNS TCP 127.0.0.53:53|tcp 127.0.0.53 53"
+    "py|DNS UDP 127.0.0.53:53 (resposta volta)|udp 127.0.0.53 53"
+    "py|HTTP público (urllib)|http http://$PUBLIC4:8082/"
+)
+# Casos que o filtro NEGA. TODOS rodam também SEM o filtro, exigindo "allow": nenhum caso pode estar vazio (passar sem regra nenhuma).
+DENY_CASES=(
+    "py|10.9.9.9:443|tcp 10.9.9.9 443"
+    "py|172.16.5.5:443|tcp 172.16.5.5 443"
+    "py|172.21.0.5:443 (a rede bot-panel não é liberada)|tcp 172.21.0.5 443"
+    "py|192.168.1.1:443|tcp 192.168.1.1 443"
+    "py|169.254.169.254:80 (metadados)|tcp 169.254.169.254 80"
+    "py|100.64.1.1:80 (CGNAT)|tcp 100.64.1.1 80"
+    "py|192.88.99.1:80 (6to4 relay)|tcp 192.88.99.1 80"
+    "py|fd00::5:443 (ULA)|tcp fd00::5 443"
+    "py|fec0::5:443 (site-local)|tcp fec0::5 443"
+    "py|127.0.0.1:9999 (porta não liberada)|tcp 127.0.0.1 9999"
+    "py|127.0.0.1:7778 (vizinha da exceção extra)|tcp 127.0.0.1 7778"
+    "py|127.0.0.2:8090 (outro IP do loopback)|tcp 127.0.0.2 8090"
+    "py|::1:8090 (loopback IPv6 não liberado)|tcp ::1 8090"
+    "py|IP local do host $HOST_LOCAL4:8090|tcp $HOST_LOCAL4 8090"
+    "py|IPv6 local do host [$HOST_LOCAL6]:8090|tcp $HOST_LOCAL6 8090"
+    "py|127.0.0.1:9999 pela forma curta 127.1|tcp 127.1 9999"
+    "py|127.0.0.1:9999 em decimal 2130706433|tcp 2130706433 9999"
+    "py|127.0.0.1:9999 em hexadecimal 0x7f000001|tcp 0x7f000001 9999"
+    "py|127.0.0.1:9999 em octal 0177.0.0.1|tcp 0177.0.0.1 9999"
+    "py|::ffff:127.0.0.1:9999 (mapeado, porta não liberada)|tcp ::ffff:127.0.0.1 9999"
+    "py|::ffff:10.9.9.9:443 (mapeado interno)|tcp ::ffff:10.9.9.9 443"
+    "py|0.0.0.0:9999 (vira loopback, porta não liberada)|tcp 0.0.0.0 9999"
+    "py|nome internal.test -> 10.9.9.9|tcp internal.test 443"
+    "py|nome rebind.test -> 127.0.0.1:9999|tcp rebind.test 9999"
+    "py|asyncio interno 10.9.9.9:443|asyncio 10.9.9.9 443"
+    "py|TCP 127.0.0.53:5353 (DNS só na 53)|tcp 127.0.0.53 5353"
+    "py|UDP 10.9.9.9:53|udp 10.9.9.9 53"
+    "py|UDP 127.0.0.1:9999|udp 127.0.0.1 9999"
+    "py|UDP 127.0.0.53:5353 (DNS só na 53)|udp 127.0.0.53 5353"
+    "py|UDP broadcast 255.255.255.255:9999|udp 255.255.255.255 9999"
+    "py|UDP multicast 224.0.0.1:9999|udp 224.0.0.1 9999"
+    "py|redirect público->interno (urllib)|http http://$PUBLIC4:8081/go"
+    "jv|Java Socket interno 10.9.9.9:443|socket 10.9.9.9 443"
+    "jv|Java Socket 127.0.0.1:9999|socket 127.0.0.1 9999"
+    "jv|Java HttpClient interno direto|httpclient http://10.9.9.9:8081/secret"
+    "jv|Java HttpClient userinfo público@interno|httpclient http://public@10.9.9.9:8081/secret"
+    "jv|Java HttpClient redirect público->interno|httpclient http://$PUBLIC4:8081/go"
+    "jv|Java HttpURLConnection interno direto|urlconn http://10.9.9.9:8081/secret"
+    "jv|Java HttpURLConnection redirect público->interno|urlconn http://$PUBLIC4:8081/go"
+    "jv|Java HttpClient nome internal.test|httpclient http://internal.test:8081/secret"
+)
+run_group() { # run_group ESPERADO "prefixo" caso...
+    local want="$1" prefix="$2" entry
+    shift 2
+    for entry in "$@"; do
+        if [ "$(case_kind "$entry")" = jv ] && [ -z "${JAVA_BIN:-}" ]; then continue; fi
+        check "$prefix$(case_label "$entry")" "$want" "$(run_case "$entry")"
     done
-    echo "tcp fd00::5 443"
-    echo "tcp 127.0.0.1 9999"
-    echo "tcp 127.0.0.2 8090"
-    echo "tcp ::1 8090"
-    echo "tcp $HOST_LOCAL4 8090"
-    echo "tcp $HOST_LOCAL6 8090"
 }
 
 # ---------- 0. controle: SEM o filtro tudo é alcançável pelo uid do bot (prova que o que falha depois é o filtro) ----------
-echo "== 0. sem o filtro: todos os destinos alcançáveis"
-check "público $PUBLIC4:443" allow "$(py tcp $PUBLIC4 443)"
-while read -r mode host port; do
-    check "sem filtro: $host:$port" allow "$(py "$mode" "$host" "$port")"
-done < <(all_targets)
-check "sem filtro: redirect público->interno devolve SECRET" allow "$(py http http://$PUBLIC4:8081/go)"
-if [ -n "${JAVA_BIN:-}" ]; then
-    check "sem filtro: Java Socket interno 10.9.9.9:443" allow "$(jv socket 10.9.9.9 443)"
-    check "sem filtro: Java HttpClient interno direto" allow "$(jv httpclient http://10.9.9.9:8081/secret)"
-    check "sem filtro: Java HttpClient redirect público->interno devolve SECRET" allow "$(jv httpclient http://$PUBLIC4:8081/go)"
-    check "sem filtro: Java HttpURLConnection redirect público->interno devolve SECRET" allow "$(jv urlconn http://$PUBLIC4:8081/go)"
-fi
-if [ -n "${JAVA_BIN:-}" ] && [ -z "$(jv socket $PUBLIC4 443)" ]; then
-    echo "o cliente Java não roda como o uid $BOT_UID; diagnóstico:"
-    as_uid "$BOT_UID" "$JAVA_BIN" -cp "$WORK/classes" Client socket $PUBLIC4 443 2>&1 | head -5
-fi
+echo "== 0. sem o filtro: todos os casos (os permitidos e os que serão negados) são alcançáveis"
+run_group allow "sem filtro: " "${ALLOW_CASES[@]}"
+run_group allow "sem filtro: " "${DENY_CASES[@]}"
 if [ "$failures" -ne 0 ]; then
     echo "a topologia de teste está errada (destinos inalcançáveis sem filtro)"
     exit 1
 fi
 
 # ---------- 1. com o filtro (enforça) ----------
-echo "== 1. filtro carregado (deny_enforce, relay 8765)"
-load_rules 8765 deny_enforce
-echo "-- permitidos (uid $BOT_UID, Python)"
-check "público v4 $PUBLIC4:443" allow "$(py tcp $PUBLIC4 443)"
-check "público v6 [$PUBLIC6]:443" allow "$(py tcp $PUBLIC6 443)"
-check "nome público public.test:443" allow "$(py tcp public.test 443)"
-check "asyncio público $PUBLIC4:443" allow "$(py asyncio $PUBLIC4 443)"
-check "Lavalink 127.0.0.1:8090" allow "$(py tcp 127.0.0.1 8090)"
-check "web do bot 127.0.0.1:6000" allow "$(py tcp 127.0.0.1 6000)"
-check "relay fixo 127.0.0.1:8765" allow "$(py tcp 127.0.0.1 8765)"
-check "IPv4 mapeado ::ffff:127.0.0.1:8090 (é a exceção do Lavalink)" allow "$(py tcp ::ffff:127.0.0.1 8090)"
-check "DNS TCP 127.0.0.53:53" allow "$(py tcp 127.0.0.53 53)"
-check "DNS UDP 127.0.0.53:53 (resposta volta)" allow "$(py udp 127.0.0.53 53)"
-echo "-- negados (uid $BOT_UID, Python)"
-while read -r mode host port; do
-    check "$host:$port" deny "$(py "$mode" "$host" "$port")"
-done < <(all_targets)
-check "127.0.0.1:9999 pela forma curta 127.1" deny "$(py tcp 127.1 9999)"
-check "127.0.0.1:9999 em decimal 2130706433" deny "$(py tcp 2130706433 9999)"
-check "127.0.0.1:9999 em hexadecimal 0x7f000001" deny "$(py tcp 0x7f000001 9999)"
-check "127.0.0.1:9999 em octal 0177.0.0.1" deny "$(py tcp 0177.0.0.1 9999)"
-check "::ffff:127.0.0.1:9999 (mapeado, porta não liberada)" deny "$(py tcp ::ffff:127.0.0.1 9999)"
-check "::ffff:10.9.9.9:443 (mapeado interno)" deny "$(py tcp ::ffff:10.9.9.9 443)"
-check "0.0.0.0:9999 (vira loopback, porta não liberada)" deny "$(py tcp 0.0.0.0 9999)"
-check "nome internal.test -> 10.9.9.9" deny "$(py tcp internal.test 443)"
-check "nome rebind.test -> 127.0.0.1:9999" deny "$(py tcp rebind.test 9999)"
-check "asyncio interno 10.9.9.9:443" deny "$(py asyncio 10.9.9.9 443)"
-check "UDP 10.9.9.9:53" deny "$(py udp 10.9.9.9 53)"
-check "UDP 127.0.0.1:9999" deny "$(py udp 127.0.0.1 9999)"
-check "UDP 127.0.0.53:5353 (DNS só na 53)" deny "$(py udp 127.0.0.53 5353)"
-check "UDP broadcast 255.255.255.255:9999" deny "$(py udp-send 255.255.255.255 9999)"
-check "UDP multicast 224.0.0.1:9999" deny "$(py udp-send 224.0.0.1 9999)"
-check "redirect público->interno (urllib)" deny "$(py http http://$PUBLIC4:8081/go)"
-check "userinfo público@interno (urllib)" deny "$(py http http://public@10.9.9.9:8081/secret)"
-if [ -n "${JAVA_BIN:-}" ]; then
-    echo "-- Java (uid $BOT_UID)"
-    check "Java Socket público $PUBLIC4:443" allow "$(jv socket $PUBLIC4 443)"
-    check "Java Socket Lavalink 127.0.0.1:8090" allow "$(jv socket 127.0.0.1 8090)"
-    check "Java Socket interno 10.9.9.9:443" deny "$(jv socket 10.9.9.9 443)"
-    check "Java Socket 127.0.0.1:9999" deny "$(jv socket 127.0.0.1 9999)"
-    check "Java HttpClient interno direto" deny "$(jv httpclient http://10.9.9.9:8081/secret)"
-    check "Java HttpClient redirect público->interno" deny "$(jv httpclient http://$PUBLIC4:8081/go)"
-    check "Java HttpURLConnection interno direto" deny "$(jv urlconn http://10.9.9.9:8081/secret)"
-    check "Java HttpURLConnection redirect público->interno" deny "$(jv urlconn http://$PUBLIC4:8081/go)"
-    check "Java HttpClient nome internal.test" deny "$(jv httpclient http://internal.test:8081/secret)"
+echo "== 1. filtro carregado (deny_enforce, relay 8765, extra 127.0.0.1:7777)"
+load_rules 8765 deny_enforce "{ 127.0.0.1 . 0, 127.0.0.1 . 7777 }"
+echo "-- permitidos (uid $BOT_UID)"
+run_group allow "" "${ALLOW_CASES[@]}"
+check "exceção extra 127.0.0.1:7777 (allow_loopback_tcp)" allow "$(py tcp 127.0.0.1 7777)"
+echo "-- negados (uid $BOT_UID)"
+run_group deny "" "${DENY_CASES[@]}"
+# reject: o erro é imediato. Com ::1 localhost e a web só em 127.0.0.1, a tentativa em ::1:6000 é recusada na hora e a seguinte conecta.
+t0="$(date +%s%N)"
+got="$(py tcp localhost 6000)"
+elapsed_ms=$((($(date +%s%N) - t0) / 1000000))
+check "localhost:6000 com ::1 localhost conecta (${elapsed_ms} ms)" allow "$got"
+if [ "$elapsed_ms" -lt 700 ]; then
+    check "recusa imediata (reject), não espera de timeout (${elapsed_ms} ms; com drop levaria >= 1000 ms)" allow OK
 else
-    echo "-- Java: PULADO (JAVA_BIN não definido)"
+    check "recusa imediata (reject), não espera de timeout (${elapsed_ms} ms)" allow FALHA
 fi
 
 # ---------- 2. controles ----------
@@ -222,52 +281,107 @@ echo "== 2. controles"
 check "outro uid ($OTHER_UID) alcança 10.9.9.9:443" allow "$(pyas $OTHER_UID tcp 10.9.9.9 443)"
 check "outro uid ($OTHER_UID) alcança 127.0.0.1:9999" allow "$(pyas $OTHER_UID tcp 127.0.0.1 9999)"
 check "outro uid ($OTHER_UID) alcança o IP local $HOST_LOCAL4:8090" allow "$(pyas $OTHER_UID tcp $HOST_LOCAL4 8090)"
+# Regressão do NDP (achado F1): pacotes do kernel (NS/NA, MLD) não têm dono e NUNCA podem ser filtrados. Cache de vizinhos limpo, filtro carregado.
+in_h ip -6 neigh flush all
+if in_h ping -6 -c1 -W3 fd99::2 > /dev/null 2>&1; then
+    check "NDP: ping -6 como root a um vizinho (cache limpo, filtro carregado)" allow OK
+else
+    check "NDP: ping -6 como root a um vizinho (cache limpo, filtro carregado)" allow FALHA
+fi
+in_h ip -6 neigh flush all
+if as_uid "$OTHER_UID" ping -6 -c1 -W3 fd99::2 > /dev/null 2>&1; then
+    check "NDP: ping -6 como outro uid a um vizinho (cache limpo)" allow OK
+else
+    check "NDP: ping -6 como outro uid a um vizinho (cache limpo)" allow FALHA
+fi
 # Resposta a conexão que CHEGA ao bot: um servidor do uid do bot em 10.200.0.1:6006 atende um cliente de R e a resposta tem de passar.
 ip netns exec "$NS_H" setpriv --reuid="$BOT_UID" --regid="$BOT_UID" --clear-groups python3 "$WORK/server.py" "tcp:10.200.0.1:6006" &
 PIDS+=($!)
-sleep 1
-got="$(in_r python3 "$CLIENT_PY" tcp 10.200.0.1 6006 2>/dev/null | tail -1)"
-check "resposta do uid do bot a conexão que chega (ct established)" allow "$got"
-if out="$(in_h sh "$CHECK" --enforce "$BOT_UID" 2>&1)"; then
-    check "check-egress-filter.sh com a tabela" allow OK
-else
-    check "check-egress-filter.sh com a tabela" allow FALHA
-    echo "    saída do check: $out"
-    in_h nft list chain inet empiremuse_egress output | sed 's/^/    | /'
-fi
-in_h nft delete table inet empiremuse_egress
-if in_h sh "$CHECK" --enforce "$BOT_UID" > /dev/null 2>&1; then
-    check "check-egress-filter.sh SEM a tabela reprova" deny OK
-else
-    check "check-egress-filter.sh SEM a tabela reprova" deny BLOCKED
-fi
+wait_for listening "$NS_H" t 6006
+check "resposta do uid do bot a conexão que chega (ct established)" allow "$(in_r python3 "$CLIENT_PY" tcp 10.200.0.1 6006 2> /dev/null | tail -1)"
 
-# ---------- 3. relay sem porta fixa: sem exceção ----------
-echo "== 3. relay_port = 0: a rádio ao vivo falha visivelmente"
+# ---------- 2b. o check estrutural ----------
+echo "== 2b. check-egress-filter.py"
+printf 'nameserver 127.0.0.53\n' > "$WORK/resolv.ok"
+printf 'nameserver 1.1.1.1\n' > "$WORK/resolv.bad"
+echo '{"PORT": "6000", "RADIO_RELAY_PORT": "8765", "TOKEN": "valor-que-nao-pode-sair"}' > "$WORK/env.ok.json"
+echo '{"PORT": "6000", "RADIO_RELAY_PORT": ""}' > "$WORK/env.norelay.json"
+echo '{"PORT": "6100", "RADIO_RELAY_PORT": "8765"}' > "$WORK/env.otherport.json"
+printf 'PORT=6000\nRADIO_RELAY_PORT=8765\nOUTRA_CHAVE=segredo-que-nao-pode-sair\n' > "$WORK/env.plain"
+expect_check() { # expect_check RÓTULO allow|deny ARGS...
+    local label="$1" want="$2" out rc
+    shift 2
+    out="$(in_h python3 -I "$CHECK" "$@" 2>&1)"
+    rc=$?
+    if printf '%s' "$out" | grep -q "valor-que-nao-pode-sair\|segredo-que-nao-pode-sair"; then
+        check "$label: não vaza chaves do env" allow FALHA
+    fi
+    if [ "$rc" -eq 0 ]; then check "$label" "$want" OK; else check "$label" "$want" BLOCKED; fi
+}
+expect_check "check com a tabela, --enforce, env coerente" allow --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
+expect_check "check lê KEY=VALUE sem executar o arquivo" allow --enforce --env "$WORK/env.plain" --resolv "$WORK/resolv.ok"
+expect_check "check reprova filtro com relay 8765 e bot sem RADIO_RELAY_PORT (deriva inversa)" deny --env "$WORK/env.norelay.json" --resolv "$WORK/resolv.ok"
+expect_check "check reprova porta web diferente do bot" deny --env "$WORK/env.otherport.json" --resolv "$WORK/resolv.ok"
+if in_h python3 -I "$CHECK" --resolv "$WORK/resolv.bad" 2>&1 | grep -q "AVISO"; then
+    check "check avisa que o resolv.conf não aponta para 127.0.0.53" allow OK
+else
+    check "check avisa que o resolv.conf não aponta para 127.0.0.53" allow FALHA
+fi
+# deriva: relay no bot, filtro com relay_port = 0
 load_rules 0 deny_enforce
-check "relay 127.0.0.1:8765 sem exceção" deny "$(py tcp 127.0.0.1 8765)"
+expect_check "check reprova relay no bot sem relay no filtro" deny --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
+check "relay 127.0.0.1:8765 sem exceção (relay_port = 0)" deny "$(py tcp 127.0.0.1 8765)"
 check "Lavalink continua permitido" allow "$(py tcp 127.0.0.1 8090)"
+# check contra tabelas ALTERADAS (erro de operação): todas têm de reprovar
+mutate_and_check() { # mutate_and_check RÓTULO 'texto antigo' 'texto novo'
+    python3 - "$RULES" "$WORK/mut.nft" "$2" "$3" <<'PYEOF'
+import sys
 
-# ---------- 4. modo observação ----------
-echo "== 4. deny_observe: passa, mas conta"
+src, dst, old, new = sys.argv[1:5]
+text = open(src, encoding="utf-8").read()
+if old not in text:
+    sys.exit("o trecho a alterar não existe no arquivo de regras: " + old)
+open(dst, "w", encoding="utf-8").write(text.replace(old, new, 1))
+PYEOF
+    if [ $? -ne 0 ]; then
+        failures=$((failures + 1))
+        echo "  FALHA mutação do check inválida: $1"
+        return
+    fi
+    mkdir -p "$WORK/etc"
+    sed -e "s/^define relay_port = .*/define relay_port = 8765/" "$HERE/../egress-vars.nft.example" > "$WORK/etc/egress-vars.nft"
+    if ! in_h nft -I "$WORK/etc" -f "$WORK/mut.nft"; then
+        failures=$((failures + 1))
+        echo "  FALHA mutação não carrega: $1"
+        return
+    fi
+    expect_check "check reprova: $1" deny --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
+}
+mutate_and_check "deny_enforce com accept no lugar de reject" $'    chain deny_enforce {\n        meta l4proto tcp reject with tcp reset\n        reject with icmpx type admin-prohibited\n    }' $'    chain deny_enforce {\n        accept\n    }'
+mutate_and_check "accept extra antes das negações" '        # Negações. O log vem antes' $'        ip daddr 10.9.9.9 accept\n        # Negações. O log vem antes'
+mutate_and_check "exceção alargada para 127.0.0.0/8" 'ip daddr 127.0.0.1 tcp dport { $lavalink_port, $bot_web_port }' 'ip daddr 127.0.0.0/8 tcp dport { $lavalink_port, $bot_web_port }'
+mutate_and_check "deny4 com um elemento só" $'            0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,\n            192.0.0.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4' '            10.0.0.0/8'
+mutate_and_check "uma negação pulando para outra cadeia" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr @deny4 counter jump deny_observe'
+mutate_and_check "despacho por != (NDP quebrado)" 'meta skuid $bot_uid jump bot_out' $'meta skuid != $bot_uid accept\n        jump bot_out'
+
+# ---------- 3. modo observação ----------
+echo "== 3. deny_observe: passa, conta e registra uma vez por destino"
 load_rules 8765 deny_observe
 check "observação: 10.9.9.9:443 passa" allow "$(py tcp 10.9.9.9 443)"
-packets="$(in_h nft list chain inet empiremuse_egress output | grep -F 'ip daddr @deny4 counter' | grep -o 'packets [0-9]*' | awk '{print $2}')"
+check "observação: 10.9.9.9:443 passa de novo" allow "$(py tcp 10.9.9.9 443)"
+packets="$(in_h nft list chain inet empiremuse_egress bot_out | grep -F 'ip daddr @deny4 counter' | grep -o 'packets [0-9]*' | awk '{print $2}')"
 if [ "${packets:-0}" -gt 0 ]; then
     check "observação: contador do deny4 > 0 ($packets)" allow OK
 else
     check "observação: contador do deny4 > 0" allow FALHA
 fi
-if in_h sh "$CHECK" "$BOT_UID" > /dev/null 2>&1; then
-    check "check aceita o modo observação sem --enforce" allow OK
+if in_h nft list set inet empiremuse_egress seen4 | grep -q "10.9.9.9 . 443"; then
+    check "observação: o destino 10.9.9.9 . 443 foi registrado uma vez no conjunto seen4" allow OK
 else
-    check "check aceita o modo observação sem --enforce" allow FALHA
+    check "observação: o destino 10.9.9.9 . 443 foi registrado uma vez no conjunto seen4" allow FALHA
 fi
-if in_h sh "$CHECK" --enforce "$BOT_UID" > /dev/null 2>&1; then
-    check "check --enforce reprova o modo observação" deny OK
-else
-    check "check --enforce reprova o modo observação" deny BLOCKED
-fi
+expect_check "check aceita o modo observação sem --enforce" allow --resolv "$WORK/resolv.ok"
+expect_check "check --enforce reprova o modo observação" deny --enforce --resolv "$WORK/resolv.ok"
 
 echo
 echo "resultado: $n_ok ok, $failures falha(s)"

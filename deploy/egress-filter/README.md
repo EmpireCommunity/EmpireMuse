@@ -4,9 +4,14 @@ Impede que o bot e o Lavalink (o Lavalink é processo filho do bot no host-run, 
 redes privadas, CGNAT, link-local (metadados de nuvem), todo o loopback exceto as portas que o bot usa, os endereços locais do host
 (IP público, gateways do Docker, IPv6 global) e os equivalentes IPv6. A decisão é do **kernel, por IP de destino na hora de conectar**, para
 qualquer cliente (Python e Java) e para TCP e UDP. Redirecionamento e re-resolução de DNS caem na mesma regra, porque o destino final é o que
-conta. Não depende de proxy: provou-se que só a fonte `http` do Lavalink respeita `httpConfig`; YouTube, SoundCloud, Vimeo, Bandcamp e Twitch o ignoram.
+conta. Não depende de proxy: só a fonte `http` do Lavalink respeita `httpConfig`; YouTube, SoundCloud, Vimeo, Bandcamp e Twitch o ignoram.
+A decisão e as alternativas descartadas estão no [ADR-0007](../../docs/adr/0007-filtro-de-saida-nftables.md).
 
-Escopo: **host-run** (bot como unit systemd no host). No retorno ao container, o equivalente fica em `DOCKER-USER` (backlog, com o mesmo teste).
+> **Escopo: só o host-run** (bot como unit systemd no host, o modo de produção atual). O **modo compose (container), o mais comum entre quem
+> hospeda sozinho, NÃO é coberto por esta pasta.** Não há equivalente simples em `DOCKER-USER`: o tráfego do container para o próprio host entra
+> pelo hook `INPUT`, não por `FORWARD`, e o backend nftables do Docker nem tem `DOCKER-USER`. O desenho real do modo compose (ganchos `forward` e
+> `input` numa tabela nossa) está no backlog e terá o mesmo teste. Quem roda em container segue só com a checagem do bot.
+
 Esta pasta é a **fase 1: só o repositório e a prova em CI**. Instalar no host é mudança de produção e precisa do OK do dono.
 
 ## Arquivos
@@ -14,31 +19,34 @@ Esta pasta é a **fase 1: só o repositório e a prova em CI**. Instalar no host
 | Arquivo | Para quê |
 | :--- | :--- |
 | `empiremuse-egress.nft` | As regras (tabela própria `inet empiremuse_egress`; não toca nas do Docker). |
-| `egress-vars.nft.example` | Variáveis: uid do bot, portas locais permitidas, porta fixa do relay, modo (enforça ou observa). |
-| `empiremuse-egress-filter.service` | Carrega e mantém a tabela antes do bot; parar o serviço remove a tabela (rollback). |
-| `check-egress-filter.sh` | Confere que a tabela existe com as regras; usado no `ExecStartPre` do bot (falha fechada). |
-| `test/` | A prova (`run-tests.bash`): netns descartáveis, o mesmo arquivo de regras, clientes Python e Java. |
+| `egress-vars.nft.example` | Variáveis: uid do bot, portas locais permitidas, porta fixa do relay, exceções extras, modo (recusa ou observa). |
+| `empiremuse-egress-filter.service` | Carrega e mantém a tabela antes do bot; `reload` troca as regras de forma atômica; `Conflicts=nftables.service`. |
+| `check-egress-filter.py` | Confere a ESTRUTURA da tabela e o env do bot; usado no `ExecStartPre` do bot e no vigia (falha fechada). |
+| `empiremuse-egress-check.service` e `.timer` | O vigia: a cada minuto roda o check; se falhar, `empiremuse-egress-alert.service` registra o alerta e para o bot. |
+| `test/` | A prova: `run-tests.bash` (netns descartáveis) e `mutation-tests.bash` (cada mutante das regras tem de ser pego). |
 
 ## Regras (resumo)
 
-1. Quem não é o uid do bot passa (`meta skuid != $bot_uid accept`).
-2. `ct state established,related accept`: respostas às conexões que **chegam** (Traefik na 6000, painel na 6100) passam. Só conexões **novas** do bot são filtradas.
-3. Exceções exatas (IP:porta, TCP, só `127.0.0.1`): Lavalink, web do bot, relay das rádios ao vivo; e o DNS do resolved (`127.0.0.53:53`, TCP e UDP).
-4. Negações: `fib daddr type local` (qualquer endereço do próprio host) e os conjuntos `deny4`/`deny6` (inclui `0.0.0.0/8`, `127.0.0.0/8`, `224.0.0.0/4`, `240.0.0.0/4`
-   com o broadcast, NAT64, 6to4, Teredo, ULA, link-local, multicast). O IPv4 mapeado em IPv6 sai como IPv4 e cai nas mesmas regras.
-5. Log por taxa limitada (6 por minuto) só com destino e porta, nunca URL.
+1. **Despacho positivo:** `meta skuid <uid do bot> jump bot_out`. Quem não é o bot não entra na cadeia e segue a policy `accept`. Os pacotes gerados pelo kernel
+   (NDP, MLD, IGMP) não têm dono, nunca casam `meta skuid` e portanto nunca são filtrados (o desenho anterior, com `!=`, derrubava o NDP IPv6 do host inteiro).
+2. Em `bot_out`: `ct state established` e `ct state related` só de ICMP (respostas às conexões que **chegam**, Traefik na 6000 e painel na 6100; erros de destino). Só conexões **novas** do bot são filtradas.
+3. Exceções exatas (IP:porta, TCP, só `127.0.0.1`): Lavalink e web do bot, o relay das rádios ao vivo, e as extras de `allow_loopback_tcp`; o DNS do resolved (`127.0.0.53:53`, TCP e UDP).
+4. Negações: `fib daddr type local` (qualquer endereço do próprio host) e os conjuntos `deny4`/`deny6` (0.0.0.0/8, 127.0.0.0/8, 224.0.0.0/4, 240.0.0.0/4 com o broadcast,
+   6to4, NAT64, Teredo, ULA, link-local, site-local, `::/96`, multicast). O IPv4 mapeado em IPv6 sai como IPv4 e cai nas mesmas regras.
+5. Veredito: `deny_enforce` **recusa na hora** (RST no TCP, ICMP nos demais: o cliente vê o erro em vez de esperar o timeout; com `drop`, `localhost` → `::1` custava segundos de espera);
+   `deny_observe` só deixa passar. Log com o prefixo `empiremuse-egress`, **uma vez por destino e porta** (conjuntos `seen4`/`seen6`, 1 h), só destino e porta, nunca URL.
 
 `192.0.2.0/24` e `2001:db8::/32` (documentação) ficam fora das negações de propósito: a prova os usa como "destino público".
 
 ## Portas locais que o bot usa (medido, não suposto)
 
-Medido no host-run (unit `empiremuse-host`, amostras de `ss -tnp` dos processos do cgroup da unit; **amostra curta de 2 minutos**, por isso a primeira
-instalação roda em **modo observação por 24 h**, abaixo):
+Medido no host-run (unit `empiremuse-host`, amostras de `ss -tnp` dos processos do cgroup da unit; **amostra curta de 2 minutos**, por isso a primeira instalação roda
+em **modo observação**, abaixo):
 
 | Destino | Quem disca | Por quê |
 | :--- | :--- | :--- |
-| `127.0.0.1:8090` | bot (Python) | REST e WebSocket do Lavalink local (`lavalink_port`). |
-| `127.0.0.1:6000` | bot (Python) | o RPC do bot conecta ao próprio `/ws` (`RPC_SERVER=ws://localhost:$PORT/ws`) (`bot_web_port`). |
+| `127.0.0.1:8090` | bot (Python) | REST e WebSocket do Lavalink local (`lavalink_port`; é o `SERVER_PORT`, padrão 8090). |
+| `127.0.0.1:6000` | bot (Python) | o RPC do bot conecta ao próprio `/ws` (`RPC_SERVER=ws://localhost:$PORT/ws`) (`bot_web_port`; é o `PORT`). |
 | `127.0.0.1:<RADIO_RELAY_PORT>` | Lavalink | o relay local das rádios ao vivo (`relay_port`; **0 = sem exceção**, a rádio ao vivo falha visivelmente). |
 | `127.0.0.53:53` | bot e Lavalink | DNS do systemd-resolved (`/etc/resolv.conf`). |
 
@@ -47,41 +55,60 @@ o socket do updater (Unix, fora do filtro). O bot **não** disca para a rede `17
 
 ### Como acrescentar uma porta
 
-1. Descubra que o bot realmente precisa dela (`ss -tnp` filtrando o cgroup da unit, em modo observação por um dia, e leia o log `empiremuse-egress`).
-2. Acrescente **IP exato e porta** em `empiremuse-egress.nft` (nunca uma faixa nem a rede inteira) e uma variável em `egress-vars.nft.example`.
-3. Acrescente o caso permitido **e** o caso vizinho negado (outra porta no mesmo IP) em `test/run-tests.bash`. A prova roda no CI.
+1. Descubra que o bot realmente precisa dela (modo observação por um dia; `journalctl -k | grep empiremuse-egress` e `nft list set inet empiremuse_egress seen4`).
+2. Para um destino em `127.0.0.1`, acrescente **IP exato e porta** em `extra_loopback_tcp` no `/etc/empiremuse/egress/egress-vars.nft` (`{ 127.0.0.1 . 0, 127.0.0.1 . 27017 }`; o `127.0.0.1 . 0` é um marcador).
+   Para qualquer outro destino ou protocolo, uma regra exata nova em `empiremuse-egress.nft` (nunca uma faixa nem a rede inteira) e o caso permitido **e** o vizinho negado em `test/run-tests.bash`.
+3. Aplique com **`systemctl reload empiremuse-egress-filter`** (atômico; não reinicia o bot).
 4. Justifique no PR: tudo que o bot alcança, o Lavalink também alcança.
+
+### Quem hospeda sozinho (host-run)
+
+- **Mongo local** (`127.0.0.1:27017` ou o `MONGO_LOCAL_PORT`): não vem liberado. Acrescente `127.0.0.1 . 27017` em `extra_loopback_tcp` (acima).
+- **DNS:** só `127.0.0.53:53` (systemd-resolved) é liberado. Com outro resolvedor local (`127.0.0.1:53`, dnsmasq, unbound) ou DNS direto, o bot não resolve nomes; o `check-egress-filter.py` **avisa** quando o `resolv.conf` não aponta para `127.0.0.53`. Libere o seu resolvedor com uma regra exata.
+- **Modo compose:** não coberto (ver o aviso no topo).
 
 ## Instalação no host (produção: só com o OK explícito do dono)
 
-Proposta, a executar depois do merge da fase 1; cada passo com verificação e rollback:
+Proposta, a executar depois do merge da fase 1; cada passo com verificação e rollback. **O filtro só entra em um bot que já roda com `RADIO_RELAY_PORT` definida** (porta fixa do relay, mudança do bot) e o
+`relay_port` do filtro igual a ela: o `check-egress-filter.py --env` confere os dois lados e reprova a deriva.
 
-1. Copiar `empiremuse-egress.nft`, `egress-vars.nft` (de `egress-vars.nft.example`, com `define relay_port` da porta fixa e `deny_chain = deny_observe`), este README e
-   a unit para `/etc/empiremuse/egress/` e `/etc/systemd/system/`; `check-egress-filter.sh` para `/usr/local/sbin/` (root, 0755).
-   Verificar: `nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft`.
-2. **Modo observação (24 h):** `systemctl enable --now empiremuse-egress-filter`. As negações só contam e registram (`journalctl -k | grep empiremuse-egress`,
-   `nft list chain inet empiremuse_egress output`). Qualquer linha de log de destino legítimo = acrescentar a porta (seção acima) antes de enforçar.
-3. **Enforçar:** trocar para `define deny_chain = deny_enforce` e `systemctl restart empiremuse-egress-filter`. Verificar como o uid do bot
-   (`setpriv --reuid=10001 --regid=10001 --clear-groups curl -m 3 http://169.254.169.254/` falha; um destino público funciona).
-4. **Falha fechada no bot:** a unit transient do bot (`restart.sh`) ganha `-p Requires=empiremuse-egress-filter.service -p After=empiremuse-egress-filter.service`
-   e `-p ExecStartPre=+/usr/local/sbin/check-egress-filter.sh --enforce 10001`. Sem a tabela, o bot não sobe.
-   Reiniciar o bot e conferir no Discord: YouTube, mp3 direto, rádio ao vivo, SoundCloud, e um link interno recusado.
+1. **Preparar:** `systemctl mask nftables.service` (o `/etc/nftables.conf` do Debian começa com `flush ruleset` e apagaria as tabelas do Docker e esta; a unit do filtro também tem `Conflicts=nftables.service`);
+   conferir que `/etc/resolv.conf` aponta para `127.0.0.53`. Copiar `empiremuse-egress.nft`, `egress-vars.nft` (de `egress-vars.nft.example`, com `relay_port` = `RADIO_RELAY_PORT` do bot e `deny_chain = deny_observe`), este README
+   e as units para `/etc/empiremuse/egress/` e `/etc/systemd/system/`; `check-egress-filter.py` para `/usr/local/sbin/` (root, 0755). Criar `/etc/empiremuse/egress/check.env` com
+   `EGRESS_CHECK_ARGS=--uid 10001 --env <caminho da credencial do bot>`. Verificar: `nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft` e `systemctl daemon-reload`.
+2. **Modo observação (24 h ou mais):** `systemctl enable --now empiremuse-egress-filter` (o bot ainda sem o `Requires=`). As negações só contam e registram. Revisar `journalctl -k | grep empiremuse-egress` e
+   `nft list set inet empiremuse_egress seen4` (cada destino aparece uma vez). Qualquer destino legítimo = acrescentar a porta (seção acima) antes de enforçar. **24 h podem não cobrir rotinas raras** (semanais, mensais: backups, atualizações, relatórios): estenda a observação se houver alguma.
+3. **Enforçar:** *antes*, armar o desfazer automático, no padrão do `deploy/host/cf-firewall.sh`: `systemd-run --unit=egress-undo --on-active=10m /usr/sbin/nft delete table inet empiremuse_egress`.
+   Trocar para `deny_chain = deny_enforce` e `systemctl reload empiremuse-egress-filter`. **Reiniciar o bot** (`restart.sh`): as conexões abertas durante a observação a destinos negados continuam passando por `ct established` até o reinício.
+   Verificar como o uid do bot (`setpriv --reuid=10001 --regid=10001 --clear-groups curl -m 3 http://169.254.169.254/` falha na hora; um destino público funciona) e no Discord (YouTube, mp3 direto, rádio ao vivo, SoundCloud e um link interno recusado).
+   Só então desarmar: `systemctl stop egress-undo.timer`.
+4. **Falha fechada:** a unit transient do bot (`restart.sh`) ganha `-p Requires=empiremuse-egress-filter.service -p After=empiremuse-egress-filter.service` e
+   `-p ExecStartPre=+/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --enforce --uid 10001 --env <credencial>`. Sem a tabela, o bot não sobe. Ligar o vigia: `systemctl enable --now empiremuse-egress-check.timer`.
 
-**Rollback** (cada passo é independente): `systemctl disable --now empiremuse-egress-filter` (a unit remove a tabela `inet empiremuse_egress`; nada mais) e,
-se o passo 4 foi aplicado, retirar as três propriedades da unit do bot e reiniciá-lo. Sem a tabela e sem as propriedades, o bot volta ao estado de antes.
+**Atenção ao `Requires=`:** com o passo 4, `stop` e `restart` do filtro **param o bot**. Para trocar as regras ou acrescentar uma porta use sempre `systemctl reload empiremuse-egress-filter`.
 
-## A prova (`test/run-tests.bash`)
+### Rollback (nesta ordem)
+
+1. `systemctl disable --now empiremuse-egress-check.timer` (senão o vigia pararia o bot assim que a tabela sumisse).
+2. Retirar as três propriedades da unit do bot (`restart.sh`) e reiniciá-lo.
+3. Só então `systemctl disable --now empiremuse-egress-filter` (remove a tabela `inet empiremuse_egress`; nada mais). Parar o filtro com o `Requires=` ainda no bot pararia o bot, e subir o bot com as propriedades antigas puxaria o filtro de volta.
+4. Emergência (o filtro bloqueia algo essencial agora): `nft delete table inet empiremuse_egress` desfaz na hora (desative o timer antes, ou o vigia para o bot em até 1 minuto).
+
+## A prova (`test/`)
 
 Roda **só dentro de namespaces de rede criados pelo script** (nenhuma regra toca a rede do host nem do runner): o netns `H` (o "host": filtro e clientes) e o netns `R`
-(o "resto do mundo", dono de todos os destinos), ligados por veth. Cobre, para o uid do bot, Python (socket, asyncio e urllib) e Java (`Socket`, `HttpClient`,
+(o "resto do mundo", dono de todos os destinos), ligados por veth, com IPv6 e DAD ligados e `::1 localhost` no `/etc/hosts`. Cobre, para o uid do bot, Python (socket, asyncio e urllib) e Java (`Socket`, `HttpClient`,
 `HttpURLConnection`): IP literal (decimal, hexadecimal, octal e forma curta), nome em `/etc/hosts` que resolve para interno, redirecionamento de público para interno, userinfo,
-IPv4 mapeado, IPv6, o IP local do host (o caso `fib local`), UDP, broadcast e multicast; os permitidos exatos; e os controles (sem o filtro tudo é alcançável; outro uid não
-é afetado; a resposta a uma conexão que chega passa; `check-egress-filter.sh` reprova sem a tabela e no modo observação com `--enforce`; `relay_port = 0` sem exceção).
+IPv4 mapeado, IPv6, o IP local do host (o caso `fib local`), UDP, broadcast e multicast (com servidor e rota, para que o envio de fato chegue sem o filtro). **Todo caso negado roda também sem o filtro, exigindo "permitido"**,
+então nenhum caso passa vazio. Controles: outro uid não é afetado; **NDP** (`ping -6` a um vizinho com o cache limpo, como root e como outro uid, com o filtro carregado); a resposta a uma conexão que chega passa;
+recusa imediata (sem espera de timeout); o check estrutural contra tabelas alteradas (`accept` extra, exceção alargada, conjunto de um elemento, negação para outra cadeia, despacho por `!=`); a deriva do relay nos dois sentidos; o modo observação.
+`mutation-tests.bash` aplica 12 mutações às regras e exige que o harness pegue cada uma. Versões de nftables em que a prova passa: 1.0.9, 1.1.3 e 1.1.6.
 Rodar localmente: como root, `JAVA_BIN=... JAVA_CLASSES=... deploy/egress-filter/test/run-tests.bash` (veja o cabeçalho do script).
 
 ## Limites
 
 - Filtra por IP e porta de destino, não por nome nem por conteúdo.
 - Vale para o bot inteiro (também protege o bot, que não precisa de destino interno além do listado).
-- Só o host-run; o container volta com o equivalente em `DOCKER-USER`.
+- Só o host-run; o modo compose volta com ganchos próprios (backlog).
 - O uid do bot roda sem `CAP_NET_ADMIN` nem `CAP_NET_RAW` e com `NoNewPrivileges` (unit `empiremuse-host`): não cria túnel nem socket raw para contornar. Mantenha assim.
+- O vigia detecta a tabela ausente ou alterada em até 1 minuto; não substitui o `Requires=` e o check do início do bot.

@@ -1,0 +1,11 @@
+# Roda o vigia do filtro de saída (empiremuse-egress-check.service) 1 minuto depois do boot e a cada minuto.
+[Unit]
+Description=Vigia periódico do filtro de saída do EmpireMuse
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

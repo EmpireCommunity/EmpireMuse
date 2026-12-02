@@ -1,20 +1,26 @@
 # Filtro de saída do bot (S-33): carrega a tabela nftables inet empiremuse_egress antes do bot e a mantém enquanto o bot roda.
 # Instalação (produção: só com o OK do dono, ver README.md): copie este arquivo para /etc/systemd/system/, os .nft para /etc/empiremuse/egress/
-# e o check-egress-filter.sh para /usr/local/sbin/. O bot (unit transient empiremuse-host) declara Requires= e After= deste serviço
-# e um ExecStartPre=+ com o check-egress-filter.sh: sem a tabela, ele não sobe (falha fechada, nunca aberta).
+# e check-egress-filter.py para /usr/local/sbin/ (root, 0755). O bot (unit transient empiremuse-host) declara Requires= e After= deste serviço
+# e um ExecStartPre=+ com o check-egress-filter.py: sem a tabela, ele não sobe (falha fechada, nunca aberta).
+# ATENÇÃO: com o Requires= do bot, `stop` e `restart` deste serviço PARAM o bot. Para trocar as regras ou acrescentar uma porta use
+# `systemctl reload empiremuse-egress-filter` (atômico, não reinicia o bot). Ordem do rollback: README.md.
 [Unit]
 Description=Filtro de saída do EmpireMuse (nftables, tabela inet empiremuse_egress)
 Documentation=file:///etc/empiremuse/egress/README.md
 Before=empiremuse-host.service
 DefaultDependencies=yes
+# O nftables.service do Debian começa o /etc/nftables.conf com `flush ruleset` e apagaria as tabelas do Docker e esta. Os dois não convivem:
+# mascare o nftables.service (`systemctl mask nftables.service`) e mantenha este Conflicts= como segunda barreira.
+Conflicts=nftables.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Valida a sintaxe antes de trocar a tabela; a recarga é atômica (um único `nft -f`).
+# Valida a sintaxe antes de trocar a tabela; a carga e a recarga são atômicas (um único `nft -f`, que apaga e recria a tabela na mesma transação).
 ExecStartPre=/usr/sbin/nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
 ExecStart=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
-ExecStartPost=/usr/local/sbin/check-egress-filter.sh
+ExecReload=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
+ExecStartPost=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py
 # Parar o serviço remove só a tabela própria (rollback); as regras do Docker não são tocadas.
 ExecStop=/usr/sbin/nft delete table inet empiremuse_egress
 CapabilityBoundingSet=CAP_NET_ADMIN
@@ -27,9 +33,7 @@ PrivateDevices=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_NETLINK AF_UNIX
-RestrictNamespaces=yes
 LockPersonality=yes
-MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 
 [Install]

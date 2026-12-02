@@ -33,8 +33,9 @@ def udp(host: str, port: int, expect_reply: bool) -> str:
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     with socket.socket(family, socket.SOCK_DGRAM) as sock:
         sock.settimeout(TIMEOUT)
-        if not expect_reply:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.setsockopt(
+            socket.SOL_SOCKET, socket.SO_BROADCAST, 1
+        )  # broadcast e multicast respondem como unicast: o servidor devolve "ok"
         sock.sendto(b"hi", (host, port))
         if not expect_reply:
             return "OK"
