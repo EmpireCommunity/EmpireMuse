@@ -27,12 +27,15 @@ ExecStartPre=/usr/sbin/nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egres
 ExecStart=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
 ExecReload=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
 # Depois de recarregar, valida a tabela nova (sem --enforce: a instalação começa em observação) e SÓ SE ela passar grava o novo retrato. Se a validação falhar, o reload
-# falha, a NOVA tabela já está ativa e o retrato antigo fica: o vigia vai notar a diferença e, em 2 a 3 minutos, parar o bot. Corrija o arquivo e recarregue de novo.
+# falha, a NOVA tabela já está ativa e o retrato antigo fica: o vigia vai notar a diferença e, em 1 a 2 minutos, parar o bot. Corrija o arquivo e recarregue de novo.
 ExecReload=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --uid $EGRESS_UID $EGRESS_CHECK_ARGS --write-snapshot /run/empiremuse-egress-filter/retrato.json
 # Valida a tabela recém-carregada (mundo fechado, com o uid e o env de /etc/empiremuse/egress/check.env) e grava o retrato aprovado. Sem --enforce: a instalação começa em modo observação.
 ExecStartPost=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --uid $EGRESS_UID $EGRESS_CHECK_ARGS --write-snapshot /run/empiremuse-egress-filter/retrato.json
 # Parar o serviço remove só a tabela própria (rollback); as regras do Docker não são tocadas.
-ExecStop=/usr/sbin/nft delete table inet empiremuse_egress
+# O "-" ignora o erro (tabela já apagada à mão, no passo de emergência). O ExecStopPost também roda depois de um início que FALHOU (ex.: o check do ExecStartPost): nesse caso
+# a unit vai a failed, o systemd não roda o ExecStop e a tabela carregada pelo ExecStart ficaria; o ExecStopPost a remove (rollback correto também nesse caso).
+ExecStop=-/usr/sbin/nft delete table inet empiremuse_egress
+ExecStopPost=-/usr/sbin/nft delete table inet empiremuse_egress
 CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=yes

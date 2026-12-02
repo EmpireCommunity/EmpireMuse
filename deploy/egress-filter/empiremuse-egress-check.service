@@ -1,6 +1,6 @@
 # Vigia do filtro de saída (falha ABERTA): a cada minuto exige DUAS coisas da tabela VIVA (check-egress-filter.py --compare-snapshot --enforce): ser IGUAL ao retrato que a
 # unit do filtro gravou depois de validá-la E passar de novo na validação em mundo fechado no modo que RECUSA. Qualquer falha, ou retrato ausente, conta; depois de 2 falhas
-# CONSECUTIVAS (2 a 3 minutos) o OnFailure= para o bot e registra o alerta. Só a igualdade não bastaria: um reload para o modo observação regravaria o retrato e o vigia o aprovaria.
+# CONSECUTIVAS (1 a 2 minutos: a primeira execução em até 60 s e a segunda 60 s depois) o OnFailure= para o bot e registra o alerta. Só a igualdade não bastaria: um reload para o modo observação regravaria o retrato e o vigia o aprovaria.
 # Por isso, para voltar ao modo observação, DESLIGUE ANTES este timer (`systemctl disable --now empiremuse-egress-check.timer`) e religue depois de enforçar de novo.
 # Contadores andando e os elementos dinâmicos de seen4/seen6 NÃO são diferença; qualquer outra mudança na tabela é. Mudar PORT, SERVER_PORT ou RADIO_RELAY_PORT é deriva de
 # configuração, não falha aberta: o ExecStartPre do bot a barra no próximo início. Se o estado de falhas não puder ser gravado, o vigia age na primeira falha.
