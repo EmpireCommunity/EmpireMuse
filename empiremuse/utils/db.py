@@ -450,6 +450,11 @@ class MongoDatabase(BaseDB):
     async def push_data(self, data, *, db_name: Union[DBModel.guilds, DBModel.users], collection: str):
         await self._connect[collection][db_name].insert_one(data)
 
+    def panel_sessions_collection(self):
+        """A coleção crua ``global.panel_sessions`` (T-PZ-SESS): sem cache, sem upsert e sem modelo padrão. Só o adaptador de
+        ``panel/session_persistence.py`` a usa, nunca por ``get_data``/``update_data``."""
+        return self._connect["global"]["panel_sessions"]
+
     async def update_from_json(self):
         dbs_dir = paths.RUNTIME_DIR / "local_dbs"
         backups_dir = dbs_dir / "backups"

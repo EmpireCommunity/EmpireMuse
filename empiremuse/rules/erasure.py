@@ -194,18 +194,20 @@ _LASTFM_SCROBBLE = "lastfm.scrobble"
 def consent_is_recent(consented_at: float | None, now: float, max_age_s: float = ERASE_MAX_SESSION_AGE_S) -> bool:
     """O login com consentimento (``prompt=consent``) é recente o bastante para apagar pelo painel (§3.2).
 
-    ``consented_at`` é ``None`` quando a sessão nasceu de um login silencioso: esse nunca autoriza apagar.
+    ``consented_at`` é ``None`` quando a sessão nasceu de um login silencioso: esse nunca autoriza apagar. Idade negativa (o relógio
+    voltou) também não (C3).
     """
-    return consented_at is not None and now - consented_at <= max_age_s
+    return consented_at is not None and 0 <= now - consented_at <= max_age_s
 
 
 def login_is_recent(created_at: float, now: float, max_age_s: float = ERASE_MAX_SESSION_AGE_S) -> bool:
     """O login que criou a sessão da API externa é recente o bastante para apagar (``painel-api-contrato.md`` §3.5).
 
     A sessão da API nunca tem ``consented_at`` (o bot não vê o ``prompt``); a medida é a idade do login, ``Session.created_at``,
-    no mesmo relógio do ``SessionStore``. O painel genérico segue exigindo ``consent_is_recent``.
+    no mesmo relógio do ``SessionStore``. O painel genérico segue exigindo ``consent_is_recent``. Idade negativa (o relógio voltou) dá
+    falso (C3).
     """
-    return now - created_at <= max_age_s
+    return 0 <= now - created_at <= max_age_s
 
 
 def _get_path(doc: Mapping[str, Any], path: str) -> Any:

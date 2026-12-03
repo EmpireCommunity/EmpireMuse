@@ -735,6 +735,12 @@ class BotPool:
             task.cancel()
         if self.jukebox_panel:
             self.jukebox_panel.close()
+        panel_sessions = getattr(self, "panel_sessions", None)  # só existe com o painel ou a API ligados
+        if panel_sessions is not None:  # T-PZ-SESS: último lote de last_seen e flush (5 s) das sessões do painel
+            try:
+                await panel_sessions.close()
+            except Exception as exc:  # noqa: BLE001 - só o tipo (a mensagem do driver pode trazer o _id)
+                logger.warning("Falha ao gravar as sessões do painel no encerramento (%s)", type(exc).__name__)
         radio = getattr(self, "radio", None)
         if radio is not None:  # ticker, health check, relay e tarefas das rádios param antes de os bots fecharem
             await close_radios(radio.manager)

@@ -150,6 +150,8 @@ DEFAULT_CONFIG = {
     "PANEL_COOKIE_SECRET": "",
     "PANEL_SESSION_TTL_HOURS": 12,
     "PANEL_SESSION_IDLE_MINUTES": 60,
+    "PANEL_SESSION_PERSIST": True,
+    "PANEL_SESSION_EPOCH": 1,
     "PANEL_TRUST_PROXY": False,
     "PANEL_TRUSTED_PROXY_CIDRS": "",
     "PANEL_INSECURE_COOKIES": False,
@@ -339,6 +341,7 @@ def load_config():
         "YOUTUBE_TRACK_COOLDOWN",
         "PANEL_SESSION_TTL_HOURS",
         "PANEL_SESSION_IDLE_MINUTES",
+        "PANEL_SESSION_EPOCH",
         "METRICS_INTERVAL",
     ]:
         if CONFIG[i] in ("", None):  # só o ausente e o vazio usam o padrão; o 0 inteiro do config.json vale
@@ -366,6 +369,7 @@ def load_config():
         "ENABLE_RPC_COMMAND",
         "ENABLE_RPC_AUTH",
         "PANEL_ENABLED",
+        "PANEL_SESSION_PERSIST",
         "PANEL_TRUST_PROXY",
         "PANEL_INSECURE_COOKIES",
         "AUTO_DOWNLOAD_LAVALINK_SERVERLIST",

@@ -56,7 +56,9 @@ class EraseBase(HttpBase):
         self.pool.database, self.pool.local_database = self.real_db, self.real_local
         self.pool.erasure = ErasureService(self.pool, sleep=_no_wait, rpc_closer=lambda _uid: False)
         self.fake = make_fake_oauth(settings, guilds=self.world.raw)
-        app = panel.build_panel_app(self.pool, settings, oauth_client=self.fake, clock=self.clock)
+        app = panel.build_panel_app(
+            self.pool, settings, oauth_client=self.fake, clock=self.clock, session_clock=self.clock
+        )
         return panel.make_router(tornado.web.Application([]), app)
 
     def setUp(self):
