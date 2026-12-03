@@ -115,11 +115,17 @@ def make_store(
     idle_minutes: int = 60,
     load_timeout_s: float = 5.0,
     is_blocked=None,
+    wait_for=asyncio.wait_for,
 ) -> SessionStore:
     limits = load_session_limits({"PANEL_SESSION_TTL_HOURS": ttl_hours, "PANEL_SESSION_IDLE_MINUTES": idle_minutes})
     store = SessionStore(limits, clock=clock)
     persistence = SessionPersistence(
-        backend, session_key(secret, epoch), source="TESTE", load_timeout_s=load_timeout_s, sleep=no_wait
+        backend,
+        session_key(secret, epoch),
+        source="TESTE",
+        load_timeout_s=load_timeout_s,
+        sleep=no_wait,
+        wait_for=wait_for,
     )
     store.attach(persistence, is_blocked=is_blocked)
     return store

@@ -71,3 +71,27 @@ class PanelNotReadyTest(LoginBase):
         assert response.code == 503 and "reiniciando" in response.body.decode()
         assert self.session_cookie_name() in browser.cookies
         assert browser.get("/painel/").code == 503
+
+    def test_callback_reconfere_o_desligamento_depois_do_discord(self):
+        browser = self.browser()
+        self.login(browser)
+        old_cookie = browser.cookies[self.session_cookie_name()]
+        self.hold_restore()
+        self.io_loop.run_sync(self.panel_store.start)
+        exchange = self.fake.exchange_code
+
+        async def exchange_then_close(code, code_verifier):
+            result = await exchange(code, code_verifier)
+            await self.panel_store.close()
+            return result
+
+        self.fake.exchange_code = exchange_then_close
+        _, params = self.start_login(browser)
+
+        response = self.callback(browser, params["state"])
+
+        assert response.code == 503
+        assert (
+            browser.cookies[self.session_cookie_name()] == old_cookie
+        )  # nem trocou o cookie, nem revogou numa fila parada
+        assert len(self.panel_store._sessions) == 1

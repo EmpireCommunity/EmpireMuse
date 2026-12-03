@@ -25,7 +25,7 @@ from empiremuse.panel.oauth import (
     resolve_client_id,
 )
 from empiremuse.panel.authz import ready_bots_with_guild
-from empiremuse.panel.sessions import ManagedGuild, PanelUser, Session
+from empiremuse.panel.sessions import ManagedGuild, PanelUser, Session, sessions_available
 from empiremuse.utils.user_ban import user_bans_of
 
 logger = logging.getLogger(__name__)
@@ -196,6 +196,10 @@ class SessionsHandler(ApiHandler):
             raise ApiError(503, BOT_UNAVAILABLE)
         user, guilds, raw_guilds = await self._read_identity(oauth, code, verifier)
         store = self.ctx.store
+        # O desligamento pode ter começado durante a troca com o Discord: o delete do token antigo (reauth) e a sessão nova
+        # não chegariam ao banco. 503, nunca 401 (D2); o painel tenta de novo depois do reinício.
+        if not sessions_available(store, bans):
+            raise ApiError(503, BOT_UNAVAILABLE)
         # Daqui até criar a sessão não há ``await``: o que se confere agora vale na hora de gravar.
         anchor = store.get_api(self.session_token, self.key_fingerprint) if reauth else None
         # A sessão de origem pode ter morrido durante a troca com o Discord (logout, apagamento, outra reauth).
