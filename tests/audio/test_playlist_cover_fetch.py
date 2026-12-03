@@ -167,6 +167,38 @@ async def test_the_art_uses_the_fixed_platform_list_and_reaches_the_decoder():
     assert recorder.urls[1] == "https://i.ytimg.com/vi/x/hqdefault.jpg"
 
 
+SP_ID = "37i9dQZF1DXcBWIGoYBM5M"
+
+
+@pytest.mark.asyncio
+async def test_a_spotify_playlist_goes_end_to_end_through_the_oembed_and_only_i_scdn_co():
+    """Spotify ligado por decisão do dono: classificado por padrão, oEmbed montado só do id, arte só de ``i.scdn.co``."""
+    source = classify(f"https://open.spotify.com/intl-pt/playlist/{SP_ID}?si=x&url=https://evil.example")
+    png = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(png, format="PNG")
+    art = f"https://i.scdn.co/image/ab67706c0000{'0' * 28}"
+    recorder = Recorder(f'{{"thumbnail_url": "{art}"}}'.encode(), png.getvalue())
+
+    pixels = await source_with(recorder).pixels(source)
+    outside = Recorder(b'{"thumbnail_url": "https://mosaic.scdn.co/640/abc"}')
+    with pytest.raises(CoverError) as raised:
+        await source_with(outside).pixels(source)
+
+    assert source is not None and source.field == "thumbnail_url"
+    url = meta_url(source)
+    assert (url.host, url.path, dict(url.query)) == (
+        "open.spotify.com",
+        "/oembed",
+        {"url": f"https://open.spotify.com/playlist/{SP_ID}"},
+    )
+    assert recorder.urls == [str(url), art] and len(pixels) == COVER_RAW_BYTES
+    assert recorder.rules == [
+        HostRule(False, frozenset({"open.spotify.com"}), frozenset()),
+        HostRule(False, frozenset({"i.scdn.co"}), frozenset()),
+    ]
+    assert raised.value.code == "host" and len(outside.urls) == 1  # outro host do Spotify nunca conecta
+
+
 @pytest.mark.asyncio
 async def test_a_gif_never_reaches_the_decoder():
     gif = io.BytesIO()

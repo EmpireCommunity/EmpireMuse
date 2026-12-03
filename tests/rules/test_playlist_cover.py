@@ -115,11 +115,6 @@ def test_hostile_or_unknown_urls_get_no_cover_and_no_request(url):
     assert classify(url, ALL_PLATFORMS) is None
 
 
-def test_spotify_stays_off_by_default_terms_forbid_crop_and_overlay():
-    assert classify(f"https://open.spotify.com/playlist/{SP_ID}") is None
-    assert classify(f"https://www.youtube.com/playlist?list={YT_LIST}") is not None
-
-
 @pytest.mark.parametrize(
     ("platform", "host", "allowed"),
     [

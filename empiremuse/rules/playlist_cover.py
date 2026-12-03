@@ -3,8 +3,9 @@
 - **Classificar e montar, nunca repassar (IC1):** a plataforma sai do host EXATO da URL gravada, numa lista fechada; o id sai por
   regex estrita de casamento inteiro. Daqui sai só ``CoverSource`` (host, caminho e pares da query do metadado, montados do id); quem
   busca monta a URL com o ``yarl`` (que codifica os parâmetros). A URL de entrada nunca é concatenada nem repassada.
-- **Plataformas ligadas:** ``ENABLED_PLATFORMS``. O Spotify fica FORA: os termos dele vetam recortar a arte ou pôr algo por cima (a
-  receita faz os dois) e o oEmbed dele não documenta playlist. Ligar depende de decisão do dono.
+- **Plataformas ligadas:** ``ENABLED_PLATFORMS``, as quatro. O Spotify entrou por decisão do dono (2026-12-03), que aceitou o risco:
+  os termos dele vetam recortar a arte ou pôr algo por cima (a receita faz os dois) e pedem atribuição, e o oEmbed dele não documenta
+  playlist (pode parar sem aviso; aí a playlist só fica na reserva).
 - **Hosts de arte por plataforma (IC3):** fixos aqui; o ``COVER_HOSTS`` das skins nunca alarga este caminho.
 - **Nome:** ``plc_`` + 20 hex de ``sha256("v1" || pixels RGBA)``; nunca leva texto de usuário e nunca é alvo de ``PATCH``.
 - **Cota, despejo e coleta (IC5, IC6):** decisões sobre o índice de uma aplicação e o conjunto de chaves referenciadas.
@@ -88,8 +89,9 @@ REASONS = frozenset(
 
 YOUTUBE, SPOTIFY, DEEZER, SOUNDCLOUD = "youtube", "spotify", "deezer", "soundcloud"
 ALL_PLATFORMS = frozenset({YOUTUBE, SPOTIFY, DEEZER, SOUNDCLOUD})
-# Spotify fora (termos: sem recorte nem sobreposição na arte; playlist fora do oEmbed documentado). Ligar = decisão do dono.
-ENABLED_PLATFORMS = frozenset({YOUTUBE, DEEZER, SOUNDCLOUD})
+# Spotify ligado por decisão do dono (2026-12-03), apesar dos termos (sem recorte nem sobreposição na arte) e do oEmbed de playlist
+# não documentado. Tirar uma plataforma daqui desliga só a busca dela.
+ENABLED_PLATFORMS = frozenset({YOUTUBE, SPOTIFY, DEEZER, SOUNDCLOUD})
 
 _YOUTUBE_HOSTS = frozenset({"www.youtube.com", "youtube.com", "m.youtube.com", "music.youtube.com"})
 _YOUTUBE_PATHS = frozenset({"/playlist", "/watch"})

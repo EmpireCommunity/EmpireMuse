@@ -47,10 +47,12 @@ mostrar a **capa** dela como ícone: um emoji de aplicação redondo, com aro vi
 - **Ordem do ícone:** a capa deste bot, depois o ícone Unicode escolhido para a playlist e, por fim, o emoji da plataforma. Com
   `PLAYLIST_COVER_OVER_ICON=false`, o ícone da playlist vem antes da capa. A tela nunca espera a capa: na primeira vez sai a reserva, e a
   capa aparece ao reabrir o select depois de alguns minutos.
-- **Plataformas:** YouTube e YouTube Music, Deezer e SoundCloud (links de playlist completos; link curto não tem capa). O **Spotify fica
-  de fora**: os termos do Spotify não permitem recortar a capa nem pôr nada por cima dela (e pedem link de volta e o logo), e a consulta
-  pública de capa dele não documenta playlist. No YouTube, a capa é a miniatura do primeiro vídeo (a consulta de playlist também não é
-  documentada pelo Google).
+- **Plataformas:** YouTube e YouTube Music, Spotify, Deezer e SoundCloud (links de playlist completos; link curto não tem capa). No
+  YouTube, a capa é a miniatura do primeiro vídeo (a consulta de playlist não é documentada pelo Google).
+- **Spotify:** ligado por decisão do dono, que aceitou o risco. Os termos do Spotify não permitem recortar a capa nem pôr nada por cima
+  dela, e pedem atribuição (link de volta e o logo); o ícone recorta a capa em círculo e põe o aro violeta, e o select não leva
+  atribuição. A consulta de capa usada (o oEmbed do Spotify) não documenta playlist e pode parar de funcionar sem aviso: aí as playlists
+  do Spotify ficam no ícone da playlist ou no da plataforma. A imagem só é baixada de `i.scdn.co`.
 - **Ligar:** `PLAYLIST_COVER_EMOJI=true` (padrão: desligado) e, além disso, o servidor precisa estar na **lista do dono**. Com a chave
   desligada nada é buscado nem criado, e os `plc_*` que existirem são apagados aos poucos.
 - **Comandos do dono** (prefixo, só `OWNER_IDS`):
