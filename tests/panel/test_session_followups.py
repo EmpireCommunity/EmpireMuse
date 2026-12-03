@@ -2,6 +2,7 @@
 aviso de fila parada e ``hardreset`` com as sessões. Banco, relógio e sleep falsos."""
 
 import asyncio
+import contextlib
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ from tests.support.panel_sessions import (
     FakeSessionBackend,
     boot,
     make_store,
+    never,
     settle,
 )
 
@@ -85,6 +87,20 @@ async def test_falha_no_delete_da_repurga_vira_falha_parcial(backend, clock):
 
     assert raised.value.destroyed == 2 and store.get_api(late, FP) is None
     await store.close(timeout=0.01)
+
+
+async def test_login_durante_a_espera_da_repurga_tambem_sai_antes_do_retorno(backend, clock):
+    store = await boot(backend, clock)
+    revoking, _late = await login_during_revoke(store, backend, fail_second=False)
+    second = backend.hold["delete_users"] = asyncio.Event()  # o delete da repurga para no banco
+    await spin()
+    later = store.create_api(USER, GUILDS, FP)  # outro login, agora durante a espera da repurga
+    del backend.hold["delete_users"]
+    second.set()
+
+    assert await revoking == 3
+    assert store.get_api(later, FP) is None and backend.docs == {}  # nenhuma sessão do usuário sobra no retorno
+    await store.close()
 
 
 async def test_repurga_roda_de_novo_os_ouvintes(backend, clock):
@@ -214,12 +230,21 @@ async def test_forget_all_no_desligamento_avisa_e_nao_enfileira_a_purga(backend,
     ]
 
 
+async def expire_when_stuck(awaitable, _timeout):
+    """O vencimento do prazo sem relógio: a chamada ganha algumas voltas do laço; se não terminou, é cancelada e o prazo vence."""
+    task = asyncio.ensure_future(awaitable)
+    await spin()
+    if task.done():
+        return task.result()
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    raise TimeoutError
+
+
 @pytest.mark.parametrize("failure", ["error", "stall"])
-async def test_indices_voltam_depois_da_purga_e_falha_neles_nao_repete_a_purga(
-    backend, clock, caplog, failure, monkeypatch
-):
-    monkeypatch.setattr("empiremuse.panel.session_persistence.LOAD_TIMEOUT_FLOOR_S", 0.01)
-    store = await boot(backend, clock, load_timeout_s=0.01)
+async def test_indices_voltam_depois_da_purga_e_falha_neles_nao_repete_a_purga(backend, clock, caplog, failure):
+    store = await boot(backend, clock, wait_for=expire_when_stuck)
     await store._index_task  # os índices da subida já passaram: só os de depois da purga contam aqui
     if failure == "error":
         backend.fail.add("indexes")
@@ -229,9 +254,10 @@ async def test_indices_voltam_depois_da_purga_e_falha_neles_nao_repete_a_purga(
     with caplog.at_level("WARNING"):
         store.forget_all()
         revocation = store._persistence.delete_users([OTHER_USER.id])[0]  # entra na fila atrás da purga
-        assert await store._persistence.writer.wait_done(revocation, 5.0)  # a fila andou: o prazo dos índices soltou
+        await settle(store)  # a fila andou: o prazo dos índices soltou (só voltas do laço)
 
-    assert backend.calls == ["load", "indexes", "purge", "indexes", "delete_users"]
+    assert revocation.done.is_set() and revocation.first_ok is True
+    assert backend.calls == ["load", "indexes", "purge", "indexes", "delete_users"]  # a purga não se repete
     reason = "BackendDown" if failure == "error" else "TimeoutError"
     assert [r.getMessage() for r in caplog.records if "purga" in r.getMessage()] == [
         f"Sessões do painel: índices não recriados depois da purga ({reason})"
@@ -257,6 +283,19 @@ async def test_hardreset_descarta_as_respostas_guardadas_da_idempotency_key(back
     assert again.replay is None and again.ticket is not None  # o pedido roda de novo, nada de antes do reset volta
     await settle(store)
     await store.close()
+
+
+async def test_close_durante_a_carga_nao_agenda_tarefas(backend, clock):
+    gate = backend.hold["load"] = asyncio.Event()
+    store = make_store(backend, clock)
+    starting = asyncio.ensure_future(store.start(sleep=never))
+    await spin()
+
+    await store.close()
+    gate.set()
+    await starting
+
+    assert store._seen_task is None and store._index_task is None and "indexes" not in backend.calls
 
 
 async def test_hardreset_esquece_as_sessoes_do_painel():

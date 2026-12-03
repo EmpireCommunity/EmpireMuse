@@ -200,6 +200,8 @@ class SessionStore:
         self._pre_ids.clear()
         self._pre_users.clear()
         self._ready = True
+        if self._closing:  # o desligamento começou durante a carga: nada é agendado depois do ``close``
+            return
         loop = asyncio.get_running_loop()
         self._seen_task = loop.create_task(self._seen_loop(sleep))
         self._index_task = loop.create_task(persistence.ensure_indexes())  # melhor esforço; falha só vai ao log
@@ -442,13 +444,16 @@ class SessionStore:
 
             loop = asyncio.get_running_loop()
             deadline = loop.time() + REVOKE_USER_TIMEOUT_S
-            purged = await wait_attempt(ops[0], REVOKE_USER_TIMEOUT_S)
-            late_ops, late = self._repurge(uid)
-            if late:
-                destroyed += late
-                failures += self._run_listeners(uid)  # os dados do login tardio também saem
-            if late_ops and purged:  # o delete do login tardio também tem de chegar ao banco, no prazo que sobrou
-                purged = not self._closing and await wait_attempt(late_ops[0], max(0.0, deadline - loop.time()))
+            waiting = ops[0]
+            while True:  # um login a cada espera: repurga e espera de novo, tudo no mesmo prazo de 10 s
+                purged = not self._closing and await wait_attempt(waiting, max(0.0, deadline - loop.time()))
+                late_ops, late = self._repurge(uid)
+                if late:
+                    destroyed += late
+                    failures += self._run_listeners(uid)  # os dados do login tardio também saem
+                if not purged or not late_ops:
+                    break  # sem login novo, daqui ao retorno não há ``await``: nenhuma sessão do usuário sobra
+                waiting = late_ops[0]
             if not purged:
                 logger.warning("Sessões do painel: sessões guardadas de um usuário não apagadas do banco")
                 raise SessionPurgeError(destroyed, failures + 1)

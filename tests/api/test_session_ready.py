@@ -11,7 +11,7 @@ import pytest
 
 from empiremuse.panel.session_persistence import SessionPersistence, session_key
 from empiremuse.rules.erasure import ERASE_MAX_SESSION_AGE_S
-from tests.api.support import VERIFIER, ApiTestCase, body_of, error_code
+from tests.api.support import USER, VERIFIER, ApiTestCase, body_of, error_code
 from tests.api.test_sessions import lista
 from tests.support.panel_sessions import FakeSessionBackend
 
@@ -102,18 +102,28 @@ class NotReadyTest(ApiTestCase):
 
         self.oauth.exchange_code = exchange_then_close
 
-    def test_login_e_reauth_reconferem_o_desligamento_depois_do_discord(self):
-        old = self.new_session()
+    def test_login_reconfere_o_desligamento_depois_do_discord(self):
         self.hold_restore()
         self.finish_restore()
         self.close_during_discord()
 
         login = self.login()
+
+        assert (login.code, error_code(login)) == UNAVAILABLE
+        assert self.store._sessions == {}  # nenhuma sessão criada numa fila parada
+
+    def test_reauth_reconfere_o_desligamento_depois_do_discord(self):
+        old = self.new_session()
+        self.hold_restore()
+        self.finish_restore()
+        self.oauth.identities["codigo-reauth"] = dict(USER)  # a mesma pessoa da sessão de origem
+        self.close_during_discord()  # o store está aberto quando o pedido chega; fecha durante a troca
+
         reauth = self.api(
-            "POST", "/sessions", session=old, body={"code": "c", "code_verifier": VERIFIER, "reauth": True}
+            "POST", "/sessions", session=old, body={"code": "codigo-reauth", "code_verifier": VERIFIER, "reauth": True}
         )
 
-        assert [(r.code, error_code(r)) for r in (login, reauth)] == [UNAVAILABLE] * 2
+        assert (reauth.code, error_code(reauth)) == UNAVAILABLE
         assert old_hash_alive(self.store, old)  # o token antigo não foi "revogado" numa fila parada
 
 

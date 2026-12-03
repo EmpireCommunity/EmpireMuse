@@ -61,6 +61,9 @@ USERS_PER_DELETE = 1000  # ``$in`` por lote ao apagar banidos
 MS = 1000
 
 Sleep = Callable[[float], Awaitable[Any]]
+WaitFor = Callable[
+    [Awaitable[Any], float], Awaitable[Any]
+]  # ``asyncio.wait_for``; os testes trocam pelo vencimento simulado
 
 
 # As garantias do arquivo local (dono = euid, ``O_NOFOLLOW``, modos POSIX) não existem no Windows nativo: lá não há persistência
@@ -345,10 +348,16 @@ class SessionWriter:
     vale), então a fila tem no máximo uma gravação por sessão mais os deletes."""
 
     def __init__(
-        self, backend: SessionBackend, *, sleep: Sleep = asyncio.sleep, index_timeout_s: float = LOAD_TIMEOUT_FLOOR_S
+        self,
+        backend: SessionBackend,
+        *,
+        sleep: Sleep = asyncio.sleep,
+        index_timeout_s: float = LOAD_TIMEOUT_FLOOR_S,
+        wait_for: WaitFor = asyncio.wait_for,
     ) -> None:
         self._backend = backend
         self._sleep = sleep
+        self._wait_for = wait_for
         self._index_timeout_s = index_timeout_s  # índices depois da purga: banco travado não segura a fila (revogações)
         self._queue: deque[WriteOp] = deque()
         self._writes: dict[str, WriteOp] = {}  # gravação ainda não iniciada, por ``_id``
@@ -423,7 +432,7 @@ class SessionWriter:
         elif op.kind == OP_PURGE:
             await self._backend.purge()
             try:  # o ``drop`` do Mongo leva os índices (TTL incluído): voltam já, sem esperar o reinício; a purga não se repete
-                await asyncio.wait_for(self._backend.ensure_indexes(), self._index_timeout_s)
+                await self._wait_for(self._backend.ensure_indexes(), self._index_timeout_s)
             except Exception as exc:  # noqa: BLE001 - melhor esforço (prazo incluído); só o tipo vai ao log; cancelamento sobe
                 logger.warning("Sessões do painel: índices não recriados depois da purga (%s)", type(exc).__name__)
         else:
@@ -535,12 +544,13 @@ class SessionPersistence:
         source: str,
         load_timeout_s: float,
         sleep: Sleep = asyncio.sleep,
+        wait_for: WaitFor = asyncio.wait_for,
     ) -> None:
         self.backend = backend
         self.key = key
         self.source = source  # só o NOME da variável do segredo (vai ao log)
         self._load_timeout_s = max(LOAD_TIMEOUT_FLOOR_S, float(load_timeout_s))
-        self.writer = SessionWriter(backend, sleep=sleep, index_timeout_s=self._load_timeout_s)
+        self.writer = SessionWriter(backend, sleep=sleep, index_timeout_s=self._load_timeout_s, wait_for=wait_for)
         self.skipped = 0  # registros que não viraram documento (teto de tamanho ou formato)
 
     def start(self) -> None:
