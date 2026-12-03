@@ -198,6 +198,22 @@ async def test_forget_all_durante_a_carga_nao_restaura_nada(backend, clock):
     await second.close()
 
 
+async def test_forget_all_no_desligamento_avisa_e_nao_enfileira_a_purga(backend, clock, caplog):
+    store = await boot(backend, clock)
+    store.create_api(USER, GUILDS, FP)
+    await settle(store)
+    await store.close()
+
+    with caplog.at_level("WARNING"):
+        store.forget_all()
+    await spin()
+
+    assert store._sessions == {} and "purge" not in backend.calls
+    assert [r.getMessage() for r in caplog.records if "hardreset" in r.getMessage()] == [
+        "Sessões do painel: hardreset no desligamento; 1 sessão(ões) fora da memória, purga do banco não gravada"
+    ]
+
+
 async def test_hardreset_esquece_as_sessoes_do_painel():
     from empiremuse.utils import hardreset
 

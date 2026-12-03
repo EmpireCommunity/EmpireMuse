@@ -50,7 +50,9 @@ KEY_PURPOSE = "panel_sessions/v1/e{epoch}"
 MAX_WRITE_ATTEMPTS = 5  # criação e last_seen; os deletes tentam até conseguir
 BACKOFF_FIRST_S = 1.0
 BACKOFF_MAX_S = 60.0
-STUCK_WARNING_EVERY = 10  # banco recusando há N tentativas seguidas (cerca de 10 min no teto do backoff): aviso de novo
+STUCK_WARNING_EVERY = (
+    10  # banco recusando há N tentativas seguidas (cerca de 4 min com o backoff 1, 2, 4 ... 60 s): aviso de novo
+)
 LOAD_TIMEOUT_FLOOR_S = 1.0
 MAX_TIME_SHARE = 0.8  # o ``maxTimeMS`` da carga fica abaixo do ``MONGO_TIMEOUT``
 DEFAULT_MONGO_TIMEOUT_S = 30

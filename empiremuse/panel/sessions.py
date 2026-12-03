@@ -466,13 +466,22 @@ class SessionStore:
 
     def forget_all(self) -> None:
         """``hardreset``: todos saem da memória e a coleção (ou o arquivo local) é apagada pela fila do gravador, depois do que
-        já estava nela; as gravações pendentes são canceladas. Ouvintes não rodam: o ``hardreset`` apaga os dados em lote."""
+        já estava nela; as gravações pendentes são canceladas. Ouvintes não rodam: o ``hardreset`` apaga os dados em lote. No
+        desligamento o gravador parou: a purga não entra na fila e o log avisa (o ``hardreset`` já derruba a coleção do Mongo)."""
+        forgotten = len(self._sessions)
         self._sessions.clear()
         self._dirty.clear()
         if not self._ready:
             self._pre_all = True
-        if self._persistence is not None:
-            self._persistence.purge()
+        if self._persistence is None:
+            return
+        if self._closing:
+            logger.warning(
+                "Sessões do painel: hardreset no desligamento; %d sessão(ões) fora da memória, purga do banco não gravada",
+                forgotten,
+            )
+            return
+        self._persistence.purge()
 
     def purge_banned(self, user_ids: Iterable[int | str]) -> int:
         """A lista de banidos carregou: tira da memória e apaga do banco as sessões deles (T5). Devolve quantas havia na memória."""
