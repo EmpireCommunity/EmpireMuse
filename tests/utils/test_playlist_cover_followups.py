@@ -64,6 +64,18 @@ async def test_a_closed_bot_never_holds_the_collector(tmp_path):
     assert await service.collect() == 1 and bot.emojis == []
 
 
+@pytest.mark.critical
+@pytest.mark.asyncio
+async def test_with_every_pool_bot_closed_nothing_is_collected(tmp_path):
+    bot = FakeBot(emojis=[listed(plc_name(ORPHAN))])
+    service, _db = await make_service(tmp_path, bots=[bot])
+    await with_live_state(service)
+    service._unreferenced_since[ORPHAN] = NOW - 2 * GC_GRACE_S
+    bot.is_closed = lambda: True
+
+    assert await service.collect() == 0 and bot.deleted == []
+
+
 @pytest.mark.asyncio
 async def test_a_pause_by_a_bot_that_is_not_ready_warns_once_and_once_again_on_resume(tmp_path, caplog):
     bot = FakeBot()

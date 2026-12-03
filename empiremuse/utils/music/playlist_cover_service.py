@@ -458,9 +458,10 @@ class PlaylistCoverService:
         return any(bot.get_guild(guild_id) is not None for bot in self.pool.get_all_bots())
 
     def _pool_ready(self) -> bool:
-        """Todos os bots abertos do pool prontos: um bot conectando teria o cache de servidores vazio (leitura parcial). Um bot fechado
-        de vez (``close``) não segura o coletor para sempre: ele não mostra mais nada."""
-        return all(bot.is_ready() for bot in self.pool.get_all_bots() if not bot.is_closed())
+        """Pelo menos um bot aberto e todos os abertos prontos: um bot conectando teria o cache de servidores vazio (leitura parcial).
+        Um bot fechado de vez (``close``) não segura o coletor para sempre, mas sem nenhum bot aberto nada parece em uso: não coleta."""
+        open_bots = [bot for bot in self.pool.get_all_bots() if not bot.is_closed()]
+        return bool(open_bots) and all(bot.is_ready() for bot in open_bots)
 
     async def _server_docs(self, states: dict[str, CoverState]) -> list[dict]:
         """Só os documentos dos servidores que têm estado de capa, e só as playlists deles."""
