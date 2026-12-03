@@ -103,6 +103,40 @@ async def test_login_durante_a_espera_da_repurga_tambem_sai_antes_do_retorno(bac
     await store.close()
 
 
+async def test_logins_que_reaparecem_a_cada_repurga_esgotam_o_prazo_e_viram_falha_parcial(backend, clock, monkeypatch):
+    """O prazo de 10 s do ``revoke_user`` corre no relógio do laço: aqui ele só anda quando o banco falso recebe um delete."""
+    loop = asyncio.get_running_loop()
+    now = [loop.time()]
+    monkeypatch.setattr(loop, "time", lambda: now[0])  # sem relógio real: o tempo do laço é este número
+    store = await boot(backend, clock)
+    store.create_api(USER, GUILDS, FP)
+    await settle(store)
+    real_delete = backend.delete_users
+    revoking = [True]
+    logins: list[str] = []
+
+    async def a_new_login_each_time(user_ids):
+        # cada delete leva 6 s e, enquanto isso, a pessoa entra de novo; o teto faz um laço sem prazo falhar, não travar
+        if revoking[0] and len(logins) < 10:
+            now[0] += 6.0
+            logins.append(store.create_api(USER, GUILDS, FP))
+        await asyncio.sleep(0)  # como todo banco real (rede ou ``to_thread``), o delete cede o laço antes de responder
+        await real_delete(user_ids)
+
+    backend.delete_users = a_new_login_each_time
+
+    with pytest.raises(SessionPurgeError) as raised:
+        await store.revoke_user(USER.id)
+    revoking[0] = False
+    deletes_at_deadline = backend.calls.count("delete_users")
+    await settle(store)
+
+    assert len(logins) == 2 and raised.value.destroyed == 3  # a sessão inicial e os dois logins de antes do prazo
+    assert deletes_at_deadline == 2  # o 3º delete (do último login) ficou na fila: depois do prazo não há nova espera
+    assert backend.calls.count("delete_users") == 3 and store._sessions == {} and backend.docs == {}
+    await store.close()
+
+
 async def test_repurga_roda_de_novo_os_ouvintes(backend, clock):
     store = await boot(backend, clock)
     seen: list[str] = []
