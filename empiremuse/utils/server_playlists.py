@@ -151,11 +151,15 @@ def _validated(item: Playlist, scope: str) -> Playlist | RuleError:
     return checked if isinstance(checked, RuleError) else checked._replace(order=item.order, scope=scope)
 
 
-def select_options(bot, playlists: tuple[Playlist, ...], limit: int = SELECT_CAPACITY) -> list[disnake.SelectOption]:
-    """As primeiras ``limit`` playlists por ordem como opções de select (o Discord aceita 25): nome, descrição cortada e o emoji (o ícone da playlist; sem ele, o da plataforma).
+def select_options(
+    bot, playlists: tuple[Playlist, ...], limit: int = SELECT_CAPACITY, *, guild_id: Optional[int] = None
+) -> list[disnake.SelectOption]:
+    """As primeiras ``limit`` playlists por ordem como opções de select (o Discord aceita 25): nome, descrição cortada e o emoji
+    (``playlist_emoji``: a capa deste bot, se valer para o ``guild_id``; o ícone da playlist; o da plataforma).
 
     O ``value`` é o nome; quem trata a escolha o resolve de novo no store, nunca confia no valor recebido.
     """
+    from empiremuse.utils.music.playlist_cover_service import playlist_emoji
     from empiremuse.utils.others import music_source_emoji_url  # tarde: utils.others importa muita coisa
 
     return [
@@ -163,7 +167,7 @@ def select_options(bot, playlists: tuple[Playlist, ...], limit: int = SELECT_CAP
             label=p.name,
             value=p.name,
             description=select_description(p.description) or None,
-            emoji=p.icon or music_source_emoji_url(p.url, bot)[0],
+            emoji=playlist_emoji(bot, guild_id, p, music_source_emoji_url(p.url, bot)[0]),
         )
         for p in playlists[: max(0, min(limit, SELECT_CAPACITY))]
     ]
@@ -265,6 +269,9 @@ class ServerPlaylists:
         written = await self.store.mutate_doc(gid, SECTIONS, apply, expected_rev=expected_rev)
         if outcome["changed"] and scope == SCOPE_JUKEBOX:
             self.refresh_idle(gid)  # só depois de gravar
+            covers = getattr(self.store.pool, "playlist_covers", None)
+            if covers is not None:
+                covers.playlists_changed(gid)  # a capa das criadas, editadas ou importadas, em segundo plano
         result = outcome["result"]
         return result, (() if isinstance(result, RuleError) else _items(written, scope))
 

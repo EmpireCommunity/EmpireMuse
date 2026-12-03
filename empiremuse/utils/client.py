@@ -744,6 +744,11 @@ class BotPool:
         radio = getattr(self, "radio", None)
         if radio is not None:  # ticker, health check, relay e tarefas das rádios param antes de os bots fecharem
             await close_radios(radio.manager)
+        try:  # fila de busca, filas de criação e coletor do ícone de playlist, antes dos workers que eles usam
+            if (playlist_covers := getattr(self, "playlist_covers", None)) is not None:
+                await playlist_covers.close()
+        except Exception:
+            logger.warning("Falha ao fechar o ícone de playlist no encerramento", exc_info=True)
         try:  # as buscas de capa em voo: cada worker é morto e coletado
             from empiremuse.utils.music.covers import close_cover_service
 
