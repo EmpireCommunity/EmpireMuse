@@ -172,7 +172,7 @@ async def test_forget_all_tira_da_memoria_e_purga_depois_do_que_ja_estava_na_fil
     await settle(store)
 
     assert store._sessions == {} and store.get_api(kept_out, FP) is None and store.get_api(pending, FP) is None
-    assert backend.docs == {} and backend.calls[-1] == "purge" and backend.calls.count("insert") == 2
+    assert backend.docs == {} and backend.calls[-2:] == ["purge", "indexes"] and backend.calls.count("insert") == 2
     await store.close()
 
 
@@ -212,6 +212,42 @@ async def test_forget_all_no_desligamento_avisa_e_nao_enfileira_a_purga(backend,
     assert [r.getMessage() for r in caplog.records if "hardreset" in r.getMessage()] == [
         "Sessões do painel: hardreset no desligamento; 1 sessão(ões) fora da memória, purga do banco não gravada"
     ]
+
+
+async def test_indices_voltam_depois_da_purga_e_falha_neles_nao_repete_a_purga(backend, clock, caplog):
+    store = await boot(backend, clock)
+    await store._index_task  # os índices da subida já passaram: só os de depois da purga contam aqui
+    backend.fail.add("indexes")
+
+    with caplog.at_level("WARNING"):
+        store.forget_all()
+        await settle(store)
+
+    assert backend.calls == ["load", "indexes", "purge", "indexes"]
+    assert [r.getMessage() for r in caplog.records if "purga" in r.getMessage()] == [
+        "Sessões do painel: índices não recriados depois da purga (BackendDown)"
+    ]
+    backend.fail.clear()
+    await store.close()
+
+
+async def test_hardreset_descarta_as_respostas_guardadas_da_idempotency_key(backend, clock):
+    from empiremuse.api.idempotency import IdempotencyStore, Reply
+    from empiremuse.api.runtime import register_user_listeners
+
+    store = await boot(backend, clock)
+    replies = IdempotencyStore(clock)
+    noop = SimpleNamespace(purge_user=lambda user_id: None)
+    register_user_listeners(store, SimpleNamespace(idempotency=replies, authorizer=noop, member_authorizer=noop))
+    ticket = replies.claim(USER.id, "k1", "f").ticket
+    replies.settle(ticket, Reply(200, {"ok": True}))
+
+    store.forget_all()
+
+    again = replies.claim(USER.id, "k1", "f")
+    assert again.replay is None and again.ticket is not None  # o pedido roda de novo, nada de antes do reset volta
+    await settle(store)
+    await store.close()
 
 
 async def test_hardreset_esquece_as_sessoes_do_painel():

@@ -130,6 +130,7 @@ class SessionStore:
         self._sessions: OrderedDict[str, Session] = OrderedDict()  # chave: SHA-256 do id do cookie ou do token
         self._next_sweep = clock() + SWEEP_INTERVAL_SECONDS
         self._user_listeners: list[Callable[[str], None]] = []
+        self._reset_listeners: list[Callable[[], None]] = []
         self._persistence: Optional[SessionPersistence] = None
         self._ready = True
         self._closing = False  # ``close`` começou: o gravador para, nenhuma rota de sessão atende (503)
@@ -471,6 +472,11 @@ class SessionStore:
         forgotten = len(self._sessions)
         self._sessions.clear()
         self._dirty.clear()
+        for listener in self._reset_listeners:  # caches de usuário fora das sessões (respostas da ``Idempotency-Key``)
+            try:
+                listener()
+            except Exception as exc:  # noqa: BLE001 - os outros ouvintes e a purga seguem; só o tipo vai ao log
+                logger.warning("Sessões: falha ao limpar dados no hardreset (%s)", type(exc).__name__)
         if not self._ready:
             self._pre_all = True
         if self._persistence is None:
@@ -497,6 +503,11 @@ class SessionStore:
         if ids and self._persistence is not None:
             self._persistence.delete_users(ids)
         return len(doomed)
+
+    def add_reset_listener(self, listener: Callable[[], None]) -> None:
+        """Chamado no ``forget_all`` (``hardreset``), sem argumento: descarta o que guarda de todos os usuários."""
+        if listener not in self._reset_listeners:
+            self._reset_listeners.append(listener)
 
     def add_user_listener(self, listener: Callable[[str], None]) -> None:
         """Registra o que roda em ``destroy_user``/``revoke_user`` (apagamento de dados, banimento)."""

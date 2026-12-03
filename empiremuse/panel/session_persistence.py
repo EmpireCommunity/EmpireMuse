@@ -419,6 +419,10 @@ class SessionWriter:
             await self._backend.delete_one(op.doc_id or "")
         elif op.kind == OP_PURGE:
             await self._backend.purge()
+            try:  # o ``drop`` do Mongo leva os índices (TTL incluído): voltam já, sem esperar o reinício; a purga não se repete
+                await self._backend.ensure_indexes()
+            except Exception as exc:  # noqa: BLE001 - melhor esforço; só o tipo vai ao log
+                logger.warning("Sessões do painel: índices não recriados depois da purga (%s)", type(exc).__name__)
         else:
             await self._backend.delete_users(op.user_ids)
 

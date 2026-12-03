@@ -126,7 +126,9 @@ def start_external_api(
 
 def register_user_listeners(store: Any, ctx: ApiContext) -> None:
     """O que o apagamento de dados e o banimento (``destroy_user``) limpam em memória além das sessões: as respostas guardadas da
-    ``Idempotency-Key`` e as decisões de servidor em cache do ``GuildAuthorizer`` e do ``MemberAuthorizer``."""
+    ``Idempotency-Key`` e as decisões de servidor em cache do ``GuildAuthorizer`` e do ``MemberAuthorizer``. O ``hardreset``
+    descarta também todas as respostas guardadas (``forget_all``): nenhuma resposta de antes volta depois de um novo login."""
+    store.add_reset_listener(ctx.idempotency.purge_all)
     store.add_user_listener(ctx.idempotency.purge_user)
     store.add_user_listener(ctx.authorizer.purge_user)
     store.add_user_listener(ctx.member_authorizer.purge_user)
