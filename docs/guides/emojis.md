@@ -54,7 +54,8 @@ mostrar a **capa** dela como ícone: um emoji de aplicação redondo, com aro vi
   atribuição. A consulta de capa usada (o oEmbed do Spotify) não documenta playlist e pode parar de funcionar sem aviso: aí as playlists
   do Spotify ficam no ícone da playlist ou no da plataforma. A imagem só é baixada de `i.scdn.co`.
 - **Ligar:** `PLAYLIST_COVER_EMOJI=true` (padrão: desligado) e, além disso, o servidor precisa estar na **lista do dono**. Com a chave
-  desligada nada é buscado nem criado, e os `plc_*` que existirem são apagados aos poucos.
+  desligada nada é buscado nem criado, os `plc_*` que existirem são apagados aos poucos, e o painel fixo da Jukebox dos servidores que
+  tinham capa é redesenhado uma vez (volta ao ícone de reserva).
 - **Comandos do dono** (prefixo, só `OWNER_IDS`):
   - `capas servidor liberar <id>` põe o servidor na lista; `capas servidor remover <id>` tira; `capas servidor bloquear <id>` bloqueia a
     função naquele servidor (as playlists dele voltam à reserva na hora, o painel da Jukebox é redesenhado e os emojis só dele saem
@@ -70,7 +71,10 @@ mostrar a **capa** dela como ícone: um emoji de aplicação redondo, com aro vi
   No teto, sai primeiro a capa sem uso e depois a usada há mais tempo, nunca uma criada há menos de 1 hora.
 - **Coletor:** a cada 5 minutos apaga as capas que ninguém usa há 10 minutos, no máximo 50 por ciclo; uma capa criada há menos de
   1 hora nunca é apagada, então a remoção leva de 10 minutos a pouco mais de 1 hora. Se o banco falhar ou não responder por inteiro, ou
-  se algum bot do pool estiver fora do ar, o ciclo não apaga nada. Um servidor de onde o bot saiu deixa de contar como uso.
+  se algum bot do pool ainda estiver conectando, o ciclo não apaga nada (o log avisa uma vez quando o coletor pausa e outra quando
+  volta; um bot já encerrado não segura o coletor). Antes de cada delete a origem é relida no banco, então uma capa que outro processo
+  passou a usar fica. Um servidor de onde o bot saiu deixa de contar como uso. Uma playlist de plataforma sem capa (link curto, Bandcamp
+  etc.) só é consultada de novo quando o link muda.
 - **Mensagens fixas:** quando a capa que um servidor mostra muda (capa nova, emoji criado ou apagado, bloqueio, lista do dono), o painel
   da Jukebox daquele servidor é redesenhado.
 - **Onde fica:** coleções próprias do banco global (`playlist_covers`, `cover_refs`, `cover_blocklist`, `cover_guilds` e

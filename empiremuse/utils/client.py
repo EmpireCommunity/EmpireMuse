@@ -747,8 +747,8 @@ class BotPool:
         try:  # fila de busca, filas de criação e coletor do ícone de playlist, antes dos workers que eles usam
             if (playlist_covers := getattr(self, "playlist_covers", None)) is not None:
                 await playlist_covers.close()
-        except Exception:
-            logger.warning("Falha ao fechar o ícone de playlist no encerramento", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - só o tipo (I-T10)
+            logger.warning("Falha ao fechar o ícone de playlist no encerramento (%s)", type(exc).__name__)
         try:  # as buscas de capa em voo: cada worker é morto e coletado
             from empiremuse.utils.music.covers import close_cover_service
 

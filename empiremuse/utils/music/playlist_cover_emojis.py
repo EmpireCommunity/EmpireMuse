@@ -44,7 +44,7 @@ from empiremuse.rules.playlist_cover import (
     plc_name,
     snowflake_ms,
 )
-from empiremuse.utils.music.app_emojis import _APP_EMOJI_RE, _kind, _retry_delay
+from empiremuse.utils.music.app_emojis import APP_EMOJI_RE, error_kind, retry_delay
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +124,7 @@ class AppCoverEmojis:
         if entry is None:
             return None
         value = f"<:{name}:{int(entry.emoji_id)}>"
-        if not _APP_EMOJI_RE.match(value):
+        if not APP_EMOJI_RE.match(value):
             return None
         now_ms = int(self._clock() * 1000)
         self.index[name] = entry._replace(last_used_ms=now_ms)
@@ -267,7 +267,7 @@ class AppCoverEmojis:
             try:
                 await self.bot.http.delete_app_emoji(self.application_id, entry.emoji_id)
             except disnake.HTTPException as error:
-                logger.warning("Capas: despejo falhou (%s)", _kind(error))
+                logger.warning("Capas: despejo falhou (%s)", error_kind(error))
                 return False
             self.drop([name])
             self._evicted[key_of(name) or ""] = self._clock()
@@ -294,7 +294,7 @@ class AppCoverEmojis:
     async def _upload_failed(self, guild_id: int, key: str, error: disnake.HTTPException) -> str:
         if error.status == 429:
             self._push(guild_id, key, front=True)
-            self._retry_wait = _retry_delay(error)
+            self._retry_wait = retry_delay(error)
             return "rate_limited"
         if error.status == 400 and getattr(error, "code", None) == NAME_EXISTS_CODE and await self._name_listed(key):
             return "name_taken"  # outro processo no mesmo token já criou: o id da listagem foi adotado
@@ -302,7 +302,7 @@ class AppCoverEmojis:
         self._tries[tries_key] = self._tries.get(tries_key, 0) + 1
         if self._tries[tries_key] < UPLOAD_TRIES_PER_DAY:
             self._push(guild_id, key, front=False)
-        logger.warning("Capas: criação falhou (%s)", _kind(error))
+        logger.warning("Capas: criação falhou (%s)", error_kind(error))
         return "upload"
 
     async def _name_listed(self, key: str) -> bool:
@@ -310,7 +310,7 @@ class AppCoverEmojis:
         try:
             await self.refresh()
         except Exception as refetch:  # noqa: BLE001 - sem listagem, conta como falha comum
-            logger.warning("Capas: listagem falhou (%s)", _kind(refetch))
+            logger.warning("Capas: listagem falhou (%s)", error_kind(refetch))
             return False
         return plc_name(key) in self.index
 
