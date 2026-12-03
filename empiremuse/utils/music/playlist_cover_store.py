@@ -80,7 +80,8 @@ class CoverStore:
         return [dict(document) for document in documents]
 
     async def _save(self, id_: object, doc: dict, db_name: str) -> None:
-        await self._db.update_data(str(id_), dict(doc), db_name=db_name, collection=COVERS_DB)
+        # sem o cache de documentos: estas coleções nunca são lidas pelo ``get_data`` e expulsariam documentos de servidor quentes
+        await self._db.update_data(str(id_), dict(doc), db_name=db_name, collection=COVERS_DB, cached=False)
 
     async def _delete(self, ids: Iterable[object], db_name: str) -> int:
         unique = [str(i) for i in dict.fromkeys(ids)]
