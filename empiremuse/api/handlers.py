@@ -141,12 +141,15 @@ class MetaHandler(ApiHandler):
 
 class SessionHandler(ApiHandler):
     auth = AUTH_SESSION
+    revokes_before_ready = True  # C5: o logout do painel vale mesmo durante a restauração (``ApiHandler._unavailable``)
 
     def get(self) -> None:
         self.write(session_payload(self.ctx, self.session))
 
-    def delete(self) -> None:
-        self.ctx.store.destroy_api(self.session_token)
+    async def delete(self) -> None:
+        store = self.ctx.store
+        op = store.destroy_api(self.session_token)
+        await store.flush_revocations(op)  # o logout espera o delete DELE no banco (com prazo; a resposta não muda)
         self.set_status(204)
 
 

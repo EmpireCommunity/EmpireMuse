@@ -138,7 +138,19 @@ class UserBans:
         self._records = loaded
         self._loaded = True
         self._warned_unloaded = False
+        self._purge_banned_sessions(loaded)
         return True
+
+    def _purge_banned_sessions(self, records: dict[int, UserBanRecord]) -> None:
+        """T5: com a lista carregada, as sessões guardadas dos banidos saem da memória e do banco (o portão por pedido segue valendo)."""
+        sessions = getattr(self.pool, "panel_sessions", None)
+        purge = getattr(sessions, "purge_banned", None)
+        if not records or not callable(purge):
+            return
+        try:
+            purge(list(records))
+        except Exception as exc:  # noqa: BLE001 - a lista já vale; o portão por pedido barra o banido de qualquer forma
+            logger.warning("Lista de usuários banidos: sessões guardadas não apagadas (%s)", type(exc).__name__)
 
     async def boot(self, *, wait_s: float = USER_BANS_BOOT_WAIT_S) -> bool:
         """Antes de conectar ao gateway (D2): tenta carregar por ``wait_s``; sem banco, abre sem lista e tenta de novo em segundo plano."""
@@ -186,7 +198,7 @@ class UserBans:
                 target_id, user_ban_to_doc(record), db_name=DBModel.banned_users, collection=BANS_DB
             )
             self._records = {**self._records, target_id: record}
-        failed = self._cut_access(target_id)
+        failed = await self._cut_access(target_id)
         self._audit(BAN_ACTION, owner_id, target_id)
         return BanResult("PARTIAL" if failed else "OK", failed)
 
@@ -202,13 +214,19 @@ class UserBans:
         self._audit(UNBAN_ACTION, owner_id, target_id)
         return True
 
-    def _cut_access(self, user_id: int) -> tuple[str, ...]:
-        """Sessões do painel e conexão RPC do banido; cada falha vira ``failed`` (parcial), nunca impede a outra."""
+    async def _cut_access(self, user_id: int) -> tuple[str, ...]:
+        """Sessões do painel (memória e banco, C2) e conexão RPC do banido; cada falha vira ``failed`` (parcial), nunca impede a outra."""
+        from empiremuse.panel.sessions import SessionPurgeError  # tardio: o painel importa este módulo
+
         failed: list[str] = []
         try:
             sessions = getattr(self.pool, "panel_sessions", None)
             if sessions is not None:
-                sessions.destroy_user(str(user_id))
+                await sessions.revoke_user(str(user_id))
+        except SessionPurgeError:
+            # saíram da memória, mas o delete das sessões guardadas não se confirmou: o dono recebe o parcial
+            logger.warning("Banimento: sessões guardadas no banco não apagadas")
+            failed.append(FAILED_PANEL)
         except UserCleanupError as exc:
             # as sessões já caíram (o acesso foi cortado); só um ouvinte de limpeza falhou e o aviso dele já foi ao log: não é ``FAILED_PANEL``
             logger.warning("Banimento: sessões destruídas, mas %d ouvinte(s) de limpeza falharam", exc.failures)

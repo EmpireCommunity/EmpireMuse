@@ -41,7 +41,7 @@ class PainelComLista(LoginBase):
         pool = SimpleNamespace(bots=[], database=None, user_bans=self.bans)
         self.settings = settings
         self.panel = require("empiremuse.panel").build_panel_app(
-            pool, settings, oauth_client=self.fake, clock=self.clock
+            pool, settings, oauth_client=self.fake, clock=self.clock, session_clock=self.clock
         )
         return require("empiremuse.panel").make_router(tornado.web.Application([]), self.panel)
 

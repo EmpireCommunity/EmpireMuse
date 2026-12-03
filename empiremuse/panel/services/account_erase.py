@@ -66,8 +66,8 @@ class EraseOutcome:
 
 
 class AccountEraseService:
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._clock = clock  # o mesmo relógio do ``SessionStore``: ``consented_at`` vem dele
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self._clock = clock  # ``SessionStore.now`` (C3): ``consented_at`` vem dele; nenhum relógio paralelo
 
     def consent_is_recent(self, consented_at: Optional[float]) -> bool:
         return consent_is_recent(consented_at, self._clock())

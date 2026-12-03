@@ -31,8 +31,8 @@ class ApiContext:
     limits: ApiLimits
     oauth_provider: Callable[[], Optional[DiscordOAuthClient]]
     pool: Any
-    clock: Callable[[], float]  # monótono, o mesmo do store
-    wall_clock: Callable[[], float]  # epoch, para datas e para a chave anterior
+    clock: Callable[[], float]  # monótono: limites, idempotência, tokens assinados e caches (nunca a sessão)
+    wall_clock: Callable[[], float]  # epoch, para a chave anterior; as datas de sessão vêm de ``store.now()`` (C3)
     bot_version: Callable[[], str]
     authorizer: GuildAuthorizer  # a decisão por servidor, reconferida a cada escrita (``fresh=True``)
     settings_service: SettingsService  # os mesmos serviços do painel genérico (e os mesmos locks)
@@ -45,7 +45,7 @@ class ApiContext:
     radio_setup_service: RadioSetupService  # preso à subchave ``radio_reset``
     member_authorizer: MemberAuthorizer  # T-660: a decisão de MEMBRO (cache e orçamento próprios; nunca a de gerente)
 
-    def iso_at(self, monotonic_instant: float) -> str:
-        """Um instante do relógio do store como data ISO 8601 em UTC (``2026-11-11T12:00:00Z``)."""
-        epoch = self.wall_clock() - (self.clock() - monotonic_instant)
-        return datetime.fromtimestamp(epoch, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    def iso_at(self, store_instant: float) -> str:
+        """Um instante do relógio do store (``SessionStore.now()``, epoch: a fonte única do C3) como data ISO 8601 em UTC
+        (``2026-11-11T12:00:00Z``). Nenhum outro relógio entra na conta."""
+        return datetime.fromtimestamp(store_instant, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
