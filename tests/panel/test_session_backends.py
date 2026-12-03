@@ -194,7 +194,9 @@ async def test_d1_liga_so_com_segredo_persistente_e_sobe_pela_carga():
     assert store.persistent and store.ready is False
     await asyncio.gather(*pool.panel_session_tasks)
     assert store.ready is True
-    assert [c[0] for c in pool.database.collection.calls][:3] == ["create_index"] * 3
+    await store._index_task  # os índices vêm depois da carga (Crivo S2): banco fora custa um prazo de 503, não dois
+    names = [c[0] for c in pool.database.collection.calls]
+    assert names.index("find") < names.index("create_index") and names.count("create_index") == 3
     await store.close()
 
 

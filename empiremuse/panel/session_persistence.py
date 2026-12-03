@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Optional, Protocol
 
-from empiremuse.api.signing import derive_key
+from empiremuse.rules.signing import derive_key
 from empiremuse.rules.panel_session_record import (
     EXPIRES_FIELD,
     MAC_FIELD,
@@ -50,6 +50,7 @@ KEY_PURPOSE = "panel_sessions/v1/e{epoch}"
 MAX_WRITE_ATTEMPTS = 5  # criação e last_seen; os deletes tentam até conseguir
 BACKOFF_FIRST_S = 1.0
 BACKOFF_MAX_S = 60.0
+STUCK_WARNING_EVERY = 10  # banco recusando há N tentativas seguidas (cerca de 10 min no teto do backoff): aviso de novo
 LOAD_TIMEOUT_FLOOR_S = 1.0
 MAX_TIME_SHARE = 0.8  # o ``maxTimeMS`` da carga fica abaixo do ``MONGO_TIMEOUT``
 DEFAULT_MONGO_TIMEOUT_S = 30
@@ -309,6 +310,7 @@ class FileSessionBackend:
 # ================================================================================================== gravador FIFO
 
 OP_INSERT, OP_REPLACE, OP_DELETE, OP_DELETE_USERS = "insert", "replace", "delete", "delete_users"
+OP_PURGE = "purge"  # ``hardreset``: apaga a coleção ou o arquivo inteiro, na ordem da fila
 
 
 @dataclass(eq=False)
@@ -324,7 +326,7 @@ class WriteOp:
 
     @property
     def is_delete(self) -> bool:
-        return self.kind in (OP_DELETE, OP_DELETE_USERS)
+        return self.kind in (OP_DELETE, OP_DELETE_USERS, OP_PURGE)
 
     def mark_attempt(self, ok: bool) -> None:
         if self.first_ok is None:
@@ -352,6 +354,10 @@ class SessionWriter:
     @property
     def pending(self) -> int:
         return sum(1 for op in self._queue if not op.cancelled and not op.done.is_set())
+
+    @property
+    def pending_deletes(self) -> int:
+        return sum(1 for op in self._queue if op.is_delete and not op.cancelled and not op.done.is_set())
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -393,6 +399,13 @@ class SessionWriter:
                 del self._writes[doc_id]
         return self._push(WriteOp(OP_DELETE_USERS, user_ids=tuple(sorted(targets))))
 
+    def purge(self) -> WriteOp:
+        """Tudo sai: as gravações ainda não iniciadas são canceladas e a purga entra na fila (tenta até conseguir)."""
+        for op in self._writes.values():
+            op.cancelled = True
+        self._writes.clear()
+        return self._push(WriteOp(OP_PURGE))
+
     # ---------------------------------------------------------------- execução
 
     async def _apply(self, op: WriteOp) -> None:
@@ -402,6 +415,8 @@ class SessionWriter:
             await self._backend.replace(op.doc or {})
         elif op.kind == OP_DELETE:
             await self._backend.delete_one(op.doc_id or "")
+        elif op.kind == OP_PURGE:
+            await self._backend.purge()
         else:
             await self._backend.delete_users(op.user_ids)
 
@@ -437,6 +452,15 @@ class SessionWriter:
                 if attempts == 1:
                     logger.warning(
                         "Sessões do painel: falha ao gravar no banco (%s); nova tentativa", type(exc).__name__
+                    )
+                elif (
+                    attempts % STUCK_WARNING_EVERY == 0
+                ):  # a fila está parada: a operação avisa, sempre só com contagens
+                    logger.warning(
+                        "Sessões do painel: banco recusa há %d tentativas (%s); %d delete(s) pendente(s) na fila",
+                        attempts,
+                        type(exc).__name__,
+                        self.pending_deletes,
                     )
                 if not op.is_delete and attempts >= MAX_WRITE_ATTEMPTS:
                     logger.warning("Sessões do painel: gravação descartada após %d tentativas", attempts)
@@ -536,6 +560,9 @@ class SessionPersistence:
 
     def delete(self, id_hash: str) -> WriteOp:
         return self.writer.delete(id_hash)
+
+    def purge(self) -> WriteOp:
+        return self.writer.purge()
 
     def delete_users(self, user_ids: Sequence[str]) -> list[WriteOp]:
         ids = sorted({str(user_id) for user_id in user_ids})

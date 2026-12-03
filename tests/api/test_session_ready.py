@@ -91,6 +91,31 @@ class NotReadyTest(ApiTestCase):
 
         assert [(r.code, error_code(r)) for r in answers] == [UNAVAILABLE] * 3
 
+    def close_during_discord(self):
+        """O desligamento começa enquanto a troca com o Discord está em voo (N1)."""
+        exchange = self.oauth.exchange_code
+
+        async def exchange_then_close(code, code_verifier):
+            result = await exchange(code, code_verifier)
+            await self.store.close()
+            return result
+
+        self.oauth.exchange_code = exchange_then_close
+
+    def test_login_e_reauth_reconferem_o_desligamento_depois_do_discord(self):
+        old = self.new_session()
+        self.hold_restore()
+        self.finish_restore()
+        self.close_during_discord()
+
+        login = self.login()
+        reauth = self.api(
+            "POST", "/sessions", session=old, body={"code": "c", "code_verifier": VERIFIER, "reauth": True}
+        )
+
+        assert [(r.code, error_code(r)) for r in (login, reauth)] == [UNAVAILABLE] * 2
+        assert old_hash_alive(self.store, old)  # o token antigo não foi "revogado" numa fila parada
+
 
 class SingleClockTest(ApiTestCase):
     """C3 (teste 6): o relógio do contexto não decide a recência nem as datas; só ``store.now()``."""
@@ -127,3 +152,9 @@ class SingleClockTest(ApiTestCase):
         got = body_of(self.api("GET", "/session", session=token))
 
         assert got["authenticated_at"] == datetime.fromtimestamp(created, UTC).isoformat().replace("+00:00", "Z")
+
+
+def old_hash_alive(store, token) -> bool:
+    from empiremuse.panel.sessions import _api_id
+
+    return _api_id(token) in store._sessions

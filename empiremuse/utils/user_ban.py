@@ -30,7 +30,7 @@ from empiremuse.rules.user_ban import (
     user_ban_from_doc,
     user_ban_to_doc,
 )
-from empiremuse.rules.user_cleanup import UserCleanupError
+from empiremuse.rules.user_cleanup import SessionPurgeError, UserCleanupError
 from empiremuse.utils.db import DBModel
 
 if TYPE_CHECKING:
@@ -216,8 +216,6 @@ class UserBans:
 
     async def _cut_access(self, user_id: int) -> tuple[str, ...]:
         """Sessões do painel (memória e banco, C2) e conexão RPC do banido; cada falha vira ``failed`` (parcial), nunca impede a outra."""
-        from empiremuse.panel.sessions import SessionPurgeError  # tardio: o painel importa este módulo
-
         failed: list[str] = []
         try:
             sessions = getattr(self.pool, "panel_sessions", None)

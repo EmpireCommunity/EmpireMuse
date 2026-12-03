@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from empiremuse.panel.settings import PanelSettings
 from empiremuse.rules.panel_session_record import KIND_API, KIND_COOKIE, SessionRecord, select_for_load, session_hash
-from empiremuse.rules.user_cleanup import UserCleanupError
+from empiremuse.rules.user_cleanup import SessionPurgeError, UserCleanupError
 
 if TYPE_CHECKING:
     from empiremuse.panel.session_persistence import SessionPersistence, WriteOp
@@ -76,10 +76,6 @@ class Session:
     # T-660: só os ids dos servidores em que a pessoa é MEMBRO (não gerencia) e que têm bot pronto, lidos no login da API externa.
     # Pré-filtro da visão de membro, nunca decisão; fora de ``repr`` e de todo payload; o painel legado deixa vazio.
     member_guild_ids: frozenset[str] = field(default=frozenset(), repr=False)
-
-
-class SessionPurgeError(UserCleanupError):
-    """``revoke_user``: as sessões saíram da memória, mas o delete no banco não se confirmou (falha parcial, C2)."""
 
 
 def _ms(seconds: float) -> int:
@@ -140,9 +136,11 @@ class SessionStore:
         self._pre_ids: set[str] = set()
         self._pre_users: set[str] = set()
         self._pre_dropped = 0
+        self._pre_all = False  # ``forget_all`` antes do ``ready``: a carga não restaura nada
         self._dirty: set[str] = set()  # last_seen mudou desde a última gravação
         self._is_blocked: Callable[[str], bool] = lambda _user_id: False
         self._seen_task: Optional[asyncio.Task[None]] = None
+        self._index_task: Optional[asyncio.Task[None]] = None
 
     # ------------------------------------------------------------------ relógio, prontidão e persistência
 
@@ -184,8 +182,9 @@ class SessionStore:
             return
         try:
             persistence.start()
-            await persistence.ensure_indexes()
-            docs = await persistence.read_all()
+            docs = (
+                await persistence.read_all()
+            )  # os índices vêm depois do ``ready``: banco fora custa um prazo, não dois
             # daqui até ``_ready = True`` não há ``await``: o que foi revogado durante a carga já está nos conjuntos
             restored = self._restore(persistence, docs or [])
             logger.info(
@@ -196,12 +195,18 @@ class SessionStore:
             )
         except Exception as exc:  # noqa: BLE001 - fail closed: store vazio e ``ready`` (nunca 503 para sempre)
             logger.warning("Sessões do painel: subida da persistência falhou (%s); store vazio", type(exc).__name__)
+        self._pre_all = False
         self._pre_ids.clear()
         self._pre_users.clear()
         self._ready = True
-        self._seen_task = asyncio.get_running_loop().create_task(self._seen_loop(sleep))
+        loop = asyncio.get_running_loop()
+        self._seen_task = loop.create_task(self._seen_loop(sleep))
+        self._index_task = loop.create_task(persistence.ensure_indexes())  # melhor esforço; falha só vai ao log
 
     def _restore(self, persistence: SessionPersistence, docs: list[Any]) -> int:
+        if self._pre_all:  # ``hardreset`` durante a carga: a purga já está na fila, nada volta
+            logger.info("Sessões do painel: carga descartada (hardreset durante a subida)")
+            return 0
         result = select_for_load(
             docs,
             persistence.key,
@@ -268,9 +273,10 @@ class SessionStore:
         diante o store fica ``closing``: as rotas de sessão (inclusive logout e ``DELETE /session``) dão 503, porque uma
         revogação aceita agora não chegaria ao banco e a sessão voltaria no reinício."""
         self._closing = True
-        if self._seen_task is not None:
-            self._seen_task.cancel()
-            self._seen_task = None
+        for task in (self._seen_task, self._index_task):
+            if task is not None:
+                task.cancel()
+        self._seen_task = self._index_task = None
         if self._persistence is None:
             return 0
         if self._ready:
@@ -433,8 +439,15 @@ class SessionStore:
         if ops:
             from empiremuse.panel.session_persistence import wait_attempt
 
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + REVOKE_USER_TIMEOUT_S
             purged = await wait_attempt(ops[0], REVOKE_USER_TIMEOUT_S)
-            destroyed += self._repurge(uid)
+            late_ops, late = self._repurge(uid)
+            if late:
+                destroyed += late
+                failures += self._run_listeners(uid)  # os dados do login tardio também saem
+            if late_ops and purged:  # o delete do login tardio também tem de chegar ao banco, no prazo que sobrou
+                purged = not self._closing and await wait_attempt(late_ops[0], max(0.0, deadline - loop.time()))
             if not purged:
                 logger.warning("Sessões do painel: sessões guardadas de um usuário não apagadas do banco")
                 raise SessionPurgeError(destroyed, failures + 1)
@@ -442,13 +455,24 @@ class SessionStore:
             raise UserCleanupError(destroyed, failures)
         return destroyed
 
-    def _repurge(self, user_id: str) -> int:
+    def _repurge(self, user_id: str) -> tuple[list[WriteOp], int]:
         """Depois da espera do ``revoke_user``: um login do mesmo usuário nesse meio tempo não sobrevive ao apagamento ou ao ban
-        (sai da memória e o delete por ``user.id`` volta à fila, cancelando o insert pendente dele)."""
+        (sai da memória e o delete por ``user.id`` volta à fila, cancelando o insert pendente dele). Devolve as operações desse
+        delete (o ``revoke_user`` espera por elas) e quantas sessões saíram."""
         late = self._drop_user(user_id)
         if late and self._persistence is not None:
-            self._persistence.delete_users([user_id])
-        return late
+            return self._persistence.delete_users([user_id]), late
+        return [], late
+
+    def forget_all(self) -> None:
+        """``hardreset``: todos saem da memória e a coleção (ou o arquivo local) é apagada pela fila do gravador, depois do que
+        já estava nela; as gravações pendentes são canceladas. Ouvintes não rodam: o ``hardreset`` apaga os dados em lote."""
+        self._sessions.clear()
+        self._dirty.clear()
+        if not self._ready:
+            self._pre_all = True
+        if self._persistence is not None:
+            self._persistence.purge()
 
     def purge_banned(self, user_ids: Iterable[int | str]) -> int:
         """A lista de banidos carregou: tira da memória e apaga do banco as sessões deles (T5). Devolve quantas havia na memória."""
@@ -476,6 +500,8 @@ class SessionStore:
         return now - session.created_at >= self._ttl or now - session.last_seen > self._idle
 
     def _sweep(self, now: float) -> None:
+        if now < self._next_sweep - SWEEP_INTERVAL_SECONDS:  # o relógio voltou: a varredura não fica adiada pelo salto
+            self._next_sweep = now
         if now < self._next_sweep:
             return
         self._next_sweep = now + SWEEP_INTERVAL_SECONDS

@@ -143,6 +143,9 @@ class CallbackHandler(AuthHandler):
         if identity is None:
             self.render_error(502, *_MSG_DISCORD)
             return
+        if self.sessions_unavailable():  # o desligamento começou durante a troca: o delete do cookie antigo se perderia
+            self.render_error(503, *_MSG_UNAVAILABLE)
+            return
         bans = self.user_bans
         # E5 (MJ-E3): sem ``await`` entre conferir e criar a sessão. ``PanelUser.id`` é texto; ``is_blocked`` converte. Sem isenção (D1).
         if bans is not None and bans.is_blocked(identity[0].id):

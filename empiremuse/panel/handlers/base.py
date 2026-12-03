@@ -43,7 +43,7 @@ _ERROR_TEXTS = {
     404: ("Página não encontrada", "O endereço que você tentou acessar não existe."),
     405: ("Método não permitido", "Esta ação não é permitida neste endereço."),
     429: ("Muitas requisições", "Aguarde um instante e tente novamente."),
-    503: ("Painel reiniciando", "O painel está reiniciando. Tente novamente em instantes."),
+    503: ("Painel indisponível", "O painel está iniciando ou reiniciando. Tente novamente em instantes."),
     500: ("Erro interno", "Algo deu errado do nosso lado. Tente novamente em instantes."),
 }
 _DEFAULT_ERROR_TEXT = ("Não foi possível concluir", "Não foi possível concluir a solicitação.")
