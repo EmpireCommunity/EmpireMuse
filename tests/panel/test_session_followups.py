@@ -214,18 +214,27 @@ async def test_forget_all_no_desligamento_avisa_e_nao_enfileira_a_purga(backend,
     ]
 
 
-async def test_indices_voltam_depois_da_purga_e_falha_neles_nao_repete_a_purga(backend, clock, caplog):
-    store = await boot(backend, clock)
+@pytest.mark.parametrize("failure", ["error", "stall"])
+async def test_indices_voltam_depois_da_purga_e_falha_neles_nao_repete_a_purga(
+    backend, clock, caplog, failure, monkeypatch
+):
+    monkeypatch.setattr("empiremuse.panel.session_persistence.LOAD_TIMEOUT_FLOOR_S", 0.01)
+    store = await boot(backend, clock, load_timeout_s=0.01)
     await store._index_task  # os índices da subida já passaram: só os de depois da purga contam aqui
-    backend.fail.add("indexes")
+    if failure == "error":
+        backend.fail.add("indexes")
+    else:
+        backend.hold["indexes"] = asyncio.Event()  # banco travado: o evento nunca dispara
 
     with caplog.at_level("WARNING"):
         store.forget_all()
-        await settle(store)
+        revocation = store._persistence.delete_users([OTHER_USER.id])[0]  # entra na fila atrás da purga
+        assert await store._persistence.writer.wait_done(revocation, 5.0)  # a fila andou: o prazo dos índices soltou
 
-    assert backend.calls == ["load", "indexes", "purge", "indexes"]
+    assert backend.calls == ["load", "indexes", "purge", "indexes", "delete_users"]
+    reason = "BackendDown" if failure == "error" else "TimeoutError"
     assert [r.getMessage() for r in caplog.records if "purga" in r.getMessage()] == [
-        "Sessões do painel: índices não recriados depois da purga (BackendDown)"
+        f"Sessões do painel: índices não recriados depois da purga ({reason})"
     ]
     backend.fail.clear()
     await store.close()

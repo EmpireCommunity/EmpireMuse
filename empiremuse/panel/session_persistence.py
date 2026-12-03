@@ -344,9 +344,12 @@ class SessionWriter:
     """Uma tarefa sequencial: a ordem da fila é a ordem no banco. Gravações pendentes do mesmo ``_id`` se fundem (a mais nova
     vale), então a fila tem no máximo uma gravação por sessão mais os deletes."""
 
-    def __init__(self, backend: SessionBackend, *, sleep: Sleep = asyncio.sleep) -> None:
+    def __init__(
+        self, backend: SessionBackend, *, sleep: Sleep = asyncio.sleep, index_timeout_s: float = LOAD_TIMEOUT_FLOOR_S
+    ) -> None:
         self._backend = backend
         self._sleep = sleep
+        self._index_timeout_s = index_timeout_s  # índices depois da purga: banco travado não segura a fila (revogações)
         self._queue: deque[WriteOp] = deque()
         self._writes: dict[str, WriteOp] = {}  # gravação ainda não iniciada, por ``_id``
         self._deletes: dict[str, WriteOp] = {}  # delete_one ainda não iniciado, por ``_id``
@@ -420,8 +423,8 @@ class SessionWriter:
         elif op.kind == OP_PURGE:
             await self._backend.purge()
             try:  # o ``drop`` do Mongo leva os índices (TTL incluído): voltam já, sem esperar o reinício; a purga não se repete
-                await self._backend.ensure_indexes()
-            except Exception as exc:  # noqa: BLE001 - melhor esforço; só o tipo vai ao log
+                await asyncio.wait_for(self._backend.ensure_indexes(), self._index_timeout_s)
+            except Exception as exc:  # noqa: BLE001 - melhor esforço (prazo incluído); só o tipo vai ao log; cancelamento sobe
                 logger.warning("Sessões do painel: índices não recriados depois da purga (%s)", type(exc).__name__)
         else:
             await self._backend.delete_users(op.user_ids)
@@ -537,7 +540,7 @@ class SessionPersistence:
         self.key = key
         self.source = source  # só o NOME da variável do segredo (vai ao log)
         self._load_timeout_s = max(LOAD_TIMEOUT_FLOOR_S, float(load_timeout_s))
-        self.writer = SessionWriter(backend, sleep=sleep)
+        self.writer = SessionWriter(backend, sleep=sleep, index_timeout_s=self._load_timeout_s)
         self.skipped = 0  # registros que não viraram documento (teto de tamanho ou formato)
 
     def start(self) -> None:
