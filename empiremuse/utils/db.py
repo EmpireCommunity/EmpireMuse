@@ -285,7 +285,9 @@ class LocalDatabase(BaseDB):
         db_name: Union[DBModel.guilds, DBModel.users],
         collection: str,
         default_model: dict = None,
+        cached: bool = True,
     ):
+        """Grava (upsert). ``cached=False`` para coleções que nunca são lidas pelo ``get_data``: não ocupa o cache dos servidores."""
         id_ = str(id_)
         data["_id"] = id_
 
@@ -294,7 +296,10 @@ class LocalDatabase(BaseDB):
         if not self._connect[collection][db_name].update_one({"_id": id_}, {"$set": data}, upsert=True).raw_result:
             self._connect[collection][db_name].insert_one(data)
 
-        self.cache[f"{collection}:{db_name}:{id_}"] = data
+        if cached:
+            self.cache[f"{collection}:{db_name}:{id_}"] = data
+        else:
+            self.cache.pop(f"{collection}:{db_name}:{id_}", None)
 
         return data
 
@@ -513,16 +518,19 @@ class MongoDatabase(BaseDB):
         db_name: Union[DBModel.guilds, DBModel.users, str],
         collection: str,
         default_model: dict = None,
+        cached: bool = True,
     ):
+        """Grava (upsert). ``cached=False`` para coleções que nunca são lidas pelo ``get_data``: não ocupa o cache dos servidores."""
         try:
             del data["_id"]
         except KeyError:
             pass
 
         await self._connect[collection][db_name].update_one({"_id": str(id_)}, {"$set": data}, upsert=True)
-        self.cache[f"{collection}:{db_name}:{id_}"] = (
-            data  # só depois de gravar: gravação que falha não deixa dado "salvo" no cache
-        )
+        if cached:  # só depois de gravar: gravação que falha não deixa dado "salvo" no cache
+            self.cache[f"{collection}:{db_name}:{id_}"] = data
+        else:
+            self.cache.pop(f"{collection}:{db_name}:{id_}", None)
         return data
 
     async def query_data(

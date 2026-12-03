@@ -16,7 +16,7 @@ from disnake.ext import commands
 
 from empiremuse.rules.playlist_cover import parse_block_target, plc_name
 from empiremuse.rules.usage import escape_markdown
-from empiremuse.utils.music.app_emojis import _kind
+from empiremuse.utils.music.app_emojis import error_kind
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.playlist_cover_service import PlaylistCoverService
 from empiremuse.utils.music.playlist_cover_store import ALLOWED, BLOCK_REASONS, BLOCKED
@@ -104,7 +104,7 @@ class PlaylistCovers(commands.Cog):
         try:
             return await coro
         except Exception as error:  # noqa: BLE001 - o dono precisa saber que não valeu
-            logger.warning("Capas: comando do dono falhou (db, %s)", _kind(error))
+            logger.warning("Capas: comando do dono falhou (db, %s)", error_kind(error))
             raise GenericError("**O banco não respondeu; nada mudou. Tente de novo.**") from None
 
     async def _block(self, ctx: CustomContext, key: str, reason: str):
