@@ -194,6 +194,12 @@ A metodologia padrão do projeto utiliza o framework **Everything Claude Code (E
    - Commits, pushes e merges são **terminantemente proibidos** sem a autorização prévia e explícita do MAESTRO.
    - Padrão **Conventional Commits** (`feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`).
    - Branches nomeadas no formato `tipo/descricao-curta` criadas a partir de `main` e isoladas em `worktrees/<nome-da-branch>`, preservando a árvore principal sempre em `main`.
+7. **Plugin `discord-dev`** (projeto da comunidade, [`EmpireCommunity/discord-development-plugin-cc`](https://github.com/EmpireCommunity/discord-development-plugin-cc); diretriz do dono, 2026-12-08): obrigatório em todo trabalho no bot que envolva o Discord.
+   - Quem implementa carrega as skills do plugin que se aplicam (por exemplo `discord-py`, `discord-voice`, `discord-components`, `discord-interactions`, `discord-messages`, `discord-testing`, `discord-security-compliance`).
+   - A revisão de código inclui uma passada do revisor do plugin (`discord-code-reviewer` ou `/discord-dev:review`), além da revisão normal.
+   - Dúvidas sobre a API do Discord, o discord.py ou as políticas do Discord são respondidas pela documentação oficial, via `discord-docs-researcher` ou `/discord-dev:docs`, com a fonte citada.
+   - Comandos que alteram o app de produção no Discord (`/discord-dev:setup`, `/discord-dev:sync`, `/discord-dev:invite` e as ferramentas de aplicação do MCP) só com autorização explícita do dono.
+   - Problema ou falta no plugin: abrir uma issue no repositório dele (sem segredos, dados de produção nem detalhe explorável) e avisar o dono.
 
 ---
 
