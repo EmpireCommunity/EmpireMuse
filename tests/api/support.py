@@ -115,7 +115,7 @@ class ApiTestCase(AsyncHTTPTestCase):
         self.pool = self.make_pool()
         config = external_config(**self.config_overrides)
         self.settings = load_external_panel_settings(config, web_port=WEB_PORT, now=NOW)
-        state = ensure_panel_state(self.pool, load_session_limits(config), clock=self.clock)
+        state = ensure_panel_state(self.pool, load_session_limits(config), clock=self.clock, session_clock=self.wall)
         self.store = state.session_store
         self.oauth = FakeOAuth(self.settings)
         self.ctx = ApiContext(

@@ -1,0 +1,58 @@
+name: Filtro de saída (nftables)
+
+# Prova o filtro de saída de deploy/egress-filter em namespaces de rede descartáveis do runner (nada toca a rede do runner).
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "deploy/egress-filter/**"
+      - ".github/workflows/egress-filter.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: egress-filter-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  egress-filter:
+    name: Filtro de saída em netns (Python e Java)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar nftables
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nftables iputils-ping iproute2 util-linux
+          nft --version
+
+      - name: Validar a sintaxe das regras e do script (netns vazio)
+        run: |
+          mkdir -p "$RUNNER_TEMP/etc"
+          cp deploy/egress-filter/egress-vars.nft.example "$RUNNER_TEMP/etc/egress-vars.nft"
+          sudo unshare -n nft -c -I "$RUNNER_TEMP/etc" -f deploy/egress-filter/empiremuse-egress.nft
+          bash -n deploy/egress-filter/test/run-tests.bash
+          bash -n deploy/egress-filter/test/mutation-tests.bash
+          python3 -I -c "import ast; ast.parse(open('deploy/egress-filter/check-egress-filter.py').read())"
+
+      - name: Compilar o cliente Java (JDK do runner)
+        run: |
+          mkdir -p "$RUNNER_TEMP/egress-java"
+          javac --release 17 -d "$RUNNER_TEMP/egress-java" deploy/egress-filter/test/Client.java
+          chmod -R a+rX "$RUNNER_TEMP/egress-java"
+          echo "JAVA_BIN=$(dirname "$(readlink -f "$(command -v javac)")")/java" >> "$GITHUB_ENV"
+          echo "JAVA_CLASSES=$RUNNER_TEMP/egress-java" >> "$GITHUB_ENV"
+
+      - name: Rodar a prova (netns descartáveis; o mesmo arquivo de regras de produção)
+        run: sudo env "PATH=$PATH" "JAVA_BIN=$JAVA_BIN" "JAVA_CLASSES=$JAVA_CLASSES" bash deploy/egress-filter/test/run-tests.bash
+
+      - name: Teste de mutação (cada mutante das regras tem de ser pego pela prova)
+        run: sudo env "PATH=$PATH" bash deploy/egress-filter/test/mutation-tests.bash

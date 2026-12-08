@@ -22,7 +22,13 @@ from packaging import version
 from empiremuse import paths
 from empiremuse.config_loader import load_config, resolve_port
 from empiremuse.rules.app_profile import panel_url_of
-from empiremuse.rules.client_ip import UNKNOWN_PEER, IPNetwork, parse_trusted_proxy_cidrs, resolve_client_ip
+from empiremuse.rules.client_ip import (
+    UNKNOWN_PEER,
+    IPNetwork,
+    parse_trusted_proxy_cidrs,
+    proxy_header_ignored_from_private_peer,
+    resolve_client_ip,
+)
 from empiremuse.rules.rpc_proof import DeniedBudget, LogThrottle, proof_ip_key
 from empiremuse.rules.servers import is_main_identifier
 from empiremuse.rules.user_ban import RPC_BLOCKED_REASON
@@ -729,9 +735,19 @@ class ClientIpRouter(tornado.routing.Router):
         self.trust_proxy = trust_proxy
         self.trusted_networks = trusted_networks  # tupla vazia = ninguém é confiável (o mesmo sentido de PanelSettings)
         self._warned_unknown_peer = False
+        self._warned_untrusted_private_peer = False
 
     def find_handler(self, request: tornado.httputil.HTTPServerRequest, **kwargs):
         if self.trust_proxy:
+            if not self._warned_untrusted_private_peer and proxy_header_ignored_from_private_peer(
+                request.headers, _tcp_peer_ip(request), self.trusted_networks
+            ):
+                self._warned_untrusted_private_peer = True
+                logger.warning(
+                    "Uma conexão de rede privada fora de PANEL_TRUSTED_PROXY_CIDRS mandou CF-Connecting-IP, X-Forwarded-For ou X-Real-IP; "
+                    "o cabeçalho foi ignorado e o IP do visitante é o do par. Se esse é o seu proxy, liste a rede dele em "
+                    "PANEL_TRUSTED_PROXY_CIDRS."
+                )
             request.remote_ip = resolve_client_ip(
                 request.headers, _tcp_peer_ip(request), request.remote_ip, self.trusted_networks
             )

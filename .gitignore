@@ -101,3 +101,8 @@ auto_lavalink.ini
 *.tar.gz
 .tmp/
 *~
+
+# Cliente Java do teste do filtro de saída (deploy/egress-filter/test/Client.java)
+!deploy/egress-filter/test/Client.java
+# Verificador de TLS da JRE do CI (scripts/TlsCheck.java)
+!scripts/TlsCheck.java

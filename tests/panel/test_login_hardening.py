@@ -31,7 +31,7 @@ class ClientIdBase(LoginBase):
         self.pool = SimpleNamespace(bots=list(self.pool_bots), database=None)
         settings = require("empiremuse.panel.settings").load_panel_settings(self.config_factory())
         self.settings = settings
-        app = panel.build_panel_app(self.pool, settings, clock=self.clock)
+        app = panel.build_panel_app(self.pool, settings, clock=self.clock, session_clock=self.clock)
         return panel.make_router(tornado.web.Application([]), app)
 
 

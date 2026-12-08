@@ -97,6 +97,11 @@ class IdempotencyStore:
         for key in list(self._user_keys.get(user_id, ())):
             self._drop((user_id, key))
 
+    def purge_all(self) -> None:
+        """``hardreset``: descarta tudo, de todos (um pedido que fecha depois não encontra a entrada e não guarda nada)."""
+        self._entries.clear()
+        self._user_keys.clear()
+
     def _sweep(self, now: float) -> None:
         while self._entries:
             oldest = next(iter(self._entries))
