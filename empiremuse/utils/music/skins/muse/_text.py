@@ -3,7 +3,7 @@
 - **Texto de fora** (faixa, artista, álbum, playlist, nome de membro, estação): sai por ``external_text`` (markdown escapado,
   sem link nem menção); o nome e o título ICY da rádio já vêm guardados escapados e saem por ``stored_text`` (via
   ``jukebox_ui``). A única menção é a de quem pediu, ``<@id>`` montado aqui de um id numérico.
-- **Call privada:** a regra de todas as skins (``jukebox_panel.player_hides_details``, como o ``card_facts``): numa call
+- **Call privada:** a regra de todas as skins (``jukebox_panel.player_hides_or_unknown``, falha fechada, como o ``card_facts``): numa call
   privada, ou sem call conhecida, oculta faixa, capa, call, quem pediu, títulos da fila e a rádio, salvo com o player no
   chat de texto da própria call.
 - **Nada que muda sozinho entre duas leituras:** todo horário ``<t:…>`` sai arredondado em ``TIME_QUANTUM_S``, para o

@@ -13,7 +13,7 @@ from typing import Any
 
 import disnake
 
-from empiremuse.utils.jukebox_panel import player_call_is_private
+from empiremuse.utils.jukebox_panel import player_call_is_private, warn_rule_failed
 from empiremuse.utils.music.errors import error_code_text, log_unexpected_error
 from empiremuse.utils.music.private_call import PrivateCallView
 from empiremuse.utils.music.skin_utils import skin_converter
@@ -34,7 +34,7 @@ def preview_player(player: Any) -> Any:
             return player
         return PrivateCallView(player)
     except Exception as error:  # noqa: BLE001 - sem saber se a call é privada, os dados de exemplo (falha fechada)
-        logger.warning("Prévia sem o player da call (%s): dados de exemplo", type(error).__name__)
+        warn_rule_failed(error)  # o mesmo aviso limitado da regra: no máximo 1 por minuto, só o tipo do erro
         return None
 
 

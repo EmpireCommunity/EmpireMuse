@@ -89,7 +89,7 @@ _RULE_FAILED_LOG_EVERY_S = 60.0
 _rule_failed_logged_at: Optional[float] = None
 
 
-def _warn_rule_failed(error: Exception) -> None:
+def warn_rule_failed(error: Exception) -> None:
     """Avisa (no máximo 1 vez por minuto) que a regra falhou; só o tipo do erro, sem dado de call, faixa nem usuário."""
     global _rule_failed_logged_at
     now = time.monotonic()
@@ -104,7 +104,7 @@ def player_hides_or_unknown(player: Any, channel: Any = None) -> bool:
     try:
         return player_hides_details(player, channel)
     except Exception as error:  # noqa: BLE001 - sem saber, esconde
-        _warn_rule_failed(error)
+        warn_rule_failed(error)
         return True
 
 

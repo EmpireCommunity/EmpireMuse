@@ -230,13 +230,10 @@ async def render(
 
 
 def _hides_details(player: Any) -> bool:
-    """O player esconde os detalhes (call privada)? Sem conseguir saber, esconde (falha fechada)."""
-    try:
-        from empiremuse.utils.jukebox_panel import player_hides_details
+    """O player esconde os detalhes (call privada)? Sem conseguir saber, esconde (falha fechada, com o aviso limitado)."""
+    from empiremuse.utils.jukebox_panel import player_hides_or_unknown
 
-        return bool(player_hides_details(player))
-    except Exception:  # noqa: BLE001
-        return True
+    return bool(player_hides_or_unknown(player))
 
 
 def _fail_closed(player: Any, skin: Any) -> Optional[tuple[Picked, dict]]:

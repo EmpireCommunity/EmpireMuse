@@ -3,7 +3,7 @@ texto da opção C (o segmento e o intervalo de atualização).
 
 - ``build(player, settings)`` é síncrono, sem ``await`` e sem I/O: lê o player, o modo rádio pela cópia imutável
   ``JukeboxRadio.view(player)`` (nunca ``player.radio_mode``) e devolve o ``CardSpec`` já selado (``rules.card.seal``).
-- **Call privada:** um ponto só, ``jukebox_panel.player_hides_details``: oculta numa call privada (ou sem call conhecida),
+- **Call privada:** um ponto só, ``jukebox_panel.player_hides_or_unknown`` (falha fechada): oculta numa call privada (ou sem call conhecida),
   salvo com o player no chat de texto da própria call.
 - **Estação do servidor (S):** pela cópia ``JukeboxRadio.station_view(player)`` (J2b); a faixa que veio da estação sai
   com ``By.STATION`` (sem quem pediu).

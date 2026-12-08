@@ -13,7 +13,9 @@ import pytest
 
 from empiremuse.utils import jukebox_panel
 from empiremuse.utils.music.skins.static_player import default, default_progressbar, embed_link
-from tests.audio.test_skins_caracterizacao import STATIC, _everything_shown, _secret_player
+from empiremuse.music_cog.player_lifecycle import PlayerLifecycleMixin
+from empiremuse.utils.music.models import np_v2
+from tests.audio.test_skins_caracterizacao import NORMAL, STATIC, _everything_shown, _secret_player
 from tests.utils.test_card_facts import SETTINGS, Track
 from tests.utils.test_card_facts import player as card_player
 
@@ -74,7 +76,7 @@ def test_the_rule_failure_is_a_rate_limited_warning_without_call_or_track_data(m
 
 @pytest.mark.regression
 @pytest.mark.critical
-def test_when_the_rule_raises_every_direct_caller_hides(monkeypatch):
+def test_when_the_rule_raises_every_direct_caller_hides(monkeypatch, caplog):
     from empiremuse.utils.music import card_facts, private_call
     from empiremuse.utils.music.models import np_steps
     from empiremuse.utils.music.skins.muse import _text
@@ -96,3 +98,15 @@ def test_when_the_rule_raises_every_direct_caller_hides(monkeypatch):
     np_steps._np_buttons_extra(player, req)
     shown = _everything_shown({"components": req.data["components"][6:]}) + str([o.value for o in menu.options])
     assert "musicplayer_lyrics" not in shown and "musicplayer_queue_dropdown" not in shown
+    # Uma Clássica que recebe o player de verdade (sem a visão mascarada): a última ação não sai em nenhuma.
+    for skin_cls in (param.values[0] for param in NORMAL + STATIC):
+        assert player.command_log not in _everything_shown(skin_cls().load(player)), skin_cls.__name__
+    # O painel desenhado como público conta como virado: a regra que falha esconde, e o redesenho é agendado.
+    player.details_hidden_rendered = False
+    assert PlayerLifecycleMixin._privacy_flipped(player) is True
+    # A montagem do Jukebox V2 também lê a regra pelo helper que falha fechado (e que avisa no log).
+    monkeypatch.setattr(jukebox_panel, "_rule_failed_logged_at", None)
+    caplog.set_level(logging.WARNING, logger=jukebox_panel.logger.name)
+    caplog.clear()
+    assert np_v2._hides_details(player) is True
+    assert any("RuntimeError" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
