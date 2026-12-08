@@ -231,6 +231,11 @@ class CustomTinyMongoClient(TinyMongoClient):
         return serialization
 
 
+def _find_args(filter: Optional[dict], projection: Optional[dict]) -> tuple:
+    """Os argumentos do ``find``: a projeção só vai quando foi pedida (quem não pede chama como sempre)."""
+    return (filter or {},) if projection is None else (filter or {}, projection)
+
+
 class LocalDatabase(BaseDB):
     def __init__(self, dir_=None, cache_maxsize=1000, cache_ttl=300):
         super().__init__(cache_maxsize=cache_maxsize, cache_ttl=cache_ttl)
@@ -280,7 +285,9 @@ class LocalDatabase(BaseDB):
         db_name: Union[DBModel.guilds, DBModel.users],
         collection: str,
         default_model: dict = None,
+        cached: bool = True,
     ):
+        """Grava (upsert). ``cached=False`` para coleções que nunca são lidas pelo ``get_data``: não ocupa o cache dos servidores."""
         id_ = str(id_)
         data["_id"] = id_
 
@@ -289,13 +296,24 @@ class LocalDatabase(BaseDB):
         if not self._connect[collection][db_name].update_one({"_id": id_}, {"$set": data}, upsert=True).raw_result:
             self._connect[collection][db_name].insert_one(data)
 
-        self.cache[f"{collection}:{db_name}:{id_}"] = data
+        if cached:
+            self.cache[f"{collection}:{db_name}:{id_}"] = data
+        else:
+            self.cache.pop(f"{collection}:{db_name}:{id_}", None)
 
         return data
 
-    async def query_data(self, db_name: str, collection: str, filter: dict = None, limit: Optional[int] = None):
-        """Os documentos que casam com ``filter``; ``limit`` (se informado) é o máximo devolvido. Sem ``limit`` vem tudo."""
-        cursor = self._connect[collection][db_name].find(filter or {})
+    async def query_data(
+        self,
+        db_name: str,
+        collection: str,
+        filter: dict = None,
+        limit: Optional[int] = None,
+        projection: Optional[dict] = None,
+    ):
+        """Os documentos que casam com ``filter``; ``limit`` (se informado) é o máximo devolvido. Sem ``limit`` vem tudo.
+        ``projection`` (se informada) escolhe os campos devolvidos."""
+        cursor = self._connect[collection][db_name].find(*_find_args(filter, projection))
         return cursor if limit is None else cursor.limit(limit)
 
     async def iter_data(self, db_name: str, collection: str, filter: dict = None):
@@ -437,6 +455,11 @@ class MongoDatabase(BaseDB):
     async def push_data(self, data, *, db_name: Union[DBModel.guilds, DBModel.users], collection: str):
         await self._connect[collection][db_name].insert_one(data)
 
+    def panel_sessions_collection(self):
+        """A coleção crua ``global.panel_sessions`` (T-PZ-SESS): sem cache, sem upsert e sem modelo padrão. Só o adaptador de
+        ``panel/session_persistence.py`` a usa, nunca por ``get_data``/``update_data``."""
+        return self._connect["global"]["panel_sessions"]
+
     async def update_from_json(self):
         dbs_dir = paths.RUNTIME_DIR / "local_dbs"
         backups_dir = dbs_dir / "backups"
@@ -495,21 +518,32 @@ class MongoDatabase(BaseDB):
         db_name: Union[DBModel.guilds, DBModel.users, str],
         collection: str,
         default_model: dict = None,
+        cached: bool = True,
     ):
+        """Grava (upsert). ``cached=False`` para coleções que nunca são lidas pelo ``get_data``: não ocupa o cache dos servidores."""
         try:
             del data["_id"]
         except KeyError:
             pass
 
         await self._connect[collection][db_name].update_one({"_id": str(id_)}, {"$set": data}, upsert=True)
-        self.cache[f"{collection}:{db_name}:{id_}"] = (
-            data  # só depois de gravar: gravação que falha não deixa dado "salvo" no cache
-        )
+        if cached:  # só depois de gravar: gravação que falha não deixa dado "salvo" no cache
+            self.cache[f"{collection}:{db_name}:{id_}"] = data
+        else:
+            self.cache.pop(f"{collection}:{db_name}:{id_}", None)
         return data
 
-    async def query_data(self, db_name: str, collection: str, filter: dict = None, limit: Optional[int] = None) -> list:
-        """Os documentos que casam com ``filter`` numa lista; ``limit`` (se informado) é o máximo puxado do cursor."""
-        cursor = self._connect[collection][db_name].find(filter or {})
+    async def query_data(
+        self,
+        db_name: str,
+        collection: str,
+        filter: dict = None,
+        limit: Optional[int] = None,
+        projection: Optional[dict] = None,
+    ) -> list:
+        """Os documentos que casam com ``filter`` numa lista; ``limit`` (se informado) é o máximo puxado do cursor.
+        ``projection`` (se informada) escolhe os campos devolvidos."""
+        cursor = self._connect[collection][db_name].find(*_find_args(filter, projection))
         if limit is not None:
             cursor = cursor.limit(limit)
         return [d async for d in cursor]

@@ -16,6 +16,8 @@ COOKIE_SECRET_MIN_LENGTH = 32
 GENERATED_COOKIE_SECRET_BYTES = 48
 SESSION_TTL_HOURS_RANGE = (1, 168)
 SESSION_IDLE_MINUTES_RANGE = (5, 1440)
+SESSION_EPOCH_RANGE = (1, 1_000_000)
+_BOOL_WORDS = {"true": True, "1": True, "yes": True, "on": True, "false": False, "0": False, "no": False, "off": False}
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 CALLBACK_PATH = "/painel/callback"
 
@@ -33,6 +35,13 @@ class PanelSettings:
     cookie_secret: str = field(default="", repr=False)
     session_ttl_hours: int = 12
     session_idle_minutes: int = 60
+    session_persist: bool = (
+        True  # PANEL_SESSION_PERSIST: liga a persistência das sessões (só vale com segredo persistente, D1)
+    )
+    session_epoch: int = 1  # PANEL_SESSION_EPOCH: subir desloga todos (entra na chave do MAC, C6)
+    cookie_secret_defined: bool = (
+        False  # o PANEL_COOKIE_SECRET veio da config (o gerado na subida nunca liga a persistência)
+    )
     trust_proxy: bool = False
     trusted_proxy_networks: tuple[IPNetwork, ...] = field(default_factory=lambda: parse_trusted_proxy_cidrs(None)[0])
     insecure_cookies: bool = False
@@ -75,6 +84,18 @@ def _bounded_int(config: Mapping[str, Any], key: str, default: int, bounds: tupl
     return number
 
 
+def _flag(config: Mapping[str, Any], key: str, default: bool) -> bool:
+    raw = config.get(key, default)
+    if isinstance(raw, bool):
+        return raw
+    if raw is None or str(raw).strip() == "":
+        return default
+    value = _BOOL_WORDS.get(str(raw).strip().lower())
+    if value is None:
+        raise PanelConfigError(f"{key} deve ser true ou false.")
+    return value
+
+
 def _resolve_cookie_secret(raw: Any) -> str:
     secret = str(raw or "")
     if not secret:
@@ -98,11 +119,13 @@ def _check_transport(base_url: str, host: str, insecure_cookies: bool) -> None:
 
 
 def load_session_limits(config: Mapping[str, Any]) -> PanelSettings:
-    """Só os prazos de sessão (``PANEL_SESSION_*``), para o modo externo com o painel genérico desligado."""
+    """Só os prazos e a persistência das sessões (``PANEL_SESSION_*``), para o modo externo com o painel genérico desligado."""
     return PanelSettings(
         enabled=False,
         session_ttl_hours=_bounded_int(config, "PANEL_SESSION_TTL_HOURS", 12, SESSION_TTL_HOURS_RANGE),
         session_idle_minutes=_bounded_int(config, "PANEL_SESSION_IDLE_MINUTES", 60, SESSION_IDLE_MINUTES_RANGE),
+        session_persist=_flag(config, "PANEL_SESSION_PERSIST", True),
+        session_epoch=_bounded_int(config, "PANEL_SESSION_EPOCH", 1, SESSION_EPOCH_RANGE),
     )
 
 
@@ -136,6 +159,9 @@ def load_panel_settings(
         cookie_secret=_resolve_cookie_secret(config.get("PANEL_COOKIE_SECRET")),
         session_ttl_hours=limits.session_ttl_hours,
         session_idle_minutes=limits.session_idle_minutes,
+        session_persist=limits.session_persist,
+        session_epoch=limits.session_epoch,
+        cookie_secret_defined=bool(str(config.get("PANEL_COOKIE_SECRET") or "")),
         trust_proxy=bool(config.get("PANEL_TRUST_PROXY", False)),
         trusted_proxy_networks=networks,
         insecure_cookies=insecure_cookies,

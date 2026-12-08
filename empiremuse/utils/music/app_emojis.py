@@ -99,7 +99,7 @@ APP_EMOJIS: Mapping[str, str] = MappingProxyType(
 # chaves do ``music_sources`` do ``emojis.json`` do dono que não coincidem com o nome do emoji
 _OWNER_KEYS = {"youtube_music": "youtubemusic", "lastfm": "last.fm"}
 
-_APP_EMOJI_RE = re.compile(r"^<a?:[A-Za-z0-9_]{2,32}:\d+>$")
+APP_EMOJI_RE = re.compile(r"^<a?:[A-Za-z0-9_]{2,32}:\d+>$")
 
 MAX_FILE_BYTES = 256 * 1024
 EMOJI_SIDE = 128
@@ -137,7 +137,7 @@ def _bot_emoji(bot: Any, name: str) -> str | None:
     except Exception:
         return None
 
-    return value if isinstance(value, str) and _APP_EMOJI_RE.match(value) else None
+    return value if isinstance(value, str) and APP_EMOJI_RE.match(value) else None
 
 
 def emoji(bot: Any, name: str) -> str:
@@ -257,7 +257,7 @@ def _is_global_limit(error: disnake.HTTPException) -> bool:
         return False
 
 
-def _retry_delay(error: disnake.HTTPException) -> float:
+def retry_delay(error: disnake.HTTPException) -> float:
     value = getattr(error, "retry_after", None)
 
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -266,7 +266,7 @@ def _retry_delay(error: disnake.HTTPException) -> float:
     return min(max(float(value), 0.0), _MAX_RETRY_AFTER)
 
 
-def _kind(error: BaseException) -> str:
+def error_kind(error: BaseException) -> str:
     status = getattr(error, "status", None)
     return f"{type(error).__name__} {status}" if status else type(error).__name__
 
@@ -279,7 +279,7 @@ async def _create_with_retry(bot: Any, name: str, data: bytes, sleep: Callable[[
         if error.status != 429 or _is_global_limit(error):
             raise
 
-        await sleep(_retry_delay(error))
+        await sleep(retry_delay(error))
 
     return await bot.create_application_emoji(name=name, image=data)
 
@@ -296,7 +296,7 @@ async def sync_app_emojis(
     except asyncio.CancelledError:
         raise
     except Exception as error:
-        logger.warning("Emojis de aplicação: não foi possível listar os existentes (%s)", _kind(error))
+        logger.warning("Emojis de aplicação: não foi possível listar os existentes (%s)", error_kind(error))
         return {}
 
     mapping = _index_remote(remote)
@@ -337,11 +337,11 @@ async def sync_app_emojis(
                     reused.append(name)
                     continue
 
-            failures.append((name, _kind(error)))
+            failures.append((name, error_kind(error)))
             stopped = error.status in (401, 403, 429)
             continue
         except Exception as error:
-            failures.append((name, _kind(error)))
+            failures.append((name, error_kind(error)))
             continue
 
         value = _format_emoji(name, getattr(item, "id", None), getattr(item, "animated", False))
