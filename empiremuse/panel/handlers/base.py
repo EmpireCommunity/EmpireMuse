@@ -9,7 +9,7 @@ from typing import Any, Optional
 import tornado.web
 
 from empiremuse.panel.services.base import bot_display_name, panel_translator
-from empiremuse.panel.sessions import PanelUser, Session, SessionStore
+from empiremuse.panel.sessions import PanelUser, Session, SessionStore, sessions_available
 from empiremuse.rules.user_cleanup import UserCleanupError
 from empiremuse.panel.settings import PanelSettings
 from empiremuse.utils.user_ban import UserBans, user_bans_of
@@ -43,6 +43,7 @@ _ERROR_TEXTS = {
     404: ("Página não encontrada", "O endereço que você tentou acessar não existe."),
     405: ("Método não permitido", "Esta ação não é permitida neste endereço."),
     429: ("Muitas requisições", "Aguarde um instante e tente novamente."),
+    503: ("Painel indisponível", "O painel está iniciando ou reiniciando. Tente novamente em instantes."),
     500: ("Erro interno", "Algo deu errado do nosso lado. Tente novamente em instantes."),
 }
 _DEFAULT_ERROR_TEXT = ("Não foi possível concluir", "Não foi possível concluir a solicitação.")
@@ -95,9 +96,16 @@ class PanelResponseMixin:
         """Os usuários banidos do pool (E5); ``None`` sem pool (testes do painel sozinho)."""
         return user_bans_of(self.application.settings.get("pool"))
 
+    def sessions_unavailable(self) -> bool:
+        """Antes do ``ready`` do store (carga da subida), no desligamento (``closing``) ou com a lista de banidos fora: as rotas
+        de sessão respondem 503."""
+        return not sessions_available(self.application.settings["session_store"], self.user_bans)
+
     @property
     def current_session(self) -> Optional[Session]:
         if not hasattr(self, "_current_session"):
+            if self.sessions_unavailable():
+                raise tornado.web.HTTPError(503)  # nunca "deslogado": o cookie fica e vale depois da carga
             store: SessionStore = self.application.settings["session_store"]
             session = store.get(self.session_id)
             bans = self.user_bans
@@ -114,7 +122,8 @@ class PanelResponseMixin:
 
     def get_template_namespace(self) -> dict[str, Any]:
         namespace = super().get_template_namespace()
-        user = self.current_session.user if self.current_session else None
+        session = None if self.sessions_unavailable() else self.current_session  # a página de erro 503 sai sem usuário
+        user = session.user if session else None
         # ``_`` (I-13): devolve ``str`` já traduzido; nos templates só em texto ou atributo entre aspas.
         translator = panel_translator(self.application.settings.get("pool"))
         namespace.update(
@@ -184,6 +193,10 @@ class PanelHandler(PanelResponseMixin, tornado.web.RequestHandler):
     """Handler base das páginas HTML do painel."""
 
     def render_page(self, template_name: str, **context: Any) -> None:
+        if (
+            self.sessions_unavailable()
+        ):  # página de sessão opcional (início) também: 503, nunca "deslogado" (T-PZ-SESS §3)
+            raise tornado.web.HTTPError(503)
         self.set_header("Cache-Control", "no-store")
         self.render(template_name, **context)
 

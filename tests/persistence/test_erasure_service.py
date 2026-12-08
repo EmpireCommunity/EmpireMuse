@@ -606,7 +606,7 @@ async def test_falha_ao_destruir_sessoes_do_painel_vira_partial(mundo, falha_na_
     chamadas = []
 
     class LojaQueFalha:
-        def destroy_user(self, user_id):
+        async def revoke_user(self, user_id):
             chamadas.append(user_id)
             if len(chamadas) == falha_na_chamada:
                 raise RuntimeError("loja")
@@ -620,7 +620,8 @@ async def test_falha_ao_destruir_sessoes_do_painel_vira_partial(mundo, falha_na_
 
 
 @pytest.mark.regression
-def test_sessoes_destruidas_contam_mesmo_quando_um_ouvinte_de_limpeza_falha(mundo):
+@pytest.mark.asyncio
+async def test_sessoes_destruidas_contam_mesmo_quando_um_ouvinte_de_limpeza_falha(mundo):
     """Backlog "Erasure exc.destroyed": as sessões que caíram antes de um ouvinte falhar contam no relatório (limpeza parcial)."""
     from empiremuse.rules.user_cleanup import UserCleanupError
 
@@ -628,15 +629,15 @@ def test_sessoes_destruidas_contam_mesmo_quando_um_ouvinte_de_limpeza_falha(mund
         def __init__(self, falha):
             self.falha = falha
 
-        def destroy_user(self, user_id):
+        async def revoke_user(self, user_id):
             if self.falha:
                 raise UserCleanupError(3, 1)  # 3 sessões destruídas, 1 ouvinte falhou
             return 3
 
     mundo.pool.panel_sessions = Loja(falha=False)
-    inteira = mundo.service._close_connections(ALVO)
+    inteira = await mundo.service._close_connections(ALVO)
     mundo.pool.panel_sessions = Loja(falha=True)
-    parcial = mundo.service._close_connections(ALVO)
+    parcial = await mundo.service._close_connections(ALVO)
 
     assert inteira.ok is True and parcial.ok is False
     assert parcial.count == inteira.count  # as 3 sessões aparecem nos dois casos

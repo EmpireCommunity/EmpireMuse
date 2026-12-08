@@ -17,3 +17,4 @@ Para propor uma nova decisão técnica ou arquitetural, copie o modelo base [`00
 | [0004](0004-auto-update-proxy.md) | Auto-update Docker por proxy de cliente com modelo fixo | Aceito | 2026-10-27 |
 | [0005](0005-logs-stdlib.md) | Log centralizado com a biblioteca padrão, redator único e agregador de repetidos | Aceito | 2026-10-27 |
 | [0006](0006-painel-externo-e-generico.md) | Painel externo substitui o genérico somente no modo externo | Aceito | 2026-11-11 |
+| [0007](0007-filtro-de-saida-nftables.md) | Filtro de saída no kernel (nftables por uid) para o bot e o Lavalink | Aceito | 2026-12-02 |

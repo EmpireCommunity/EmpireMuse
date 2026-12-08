@@ -72,7 +72,9 @@ class ServersBase(LoginBase):
         self.pool = self.world.pool
         raw = self.world.raw if self.raw_override is None else self.raw_override
         self.fake = make_fake_oauth(settings, guilds=raw)
-        app = panel.build_panel_app(self.pool, settings, oauth_client=self.fake, clock=self.clock)
+        app = panel.build_panel_app(
+            self.pool, settings, oauth_client=self.fake, clock=self.clock, session_clock=self.clock
+        )
         return panel.make_router(tornado.web.Application([]), app)
 
     def logged_in(self):

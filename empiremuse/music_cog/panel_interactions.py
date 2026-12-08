@@ -153,7 +153,9 @@ class PanelInteractionsMixin:
             if not chosen:
                 await interaction.edit_original_message(content=tr("player.panel.genre.none"))
                 return
-            view = GuildPlaylistSelect(interaction.author, self.bot, chosen, timeout=PROMPT_TIMEOUT)
+            view = GuildPlaylistSelect(
+                interaction.author, self.bot, chosen, timeout=PROMPT_TIMEOUT, guild_id=interaction.guild_id
+            )
             await interaction.edit_original_message(
                 content=fit(tr("player.panel.genre.prompt", genre=genre), 1900), view=view
             )

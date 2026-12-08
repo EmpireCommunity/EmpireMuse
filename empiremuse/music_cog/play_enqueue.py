@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Union
 
 import aiohttp
 import disnake
+import yarl
 from yt_dlp import YoutubeDL
 
 from empiremuse import paths
@@ -511,7 +512,11 @@ class PlayEnqueueMixin:
 
             if not await bot.is_owner(inter.author):
                 try:
-                    async with bot.session.get((oembed_url := f"https://www.youtube.com/oembed?url={q}")) as r:
+                    # o yarl codifica a URL do usuário num único parâmetro; sem seguir redirect (só o host do YouTube responde)
+                    oembed_url = yarl.URL.build(
+                        scheme="https", host="www.youtube.com", path="/oembed", query={"url": q}
+                    )
+                    async with bot.session.get(oembed_url, allow_redirects=False) as r:
                         try:
                             playlist_data = await r.json()
                         except Exception:

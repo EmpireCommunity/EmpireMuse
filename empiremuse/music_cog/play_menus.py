@@ -298,7 +298,9 @@ class PlayMenusMixin:
             menu = "guild_favs"
 
             # as 25 primeiras por ordem; o valor "> pin: <nome>" é resolvido de novo no store ao tocar
-            for playlist, option in zip(playlists, select_options(self.bot, playlists, limit=SELECT_CAPACITY)):
+            for playlist, option in zip(
+                playlists, select_options(self.bot, playlists, limit=SELECT_CAPACITY, guild_id=guild.id)
+            ):
                 option.value = f"> pin: {playlist.name}"
                 fav_opts.append({"url": playlist.url, "option": option})
 
@@ -393,7 +395,7 @@ class PlayMenusMixin:
                     )  # relida: pode ter esvaziado desde que o menu foi montado
                     if not playlists:
                         raise GenericError(await guild_text(bot, guild, "legacy.menu.no_pinned_links"))
-                    view = GuildPlaylistSelect(inter.author, bot, playlists)
+                    view = GuildPlaylistSelect(inter.author, bot, playlists, guild_id=guild.id)
                 else:
                     view = SelectInteraction(user=inter.author, timeout=75, opts=[i["option"] for i in fav_opts])
 

@@ -226,7 +226,7 @@ class ErasureService:
         try:
             self.tombstones.mark(user_id)  # passo 1: antes de qualquer outro
             snapshot = await self._snapshot(user_id)
-            memory = self._clear_memory(user_id)
+            memory = await self._clear_memory(user_id)
             step3 = {store.key: await self._erase_store(store, user_id) for store in STORES}
             step3[SAVED_QUEUE_KEY] = await self._erase_queue(user_id)
             results = {store.key: await self._verify_store(store, user_id, step3[store.key]) for store in STORES}
@@ -235,7 +235,9 @@ class ErasureService:
                 results[USERS.key] = StoreResult(results[USERS.key].count, ok=False)
             self.tombstones.mark(user_id)  # passo 5: ``erased_at`` passa a ser o FIM da exclusão
             self._clear_caches(user_id)
-            late = self._close_connections(user_id)  # RPC e sessões do painel de novo (uma criada durante a execução)
+            late = await self._close_connections(
+                user_id
+            )  # RPC e sessões do painel de novo (uma criada durante a execução)
             results[MEMORY_KEY] = StoreResult(memory.count + late.count, memory.ok and late.ok)
             return snapshot, build_report(results)
         except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log; ``erase_user`` nunca levanta por erro inesperado
@@ -258,21 +260,22 @@ class ErasureService:
             return _Snapshot(salt, {}, ok=False)
         return _Snapshot(salt, fingerprint(user_id, doc, salt) if doc else {})
 
-    def _clear_memory(self, user_id: int) -> StoreResult:
-        """Passo 2: caches do processo, conexão RPC e sessões do painel. Nunca levanta."""
+    async def _clear_memory(self, user_id: int) -> StoreResult:
+        """Passo 2: caches do processo, conexão RPC e sessões do painel (memória e banco). Nunca levanta."""
         popped = sum(
             int(cache.pop(user_id, None) is not None)
             for cache in (self.pool.lastfm_sessions, self.pool.user_prefix_cache)
         )
-        closed = self._close_connections(user_id)
+        closed = await self._close_connections(user_id)
         return StoreResult(popped + closed.count, closed.ok)
 
-    def _close_connections(self, user_id: int) -> StoreResult:
-        """Fecha a conexão RPC e destrói as sessões do painel do membro. Nunca levanta; uma falha vira ``ok=False``."""
+    async def _close_connections(self, user_id: int) -> StoreResult:
+        """Fecha a conexão RPC e revoga as sessões do painel do membro (memória e banco, C2). Nunca levanta; uma falha vira
+        ``ok=False`` (o delete das sessões guardadas que não se confirma também: apagamento parcial)."""
         count, ok = 0, True
-        for close in (self._rpc_closer, self._destroy_panel_sessions):
+        for close in (self._close_rpc_counted, self._destroy_panel_sessions):
             try:
-                count += int(close(user_id))
+                count += int(await close(user_id))
             except (
                 UserCleanupError
             ) as exc:  # as sessões caíram (contam); só um ouvinte de limpeza falhou: limpeza parcial
@@ -284,11 +287,14 @@ class ErasureService:
                 ok = False
         return StoreResult(count, ok)
 
-    def _destroy_panel_sessions(self, user_id: int) -> int:
+    async def _close_rpc_counted(self, user_id: int) -> int:
+        return int(self._rpc_closer(user_id))
+
+    async def _destroy_panel_sessions(self, user_id: int) -> int:
         store = getattr(self.pool, "panel_sessions", None)
         if store is None:
             return 0
-        return int(store.destroy_user(str(user_id)))
+        return int(await store.revoke_user(str(user_id)))
 
     def _clear_caches(self, user_id: int) -> None:
         """Passo 5 (e passada 2): de novo os caches que quem leu antes pode ter enchido (o RPC e as sessões ficam em ``_close_connections``)."""

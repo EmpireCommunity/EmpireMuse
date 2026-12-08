@@ -9,6 +9,9 @@ Em ordem, e qualquer falha é ``CoverError(code)`` com um código estável (nunc
 4. Conector com os endereços fixados (``PinnedResolver``), sem cache de DNS, uma conexão, fechada no fim; sem proxy do ambiente,
    sem cookie, TLS conferido; sem redirecionamento (3xx = falha).
 5. Corpo sem compressão (``Accept-Encoding: identity``), contado em pedaços até 2 MiB; só status 200; 5 s no total.
+
+O mesmo núcleo serve o metadado do ícone de playlist (``utils/music/playlist_cover_source``): ``max_bytes``, ``accept`` e
+``content_types`` mudam por instância; o resto (hosts, IP fixado, sem redirect, sem proxy nem cookie, prazo) é o mesmo.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from empiremuse.version import image_version
 
 Resolve = Callable[[str, int], Awaitable[Sequence[str]]]
 HTTPS_PORT = 443
+IMAGE_ACCEPT = "image/jpeg,image/png,image/webp"
 
 
 class CoverError(Exception):
@@ -88,8 +92,12 @@ class CoverFetcher:
         resolve_timeout: float = COVER_RESOLVE_TIMEOUT_S,
         scheme: Optional[str] = None,
         port: Optional[int] = None,
+        max_bytes: int = COVER_MAX_BYTES,
+        accept: str = IMAGE_ACCEPT,
+        content_types: Optional[frozenset[str]] = None,
     ) -> None:
         self._hosts = hosts
+        self._max_bytes, self._accept, self._content_types = max_bytes, accept, content_types
         self._resolve, self._public, self._resolve_timeout = resolve, public, resolve_timeout
         self._scheme, self._port = scheme, port
 
@@ -115,7 +123,7 @@ class CoverFetcher:
         headers = {
             "User-Agent": f"EmpireMuse/{image_version() or 'dev'}",
             "Accept-Encoding": "identity",
-            "Accept": "image/jpeg,image/png,image/webp",
+            "Accept": self._accept,
         }
         async with aiohttp.ClientSession(
             connector=connector,
@@ -126,22 +134,32 @@ class CoverFetcher:
             timeout=aiohttp.ClientTimeout(total=COVER_TOTAL_TIMEOUT_S, connect=COVER_CONNECT_TIMEOUT_S),
         ) as session:
             async with session.get(target, allow_redirects=False) as response:
-                return await _read_body(response)
+                return await _read_body(response, self._max_bytes, self._content_types)
 
 
-async def _read_body(response: aiohttp.ClientResponse) -> bytes:
+def _media_type(response: aiohttp.ClientResponse) -> str:
+    return response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+
+
+async def _read_body(
+    response: aiohttp.ClientResponse,
+    max_bytes: int = COVER_MAX_BYTES,
+    content_types: Optional[frozenset[str]] = None,
+) -> bytes:
     if 300 <= response.status < 400:
         raise CoverError("redirect")
     if response.status != 200:
         raise CoverError("status")
     if response.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
         raise CoverError("encoding")
+    if content_types is not None and _media_type(response) not in content_types:
+        raise CoverError("format")
     declared = response.headers.get("Content-Length", "")
-    if declared.isdecimal() and int(declared) > COVER_MAX_BYTES:
+    if declared.isdecimal() and int(declared) > max_bytes:
         raise CoverError("size")
     body = bytearray()
     async for chunk in response.content.iter_chunked(COVER_READ_CHUNK):
         body += chunk
-        if len(body) > COVER_MAX_BYTES:  # o cabeçalho pode mentir ou faltar: conta o que chega
+        if len(body) > max_bytes:  # o cabeçalho pode mentir ou faltar: conta o que chega
             raise CoverError("size")
     return bytes(body)

@@ -188,6 +188,8 @@ class AccountBase(SettingsBase):
         self.pool, self.db = self.world.pool, self.world.db
         self.events = self.world.journal
         self.fake = make_fake_oauth(settings, guilds=self.world.raw)
-        app = panel.build_panel_app(self.pool, settings, oauth_client=self.fake, clock=self.clock)
+        app = panel.build_panel_app(
+            self.pool, settings, oauth_client=self.fake, clock=self.clock, session_clock=self.clock
+        )
         self.panel_app = app
         return panel.make_router(tornado.web.Application([]), app)

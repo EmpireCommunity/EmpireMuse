@@ -90,7 +90,7 @@ def make_fake_oauth(settings, *, user=None, guilds=None, fail_at=None, token=ACC
 def build_app(settings_config: dict, clock, fake):
     panel = require("empiremuse.panel")
     settings = load_settings(settings_config)
-    return settings, panel.build_panel_app(fake_pool(), settings, oauth_client=fake, clock=clock)
+    return settings, panel.build_panel_app(fake_pool(), settings, oauth_client=fake, clock=clock, session_clock=clock)
 
 
 class Browser:
