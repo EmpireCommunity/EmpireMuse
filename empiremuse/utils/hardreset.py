@@ -59,6 +59,9 @@ def _forget_memory(pool: BotPool) -> None:
     pool.servers.forget_all()
     pool.user_prefix_cache.clear()
     pool.guild_prefix_cache.clear()
+    sessions = getattr(pool, "panel_sessions", None)
+    if sessions is not None:  # sessões do painel e da API: memória e coleção (ou arquivo local) saem juntas
+        sessions.forget_all()
 
 
 async def hard_reset(pool: BotPool, *, author_id: int, now: datetime | None = None) -> HardResetReport:

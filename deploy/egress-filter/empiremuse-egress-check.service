@@ -1,0 +1,30 @@
+# Vigia do filtro de saída (falha ABERTA): a cada minuto exige DUAS coisas da tabela VIVA (check-egress-filter.py --compare-snapshot --enforce): ser IGUAL ao retrato que a
+# unit do filtro gravou depois de validá-la E passar de novo na validação em mundo fechado no modo que RECUSA. Qualquer falha, ou retrato ausente, conta; depois de 2 falhas
+# CONSECUTIVAS (1 a 2 minutos: a primeira execução em até 60 s e a segunda 60 s depois) o OnFailure= para o bot e registra o alerta. Só a igualdade não bastaria: um reload para o modo observação regravaria o retrato e o vigia o aprovaria.
+# Por isso, para voltar ao modo observação, DESLIGUE ANTES este timer (`systemctl disable --now empiremuse-egress-check.timer`) e religue depois de enforçar de novo.
+# Contadores andando e os elementos dinâmicos de seen4/seen6 NÃO são diferença; qualquer outra mudança na tabela é. Mudar PORT, SERVER_PORT ou RADIO_RELAY_PORT é deriva de
+# configuração, não falha aberta: o ExecStartPre do bot a barra no próximo início. Se o estado de falhas não puder ser gravado, o vigia age na primeira falha.
+# Para trocar as regras de propósito use `systemctl reload empiremuse-egress-filter`: ele valida e grava o retrato novo. Alterar a tabela por fora (nft -f) é visto como falha.
+[Unit]
+Description=Confere o filtro de saída do EmpireMuse (tabela igual ao retrato aprovado)
+OnFailure=empiremuse-egress-alert.service
+
+[Service]
+Type=oneshot
+# O contador de falhas consecutivas vive no diretório de runtime desta unit (preservado entre as execuções do timer).
+Environment=EGRESS_UID=10001
+EnvironmentFile=-/etc/empiremuse/egress/check.env
+RuntimeDirectory=empiremuse-egress-watch
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --compare-snapshot /run/empiremuse-egress-filter/retrato.json --enforce --uid $EGRESS_UID --state /run/empiremuse-egress-watch/falhas --failures-to-fail 2
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateDevices=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native

@@ -240,6 +240,17 @@ class OpenApiContractTest(ApiTestCase):
         self.expect("DELETE", SESSION, self.api("DELETE", "/session", session=token), 204)
         self.expect("DELETE", SESSION, self.api("DELETE", "/session", session=token), 401, "session_expired")
 
+    def test_get_session_nao_pronto(self):
+        token = self.new_session(USER_ID)
+        self.pool.user_bans = lista(carregada=False)  # mesma regra do store antes do ``ready`` (T-PZ-SESS)
+        self.expect("GET", SESSION, self.api("GET", "/session", session=token), 503, "bot_unavailable")
+
+    def test_delete_session_nao_pronto(self):
+        token = self.new_session(USER_ID)
+        self.pool.user_bans = lista(carregada=False)
+        self.expect("DELETE", SESSION, self.api("DELETE", "/session", session="curto"), 503, "bot_unavailable")
+        self.expect("DELETE", SESSION, self.api("DELETE", "/session", session=token), 204)  # C5: o logout vale
+
     def test_delete_session_erro_inesperado_e_limite_de_escrita(self):
         token = self.new_session(USER_ID)
         with patch.object(self.store, "destroy_api", side_effect=FAILURE):

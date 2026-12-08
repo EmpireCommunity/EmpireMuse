@@ -2,7 +2,7 @@
 
 import pytest
 
-from empiremuse.rules.client_ip import client_ip_from_headers
+from empiremuse.rules.client_ip import client_ip_from_headers, proxy_header_ignored_from_private_peer
 
 pytestmark = pytest.mark.regression
 
@@ -64,16 +64,21 @@ SO_A_REDE_X = parse_trusted_proxy_cidrs("198.51.100.0/24, 2001:db8:abcd::/48")[0
     ("par", "cabecalho", "esperado"),
     [
         ("172.18.0.2", "203.0.113.7", "203.0.113.7"),  # Traefik na rede privada do compose
-        ("10.0.0.5", "2001:db8::7", "2001:db8::7"),
+        ("172.17.0.1", "2001:db8::7", "2001:db8::7"),  # gateway do Docker de uma porta publicada no loopback
         ("127.0.0.1", "203.0.113.7", "203.0.113.7"),
         ("::1", "203.0.113.7", "203.0.113.7"),
-        ("fd00::2", "203.0.113.7", "203.0.113.7"),
-        ("::ffff:10.0.0.2", "203.0.113.7", "203.0.113.7"),  # IPv4 mapeado em IPv6 é o mesmo par
+        ("::ffff:172.18.0.2", "203.0.113.7", "203.0.113.7"),  # IPv4 mapeado em IPv6 é o mesmo par
+        ("10.0.0.5", "198.51.100.1", "10.0.0.5"),  # fora do padrão mínimo: o proxy dessas redes precisa ser listado
+        ("192.168.1.5", "198.51.100.1", "192.168.1.5"),
+        ("fd00::2", "198.51.100.1", "fd00::2"),
         ("172.18.0.2", "lixo", BORDA),  # par confiável, cabeçalho malformado: vale o IP já resolvido
         ("172.18.0.2", None, BORDA),
         ("203.0.113.9", "198.51.100.1", "203.0.113.9"),  # par público forjando o cabeçalho: vale o par
         ("2001:db8::9", "198.51.100.1", "2001:db8::9"),
         ("172.32.0.1", "198.51.100.1", "172.32.0.1"),  # logo fora de 172.16.0.0/12
+        ("172.15.255.255", "198.51.100.1", "172.15.255.255"),  # limite inferior: logo abaixo do /12
+        ("172.16.0.0", "203.0.113.7", "203.0.113.7"),  # primeiro endereço do /12
+        ("172.31.255.255", "203.0.113.7", "203.0.113.7"),  # último endereço do /12
         ("::ffff:203.0.113.9", "198.51.100.1", "203.0.113.9"),  # mapeado vira IPv4
         ("fe80::1%eth0", "198.51.100.1", "fe80::1"),  # sem escopo
         (None, "198.51.100.1", UNKNOWN_PEER),  # sem par legível: nunca o fallback, que já carrega o cabeçalho
@@ -113,9 +118,9 @@ def test_lista_configurada_substitui_o_padrao(par, confiavel) -> None:
 @pytest.mark.parametrize(
     ("bruto", "redes", "avisos"),
     [
-        (None, 6, 0),
-        ("", 6, 0),
-        (" , ,", 6, 0),
+        (None, 3, 0),
+        ("", 3, 0),
+        (" , ,", 3, 0),
         ("198.51.100.0/24, 10.0.0.0/8", 2, 0),
         ("198.51.100.0/24, lixo, 300.1.1.1/8", 1, 1),  # inválida ignorada, com aviso
         ("10.0.0.5/8", 1, 1),  # bits de host: vale a rede, com aviso
@@ -152,3 +157,35 @@ def test_painel_le_as_redes_confiaveis_e_repassa_os_avisos_sem_citar_o_valor(cap
     assert (
         PanelSettings(enabled=False).trusted_proxy_networks == PADRAO
     )  # vazio = padrão em todo lugar; () só se configurado
+
+
+# ----- aviso do proxy legítimo fora da lista: só par privado não confiável que manda o cabeçalho -----
+
+
+@pytest.mark.parametrize(
+    ("par", "cabecalhos", "avisa"),
+    [
+        ("10.0.0.5", {"CF-Connecting-IP": "203.0.113.7"}, True),  # o proxy esquecido
+        ("192.168.1.5", {"X-Forwarded-For": "203.0.113.7"}, True),
+        ("10.0.0.5", {"X-Real-IP": "203.0.113.7"}, True),
+        ("100.64.0.1", {"CF-Connecting-IP": "203.0.113.7"}, True),  # CGNAT/Tailscale
+        ("100.127.255.255", {"X-Forwarded-For": "203.0.113.7"}, True),
+        ("100.128.0.1", {"CF-Connecting-IP": "203.0.113.7"}, False),  # logo fora do 100.64.0.0/10
+        ("fd00::2", {"CF-Connecting-IP": "203.0.113.7"}, True),
+        ("::ffff:10.0.0.5", {"CF-Connecting-IP": "203.0.113.7"}, True),  # IPv4 mapeado vale como o IPv4
+        ("::ffff:172.18.0.2", {"CF-Connecting-IP": "203.0.113.7"}, False),  # mapeado e confiável
+        ("10.0.0.5", {}, False),  # sem cabeçalho de proxy
+        ("172.18.0.2", {"CF-Connecting-IP": "203.0.113.7"}, False),  # confiável: o cabeçalho vale, nada a avisar
+        ("203.0.113.9", {"CF-Connecting-IP": "198.51.100.1"}, False),  # cliente público direto: só ignorado
+        (
+            "::1",
+            {"CF-Connecting-IP": "203.0.113.7"},
+            False,
+        ),  # (loopback é confiável no padrão; aqui com lista que o exclui)
+        (None, {"CF-Connecting-IP": "203.0.113.7"}, False),
+    ],
+)
+def test_aviso_so_para_par_privado_nao_confiavel_que_manda_cabecalho_de_proxy(par, cabecalhos, avisa) -> None:
+    redes = SO_A_REDE_X if par == "::1" else PADRAO
+
+    assert proxy_header_ignored_from_private_peer(cabecalhos, par, redes) is avisa

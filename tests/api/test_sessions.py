@@ -280,7 +280,9 @@ class SharedStoreTest(ApiTestCase):
         from empiremuse.panel.settings import load_panel_settings
         from tests.panel.helpers import local_config
 
-        generico = build_panel_app(self.pool, load_panel_settings(local_config()), clock=self.clock)
+        generico = build_panel_app(
+            self.pool, load_panel_settings(local_config()), clock=self.clock, session_clock=self.clock
+        )
 
         assert generico.settings["session_store"] is self.store
         assert generico.settings["task_runner"] is self.pool.panel_tasks
@@ -290,7 +292,9 @@ class SharedStoreTest(ApiTestCase):
         from empiremuse.panel.settings import load_panel_settings
         from tests.panel.helpers import local_config
 
-        generico = build_panel_app(self.pool, load_panel_settings(local_config()), clock=self.clock)
+        generico = build_panel_app(
+            self.pool, load_panel_settings(local_config()), clock=self.clock, session_clock=self.clock
+        )
 
         assert generico.settings["settings_service"] is self.ctx.settings_service is self.pool.panel_forms
         assert generico.settings["account_service"] is self.ctx.account_service is self.pool.panel_accounts

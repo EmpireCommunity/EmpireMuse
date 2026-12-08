@@ -2,6 +2,8 @@
 
 Qual arquivo usar para cada tipo de implantação. Os guias em [`docs/guides/`](../docs/guides/) trazem o passo a passo.
 
+> **Filtro de saída (host-run):** [`egress-filter/`](egress-filter/README.md) traz as regras nftables que impedem o bot e o Lavalink de alcançar destinos internos (S-33). Fase 1: só o repositório e a prova em CI; a instalação em produção tem passos e rollback no README dele.
+
 ## Qual arquivo usar
 
 | Quero rodar… | Arquivo | Comando ou uso | Auto-update (`update`) | Guia |

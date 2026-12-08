@@ -1,0 +1,57 @@
+# Filtro de saída do bot (S-33): carrega a tabela nftables inet empiremuse_egress antes do bot e a mantém enquanto o bot roda.
+# Instalação (produção: só com o OK do dono, ver README.md): copie este arquivo para /etc/systemd/system/, os .nft para /etc/empiremuse/egress/
+# e check-egress-filter.py para /usr/local/sbin/ (root, 0755). O bot (unit transient empiremuse-host) declara Requires= e After= deste serviço
+# e um ExecStartPre=+ com o check-egress-filter.py: sem a tabela, ele não sobe (falha fechada, nunca aberta).
+# ATENÇÃO: com o Requires= do bot, `stop` deste serviço PARA o bot e `restart` o REINICIA. Para trocar as regras ou acrescentar uma porta use
+# `systemctl reload empiremuse-egress-filter` (atômico, não reinicia o bot). Ordem do rollback: README.md.
+[Unit]
+Description=Filtro de saída do EmpireMuse (nftables, tabela inet empiremuse_egress)
+Documentation=file:///etc/empiremuse/egress/README.md
+Before=empiremuse-host.service
+DefaultDependencies=yes
+# O nftables.service do Debian começa o /etc/nftables.conf com `flush ruleset` e apagaria as tabelas do Docker e esta. Os dois não convivem:
+# mascare o nftables.service (`systemctl mask nftables.service`) e mantenha este Conflicts= como segunda barreira.
+Conflicts=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# uid e argumentos do check vêm de /etc/empiremuse/egress/check.env (os mesmos do vigia); o padrão do uid é o do bot em produção.
+Environment=EGRESS_UID=10001
+EnvironmentFile=-/etc/empiremuse/egress/check.env
+# Diretório de runtime do filtro (root, 0700): guarda o RETRATO da tabela aprovada, que o vigia compara a cada minuto. Existe enquanto a unit está ativa.
+RuntimeDirectory=empiremuse-egress-filter
+RuntimeDirectoryMode=0700
+# Valida a sintaxe antes de trocar a tabela; a carga e a recarga são atômicas (um único `nft -f`, que apaga e recria a tabela na mesma transação).
+ExecStartPre=/usr/sbin/nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
+ExecStart=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
+ExecReload=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
+# Depois de recarregar, valida a tabela nova (sem --enforce: a instalação começa em observação) e SÓ SE ela passar grava o novo retrato. Se a validação falhar, o reload
+# falha, a NOVA tabela já está ativa e o retrato antigo fica: o vigia vai notar a diferença e, em 1 a 2 minutos, parar o bot. Corrija o arquivo e recarregue de novo.
+ExecReload=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --uid $EGRESS_UID $EGRESS_CHECK_ARGS --write-snapshot /run/empiremuse-egress-filter/retrato.json
+# Valida a tabela recém-carregada (mundo fechado, com o uid e o env de /etc/empiremuse/egress/check.env) e grava o retrato aprovado. Sem --enforce: a instalação começa em modo observação.
+ExecStartPost=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --uid $EGRESS_UID $EGRESS_CHECK_ARGS --write-snapshot /run/empiremuse-egress-filter/retrato.json
+# Parar o serviço remove só a tabela própria (rollback); as regras do Docker não são tocadas.
+# O "-" ignora o erro (tabela já apagada à mão, no passo de emergência). O ExecStopPost também roda depois de um início que FALHOU (ex.: o check do ExecStartPost): nesse caso
+# a unit vai a failed, o systemd não roda o ExecStop e a tabela carregada pelo ExecStart ficaria; o ExecStopPost a remove (rollback correto também nesse caso).
+ExecStop=-/usr/sbin/nft delete table inet empiremuse_egress
+ExecStopPost=-/usr/sbin/nft delete table inet empiremuse_egress
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+# Sandbox. SEM PrivateTmp e com ProtectHome=read-only de propósito: o check do ExecStartPost lê o --env do bot, que em produção fica em /var/tmp; um /var/tmp
+# privado (ou /home escondido) tornaria o arquivo invisível, a unit falharia na instalação e, com o Requires=, o bot não subiria. Mesmo sandbox do vigia.
+# RestrictNamespaces e MemoryDenyWriteExecute: o Python do check roda bem com eles; se a instalação (modo observação) mostrar o contrário, retire-os e registre o motivo.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

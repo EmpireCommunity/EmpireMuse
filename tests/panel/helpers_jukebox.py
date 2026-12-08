@@ -218,7 +218,9 @@ class JukeboxBase(SettingsBase):
         self.monkeypatch.setitem(
             jukebox_channel._apply_jukebox_channel.__kwdefaults__, "send_idle_embed", self.world.fake_send_idle_embed
         )
-        app = panel.build_panel_app(self.pool, settings, oauth_client=self.fake, clock=self.clock)
+        app = panel.build_panel_app(
+            self.pool, settings, oauth_client=self.fake, clock=self.clock, session_clock=self.clock
+        )
         self.panel_app = app
         return panel.make_router(tornado.web.Application([]), app)
 

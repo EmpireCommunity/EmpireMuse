@@ -199,3 +199,14 @@ def test_pedido_antigo_nao_fecha_a_entrada_nova_da_mesma_chave_depois_do_apagame
     store.settle(new, OK)
 
     assert store.claim("1", "k1", "f").replay == OK
+
+
+def test_purge_all_descarta_respostas_e_pedidos_em_andamento_de_todos():
+    store = IdempotencyStore(Clock())
+    run(store, "1", "k1")
+    pending = store.claim("2", "k2", "f").ticket
+
+    store.purge_all()
+    store.settle(pending, OK)  # o pedido que fecha depois não guarda nada
+
+    assert store.claim("1", "k1", "f").replay is None and store.claim("2", "k2", "f").replay is None

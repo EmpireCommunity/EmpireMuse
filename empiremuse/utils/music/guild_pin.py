@@ -56,6 +56,7 @@ def build_guild_pin(
     *,
     placeholder_key: str = "player.idle.server_songs_placeholder",
     show_fixed: bool = True,
+    guild_id: int | None = None,
 ) -> disnake.ui.Select | None:
     """A divisão reserva ``pin_reserved(bot)`` vagas (ou as ``fixed_entries``, se forem mais) em toda página. ``show_fixed`` só decide se
     as entradas aparecem."""
@@ -67,7 +68,9 @@ def build_guild_pin(
         options.append(
             disnake.SelectOption(label=tr("jukebox.select.previous.label"), value=f"jb:page:{layout.previous}")
         )
-    for option in select_options(bot, tuple(playlists[layout.start : layout.stop]), limit=SELECT_CAPACITY):
+    for option in select_options(
+        bot, tuple(playlists[layout.start : layout.stop]), limit=SELECT_CAPACITY, guild_id=guild_id
+    ):
         option.value = f"pl:{option.value}"
         options.append(option)
     if layout.next:
@@ -100,7 +103,14 @@ async def load_guild_pin(
     A divisão das páginas vem de ``pin_reserved``."""
     fixed = await radio_entries(bot, tr, guild_id)
     return build_guild_pin(
-        bot, tr, await safe_list(bot, guild_id), page, fixed, placeholder_key=placeholder_key, show_fixed=radio
+        bot,
+        tr,
+        await safe_list(bot, guild_id),
+        page,
+        fixed,
+        placeholder_key=placeholder_key,
+        show_fixed=radio,
+        guild_id=guild_id,
     )
 
 
