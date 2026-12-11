@@ -26,6 +26,7 @@ from empiremuse.rules.i18n import Translator, fit
 from empiremuse.rules.jukebox_select import plan as page_plan
 from empiremuse.rules.skins import (
     CLASSIC_SKINS,
+    DEFAULT_RADIO_LOOK,
     FAMILY_CLASSIC,
     JUKEBOX_SKINS,
     RADIO_LOOK_ALIASES,
@@ -188,6 +189,14 @@ def _player_description(tr: Translator, value: str, default: str) -> str:
     return fit(" · ".join(parts), DESCRIPTION_MAX)
 
 
+def _radio_description(tr: Translator, entry: SkinEntry) -> str:
+    """A descrição da skin da rádio, com "Padrão" na frente na ``DEFAULT_RADIO_LOOK`` (como no select do player)."""
+    parts = [tr(entry.desc_key)]
+    if entry.id == DEFAULT_RADIO_LOOK:
+        parts.insert(0, tr("skin.default"))
+    return fit(" · ".join(parts), DESCRIPTION_MAX)
+
+
 def player_options(
     bot: Any, tr: Translator, ids: Sequence[str], current: str, default: str
 ) -> list[disnake.SelectOption]:
@@ -265,7 +274,7 @@ def radio_skin_options(bot: Any, tr: Translator, draft: Draft) -> list[disnake.S
             disnake.SelectOption(
                 label=fit(tr(entry.name_key), LABEL_MAX),
                 value=entry.id,
-                description=fit(tr(entry.desc_key), DESCRIPTION_MAX),
+                description=_radio_description(tr, entry),
                 emoji=_kind_emoji(bot, entry),
                 default=shown == entry.id,
             )

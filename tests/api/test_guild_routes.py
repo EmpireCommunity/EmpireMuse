@@ -139,6 +139,17 @@ class SettingsReadTest(DataApiCase):
                 assert all(form["key"] == key and len(form["version"]) == 16 for key, form in body["forms"].items())
                 assert_no_secret_keys(response)
 
+    def test_aparencia_traz_o_nome_de_cada_skin_oferecida_nos_dois_idiomas(self):
+        forms = body_of(self.call("GET", "/guilds/100/settings/appearance"))["forms"]
+
+        for key in ("skin_servidor", "skin_global"):
+            extras = forms[key]["extras"]
+            ids = [entry["id"] for entry in extras["skin_names"]]
+            assert ids == list(dict.fromkeys(extras["skins"] + extras["skins_estaticas"]))
+            for entry in extras["skin_names"]:
+                assert [n["locale"] for n in entry["names"]] == ["en-US", "pt-BR"]
+                assert all(n["name"] == entry["id"] for n in entry["names"])  # Clássica: o nome é o id, como no /skins
+
     def test_volume_sai_como_numero_e_nao_como_texto(self):
         values = body_of(self.call("GET", PLAYER))["forms"]["player"]["values"]
 
