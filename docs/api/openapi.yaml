@@ -175,7 +175,11 @@ paths:
         O **bot** troca o `code` com o `client_secret` (que nunca sai do bot), lê usuário e servidores, revoga o token do
         Discord e cria a sessão. O `redirect_uri` vem do ambiente do bot, nunca do corpo. O `session_token` aparece
         **só nesta resposta**; do outro lado o bot guarda apenas o SHA-256, preso à impressão da chave de serviço que o
-        criou. As sessões vivem em memória: reiniciar o bot dá `401 session_expired` e novo login.
+        criou. As sessões sobrevivem ao reinício do bot quando a persistência está ligada (`PANEL_SESSION_PERSIST`, padrão
+        ligada com `EXTERNAL_PANEL_SIGNING_SECRET`): o banco guarda só o hash do token, assinado com subchave própria; o tempo
+        fora do ar conta como ociosidade. Enquanto o bot restaura as sessões na subida, **toda rota de sessão** (esta
+        inclusive, com ou sem `X-EM-Session`) responde `503 bot_unavailable`, nunca `401`: o painel mantém o registro e
+        tenta de novo.
 
         **Reautenticação** (`reauth: true`, login recente): exige um `X-EM-Session` válido; o usuário do `code` tem de ser
         o da sessão (senão `403 reauth_user_mismatch` e nada muda). Nunca renova no lugar: o bot emite um token novo e
@@ -303,6 +307,7 @@ paths:
         Devolve usuário, servidores (pré-filtro: só onde o usuário é dono, administrador ou tem Gerenciar Servidor) e as
         datas, **sem** o `session_token`. A cada requisição o bot confere o banimento do usuário: banido perde todas as
         sessões e recebe `401 session_expired`. `expires_at` é o fim absoluto (TTL); a ociosidade pode encerrar antes.
+        Durante a restauração das sessões na subida, ou com a lista de banidos não carregada: `503 bot_unavailable`.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -329,13 +334,22 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
     delete:
       tags: [Sessão]
       operationId: deleteSession
       summary: Encerra a sessão atual (logout)
       description: |
         Repetir dá `401 session_expired`, que o painel ignora ao sair. A escrita gasta o balde de escrita do usuário
-        (20 por minuto).
+        (20 por minuto). O bot espera o delete no banco (com prazo) antes de responder.
+
+        **Antes de o bot ficar pronto** (restauração das sessões na subida, ou lista de banidos não carregada): com chave
+        válida e token de formato válido, o logout vale assim mesmo e responde `204` (o token não volta na restauração);
+        token ausente ou fora do formato dá `503 bot_unavailable`.
+
+        **No desligamento do bot** o logout **não** vale: responde `503 bot_unavailable` (a revogação não chegaria mais ao
+        banco); o painel tenta de novo depois do reinício.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -358,6 +372,8 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
   /api/v1/account:
     get:
       tags:
@@ -2893,7 +2909,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorBotUnavailable"
     NotReady:
-      description: O bot ainda não está pronto (bots não subiram, lista de banidos não carregada); tente de novo.
+      description: |
+        O bot ainda não está pronto (bots não subiram, lista de banidos não carregada, sessões sendo restauradas na subida) ou
+        está desligando; tente de novo. Nunca é motivo para esquecer a sessão do usuário.
       headers:
         Cache-Control:
           $ref: "#/components/headers/CacheControl"
@@ -3406,6 +3424,37 @@ components:
           type: array
           items:
             type: string
+        skin_names:
+          type: array
+          description: >-
+            Aditivo: o nome de exibição de cada id de `skins` e `skins_estaticas` (uma entrada por id, sem repetir), em
+            `en-US` e `pt-BR`, os mesmos do `/skins`. As skins do EmpireMuse têm nome do catálogo; as Clássicas repetem o id.
+            Só para exibir: o valor enviado na escrita continua o `id`. Um cliente que não conhece o campo segue usando o id.
+          items:
+            $ref: "#/components/schemas/SkinName"
+    SkinName:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - names
+      properties:
+        id:
+          type: string
+        names:
+          type: array
+          description: Um nome por idioma (hoje `en-US` e `pt-BR`, nessa ordem); um idioma novo entra como mais um item.
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - locale
+              - name
+            properties:
+              locale:
+                type: string
+              name:
+                type: string
     Playlist:
       type: object
       additionalProperties: false

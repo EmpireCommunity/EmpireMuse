@@ -29,7 +29,7 @@ from empiremuse.utils.branding import asset_url
 from empiremuse.utils.music import card_facts
 from empiremuse.utils.music.skins.muse.muse_jukebox import NO_COVER_ASSET, Thumb
 from empiremuse.utils.render import disc_only
-from empiremuse.utils.render.disc_only import Disc, DiscImages, disc_service
+from empiremuse.utils.render.disc_only import Disc, DiscImages, cached_images, disc_service
 from empiremuse.utils.safe_error import safe_error
 
 logger = logging.getLogger(__name__)
@@ -225,13 +225,10 @@ async def render(
 
 
 def _hides_details(player: Any) -> bool:
-    """O player esconde os detalhes (call privada)? Sem conseguir saber, esconde (falha fechada)."""
-    try:
-        from empiremuse.utils.jukebox_panel import player_hides_details
+    """O player esconde os detalhes (call privada)? Sem conseguir saber, esconde (falha fechada, com o aviso limitado)."""
+    from empiremuse.utils.jukebox_panel import player_hides_or_unknown
 
-        return bool(player_hides_details(player))
-    except Exception:  # noqa: BLE001
-        return True
+    return bool(player_hides_or_unknown(player))
 
 
 def _fail_closed(player: Any, skin: Any) -> Optional[tuple[Picked, dict]]:
@@ -253,8 +250,7 @@ def _fail_closed(player: Any, skin: Any) -> Optional[tuple[Picked, dict]]:
 
 
 def disc_cached(key: Optional[str]) -> Optional[DiscImages]:
-    service = disc_only._SERVICE
-    return service.cache.get(key) if service is not None and key else None
+    return cached_images(key)
 
 
 def _thumb_alt(data: dict) -> str:

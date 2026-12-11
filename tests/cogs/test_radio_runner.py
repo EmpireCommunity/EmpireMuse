@@ -29,6 +29,8 @@ class FakePorts:
         self.stops = 0
         self.stopped_for_good = 0  # paradas de verdade (desligada), não as de pausa ou reconexão
         self.stop_error: Exception | None = None  # fechar o fluxo falha (o _release da ao vivo revoga o token)
+        self.stopped_error: Exception | None = None  # cancelar o redesenho pendente falha
+        self.off_error: Exception | None = None  # registrar a perda do direito falha (a store fora)
         self.offs: list[Allowed] = []
         self.durations = list(durations)
         self.in_flight = 0
@@ -109,6 +111,8 @@ class FakePorts:
 
     def radio_stopped(self):
         self.stopped_for_good += 1
+        if self.stopped_error is not None:
+            raise self.stopped_error
 
     def listeners(self):
         return self.listeners_n
@@ -118,6 +122,8 @@ class FakePorts:
 
     async def turn_off(self, reason):
         self.offs.append(reason)
+        if self.off_error is not None:
+            raise self.off_error
 
     def durations_ms(self):
         return self.durations
@@ -159,15 +165,65 @@ class TestStart:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("way", ["stop", "shutdown"])
-    async def test_a_failing_stream_close_still_cancels_the_pending_redraw(self, way):
-        runner, ports, _ = make()
+    @pytest.mark.parametrize(
+        ("port", "message"),
+        [
+            ("stop_error", "Fluxo da rádio não fechou ao desligar (RuntimeError)"),
+            ("stopped_error", "Redesenho da rádio não cancelado ao desligar (RuntimeError)"),
+        ],
+    )
+    @pytest.mark.regression
+    async def test_a_failing_port_on_halt_still_reaches_off_and_logs_only_the_type(self, way, port, message, caplog):
+        runner, ports, states = make()
         await runner.start()
-        ports.stop_error = RuntimeError("relay")
+        setattr(ports, port, RuntimeError("segredo-do-relay"))
 
-        with pytest.raises(RuntimeError):
-            await (runner.stop() if way == "stop" else runner._shutdown(Allowed.NO_PREMIUM))
+        await (runner.stop() if way == "stop" else runner._shutdown(Allowed.NO_PREMIUM))
 
         assert ports.stopped_for_good == 1
+        assert runner.phase is Phase.OFF and states[-1] is None
+        assert ports.offs == ([] if way == "stop" else [Allowed.NO_PREMIUM])
+        assert message in caplog.text and "segredo-do-relay" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    @pytest.mark.parametrize("off_error", [None, RuntimeError("segredo-da-store")])
+    async def test_a_shutdown_cancelled_while_closing_the_stream_still_records_the_lost_right(
+        self, off_error: Exception | None, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        runner, ports, states = make()
+        await runner.start()
+        ports.off_error = off_error
+        closing, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_stop() -> None:
+            closing.set()
+            await release.wait()
+
+        ports.stop_stream = slow_stop
+        task = asyncio.create_task(runner._shutdown(Allowed.NO_PREMIUM))
+        await closing.wait()
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert runner.phase is Phase.OFF and states[-1] is None
+        assert ports.offs == [Allowed.NO_PREMIUM]
+        failed = "Perda do direito da rádio não registrada ao cancelar (RuntimeError)"
+        assert (failed in caplog.text) is (off_error is not None) and "segredo-da-store" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    async def test_without_a_cancellation_a_failing_turn_off_still_propagates(self) -> None:
+        runner, ports, _ = make()
+        await runner.start()
+        ports.off_error = RuntimeError("store")
+
+        with pytest.raises(RuntimeError):
+            await runner._shutdown(Allowed.NO_PREMIUM)
+
+        assert runner.phase is Phase.OFF and ports.offs == [Allowed.NO_PREMIUM]
 
 
 class TestReconnectNow:

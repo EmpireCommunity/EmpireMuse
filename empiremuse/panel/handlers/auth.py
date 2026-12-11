@@ -45,6 +45,7 @@ _MSG_DISCORD = (
 )
 _MSG_RATE = ("Muitas tentativas", "Você tentou entrar muitas vezes seguidas. Aguarde um minuto e tente de novo.")
 _MSG_UNAVAILABLE = ("Login indisponível", "O login com Discord não está disponível no momento.")
+_MSG_RESTARTING = ("Painel reiniciando", "O painel está reiniciando. Saia de novo em instantes.")
 _MSG_BLOCKED = (  # D4: curto, sem motivo; o apagamento de dados segue pelo bot (D1)
     "Acesso indisponível",
     "Esta conta não pode usar o painel. Para apagar seus dados, use o comando /apagar_meus_dados no bot.",
@@ -84,9 +85,9 @@ class AuthHandler(PanelHandler):
         return self.application.settings["oauth_provider"]()
 
     def login_closed(self) -> bool:
-        """D2: com a lista de banidos ainda não carregada (banco fora no boot) o login fica fechado (503); o bot e o RPC seguem abertos."""
-        bans = self.user_bans
-        if bans is None or bans.loaded:
+        """D2: com a lista de banidos ainda não carregada (banco fora no boot) ou antes do ``ready`` do store (carga das sessões na
+        subida) o login fica fechado (503); o bot e o RPC seguem abertos."""
+        if not self.sessions_unavailable():
             return False
         self.render_error(503, *_MSG_UNAVAILABLE)
         return True
@@ -142,6 +143,9 @@ class CallbackHandler(AuthHandler):
         if identity is None:
             self.render_error(502, *_MSG_DISCORD)
             return
+        if self.sessions_unavailable():  # o desligamento começou durante a troca: o delete do cookie antigo se perderia
+            self.render_error(503, *_MSG_UNAVAILABLE)
+            return
         bans = self.user_bans
         # E5 (MJ-E3): sem ``await`` entre conferir e criar a sessão. ``PanelUser.id`` é texto; ``is_blocked`` converte. Sem isenção (D1).
         if bans is not None and bans.is_blocked(identity[0].id):
@@ -188,7 +192,12 @@ class CallbackHandler(AuthHandler):
 class LogoutHandler(AuthHandler):
     """Somente POST (o XSRF é exigido pelo Tornado antes de chegar aqui)."""
 
-    def post(self) -> None:
-        self.application.settings["session_store"].destroy(self.session_id)
+    async def post(self) -> None:
+        store = self.application.settings["session_store"]
+        if store.closing:  # o gravador parou: um logout aceito agora voltaria no reinício; 503 e o cookie fica
+            self.render_error(503, *_MSG_RESTARTING)
+            return
+        op = store.destroy(self.session_id)  # antes do ``ready`` o hash entra no conjunto pré-``ready`` (C5)
         self.clear_panel_cookie(SESSION_COOKIE)
+        await store.flush_revocations(op)  # espera o delete DESTE logout no banco (com prazo; a resposta não muda)
         self.redirect(INDEX_PATH)

@@ -13,7 +13,7 @@ from empiremuse.rules.skins import saved_player_skins
 from empiremuse.rules.voice_status import resolve_voice_status
 from empiremuse.utils.client import BotCore
 from empiremuse.utils.db import DBModel
-from empiremuse.utils.jukebox_panel import fetch_panel_message, player_hides_details, player_voice_channel
+from empiremuse.utils.jukebox_panel import fetch_panel_message, player_hides_or_unknown, player_voice_channel
 from empiremuse.utils.user_docs import change_user_doc
 from empiremuse.utils.music.skin_store import load_custom_skins
 from empiremuse.utils.music.models import (
@@ -40,7 +40,7 @@ class PlayerLifecycleMixin:
     def _schedule_privacy_rerender(self, player: LavalinkPlayer) -> None:
         """O player refresca a mensagem quando a visibilidade da call muda (D10).
 
-        Só age se a regra ``player_hides_details`` virou desde o último desenho; um redesenho já agendado vale por todos
+        Só age se a regra ``player_hides_or_unknown`` (a do sinal desenhado) virou desde o último desenho; um redesenho já agendado vale por todos
         os gatilhos seguintes (um por player) e o resultado é conferido de novo no fim da espera.
         """
         if player.is_closing or not self._privacy_flipped(player):
@@ -53,7 +53,8 @@ class PlayerLifecycleMixin:
     @staticmethod
     def _privacy_flipped(player: LavalinkPlayer) -> bool:
         rendered = getattr(player, "details_hidden_rendered", None)
-        return rendered is not None and rendered != player_hides_details(player)
+        # a mesma regra do sinal desenhado: uma regra que falha conta como esconder e agenda o redesenho
+        return rendered is not None and rendered != player_hides_or_unknown(player)
 
     async def _privacy_rerender(self, player: LavalinkPlayer) -> None:
         """Espera o debounce e redesenha; depois de cada desenho confere de novo (a call pode ter mudado outra vez, ou o

@@ -253,9 +253,8 @@ async def test_bad_status_compression_and_bodies_over_2_mib_are_refused(raw, cod
         ("JPEG", encoded("JPEG")),
         ("PNG", encoded("PNG")),
         ("WEBP", encoded("WEBP")),
-        ("PNG", encoded("PNG", palette_alpha=True)),
     ],
-    ids=["jpeg", "png", "webp", "png-palette-trns"],
+    ids=["jpeg", "png", "webp"],
 )
 async def test_the_worker_returns_fixed_size_raw_rgb_with_the_center_crop(fmt, body):
     out = await decode_in_worker(fmt, body)
@@ -263,6 +262,14 @@ async def test_the_worker_returns_fixed_size_raw_rgb_with_the_center_crop(fmt, b
     image = Image.frombytes("RGB", (240, 240), out)
     r, g, b = image.getpixel((120, 120))
     assert len(out) == COVER_RAW_BYTES and r > 150 and b < 100, "o miolo do quadrado é a cor do centro"
+
+
+@pytest.mark.asyncio
+async def test_a_palette_png_with_trns_composes_over_violet_instead_of_black():
+    """O miolo é o índice 0 da paleta, transparente pelo ``tRNS``: sai o violeta ``#8B5CF6``, nunca preto (IC7)."""
+    out = await decode_in_worker("PNG", encoded("PNG", palette_alpha=True))
+
+    assert Image.frombytes("RGB", (240, 240), out).getpixel((120, 120)) == (0x8B, 0x5C, 0xF6)
 
 
 @pytest.mark.asyncio

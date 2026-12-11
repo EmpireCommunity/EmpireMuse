@@ -6,7 +6,7 @@ Banco, sessões do painel e conexão RPC são falsos onde a falha precisa ser in
 import asyncio
 import logging
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -54,6 +54,7 @@ class BancoQueFalha(LocalDatabase):
 def mundo(tmp_path):
     banco = BancoQueFalha(str(tmp_path / "db"))
     sessoes = MagicMock()
+    sessoes.revoke_user = AsyncMock(return_value=0)  # C2: o ban aguarda a revogação na memória e no banco
     pool = SimpleNamespace(database=banco, panel_sessions=sessoes)
     rpc: list[tuple[int, str]] = []
     relogio = iter(range(1700000000, 1800000000, 10))
@@ -88,13 +89,13 @@ async def test_ban_persists_blocks_and_survives_a_restart(mundo):
 async def test_ban_closes_panel_sessions_and_rpc_with_the_new_reason(mundo):
     await mundo.bans.ban(DONO, ALVO, "")
 
-    mundo.sessoes.destroy_user.assert_called_once_with(str(ALVO))
+    mundo.sessoes.revoke_user.assert_awaited_once_with(str(ALVO))
     assert mundo.rpc == [(ALVO, RPC_BLOCKED_REASON)]
 
 
 @pytest.mark.asyncio
 async def test_a_cleanup_listener_failure_after_the_sessions_fell_is_not_a_failed_panel_cut(mundo, caplog):
-    mundo.sessoes.destroy_user.side_effect = UserCleanupError(2, 1)  # as sessões já caíram; só um ouvinte falhou
+    mundo.sessoes.revoke_user.side_effect = UserCleanupError(2, 1)  # as sessões já caíram; só um ouvinte falhou
 
     with caplog.at_level("WARNING"):
         resultado = await mundo.bans.ban(DONO, ALVO, "")
@@ -114,7 +115,7 @@ async def test_a_cleanup_listener_failure_after_the_sessions_fell_is_not_a_faile
 )
 async def test_a_failed_consequence_is_partial_but_the_ban_stands(mundo, quebra, esperado):
     if quebra in ("sessoes", "ambos"):
-        mundo.sessoes.destroy_user.side_effect = RuntimeError("falhou")
+        mundo.sessoes.revoke_user.side_effect = RuntimeError("falhou")
     if quebra in ("rpc", "ambos"):
         mundo.bans._rpc_closer = MagicMock(side_effect=RuntimeError("falhou"))
 
@@ -123,7 +124,7 @@ async def test_a_failed_consequence_is_partial_but_the_ban_stands(mundo, quebra,
     assert (resultado.status, resultado.failed) == ("PARTIAL", esperado)
     assert mundo.bans.is_blocked(ALVO) and await doc(mundo.banco, ALVO)  # gravado e na memória (m-E5)
     if quebra == "rpc":
-        mundo.sessoes.destroy_user.assert_called_once()  # uma falha não impede a outra consequência
+        mundo.sessoes.revoke_user.assert_awaited_once()  # uma falha não impede a outra consequência
 
 
 @pytest.mark.asyncio
@@ -136,7 +137,7 @@ async def test_a_database_error_never_reaches_memory_nor_the_consequences(mundo,
         await mundo.bans.ban(DONO, ALVO, "x")
 
     assert not mundo.bans.is_blocked(ALVO) and await doc(mundo.banco, ALVO) is None
-    mundo.sessoes.destroy_user.assert_not_called()
+    mundo.sessoes.revoke_user.assert_not_called()
     assert mundo.rpc == [] and "banimento de usuário" not in caplog.text  # sem auditoria de ban que não valeu
 
 

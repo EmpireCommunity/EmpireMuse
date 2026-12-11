@@ -47,7 +47,7 @@ from empiremuse.panel.services.radio_setup import RadioSetupService
 from empiremuse.panel.services.service import SettingsService
 from empiremuse.panel.sessions import LoginAttemptStore
 from empiremuse.panel.settings import PanelSettings
-from empiremuse.panel.state import ensure_panel_state
+from empiremuse.panel.state import SessionSecret, ensure_panel_state
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
@@ -72,6 +72,7 @@ def build_panel_app(
     *,
     oauth_client: Optional[DiscordOAuthClient] = None,
     clock: Callable[[], float] = time.monotonic,
+    session_clock: Callable[[], float] = time.time,
 ) -> Optional[tornado.web.Application]:
     """Cria a aplicação do painel, ou ``None`` quando ele está desligado.
 
@@ -83,7 +84,9 @@ def build_panel_app(
 
     # Um só store, runner e serviço de formulários por pool: a API externa e o apagamento de dados (``destroy_user``)
     # usam os mesmos (o lock por escopo vale entre os dois painéis).
-    state = ensure_panel_state(pool, settings, clock=clock)
+    # T-PZ-SESS: o store no relógio de parede (C3) e persistido só com PANEL_COOKIE_SECRET definido (nunca o gerado, D1)
+    secret = SessionSecret("PANEL_COOKIE_SECRET", settings.cookie_secret) if settings.cookie_secret_defined else None
+    state = ensure_panel_state(pool, settings, clock=clock, session_clock=session_clock, session_secret=secret)
     session_store, task_runner, settings_service = state.session_store, state.task_runner, state.settings_service
     return tornado.web.Application(
         [
@@ -138,7 +141,7 @@ def build_panel_app(
         authorizer=GuildAuthorizer(pool, clock=clock),
         settings_service=settings_service,
         account_service=state.account_service,
-        account_erase_service=AccountEraseService(clock=clock),
+        account_erase_service=AccountEraseService(clock=session_store.now),  # C3: o relógio do store, nunca outro
         task_runner=task_runner,
         jukebox_service=JukeboxService(task_runner, settings_service, settings.cookie_secret, clock),
         radio_setup_service=RadioSetupService(settings.cookie_secret, clock),

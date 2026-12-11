@@ -1,4 +1,4 @@
-"""Erro de limpeza de memória de um usuário (sessões do painel): fica em ``rules`` para o apagamento e o banimento o importarem sem puxar o painel."""
+"""Erros de limpeza de um usuário (sessões do painel): ficam em ``rules`` para o apagamento e o banimento os importarem sem puxar o painel."""
 
 from __future__ import annotations
 
@@ -11,3 +11,7 @@ class UserCleanupError(Exception):
         super().__init__(f"{failures} ouvinte(s) falharam")
         self.destroyed = destroyed
         self.failures = failures
+
+
+class SessionPurgeError(UserCleanupError):
+    """``revoke_user``: as sessões saíram da memória, mas o delete no banco não se confirmou (falha parcial, C2)."""

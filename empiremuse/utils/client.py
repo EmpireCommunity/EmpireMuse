@@ -37,6 +37,7 @@ from empiremuse.serialization.cache import PLAYLIST_MAX_BYTES
 from empiremuse import paths
 from empiremuse.config_loader import load_config, resolve_port
 from empiremuse.rules.lavalink import is_loopback_host, node_rest_uri
+from empiremuse.rules.relay_port import local_lavalink_ports
 from empiremuse.health import (
     HEALTH_FILE_ENV,
     HEARTBEAT_INTERVAL,
@@ -76,6 +77,7 @@ from empiremuse.rules.owner_gate import parse_owner_ids, resolve_owner_gate
 from empiremuse.utils.user_ban import UserBans, user_bans_of
 from empiremuse.utils.user_ban_gate import install_interaction_gate
 from empiremuse.utils.radio import RadioHub
+from empiremuse.utils.radio.relay import LOOPBACK, RelayStartError
 from empiremuse.utils.radio.notice import refuse_radio_only
 from empiremuse.utils.jukebox_panel import JukeboxPanel
 from empiremuse.utils.servers import ServerStore
@@ -735,9 +737,20 @@ class BotPool:
             task.cancel()
         if self.jukebox_panel:
             self.jukebox_panel.close()
+        panel_sessions = getattr(self, "panel_sessions", None)  # só existe com o painel ou a API ligados
+        if panel_sessions is not None:  # T-PZ-SESS: último lote de last_seen e flush (5 s) das sessões do painel
+            try:
+                await panel_sessions.close()
+            except Exception as exc:  # noqa: BLE001 - só o tipo (a mensagem do driver pode trazer o _id)
+                logger.warning("Falha ao gravar as sessões do painel no encerramento (%s)", type(exc).__name__)
         radio = getattr(self, "radio", None)
         if radio is not None:  # ticker, health check, relay e tarefas das rádios param antes de os bots fecharem
             await close_radios(radio.manager)
+        try:  # fila de busca, filas de criação e coletor do ícone de playlist, antes dos workers que eles usam
+            if (playlist_covers := getattr(self, "playlist_covers", None)) is not None:
+                await playlist_covers.close()
+        except Exception as exc:  # noqa: BLE001 - só o tipo (I-T10)
+            logger.warning("Falha ao fechar o ícone de playlist no encerramento (%s)", type(exc).__name__)
         try:  # as buscas de capa em voo: cada worker é morto e coletado
             from empiremuse.utils.music.covers import close_cover_service
 
@@ -1018,12 +1031,15 @@ class BotPool:
 
         # um padrão do ``.env`` com id antigo vale como o apelido: quem compara o padrão vê a skin que o player desenha
         self.default_skin = resolve_skin_alias(self.default_skin)
-        self.default_static_skin = resolve_skin_alias(self.default_static_skin)
-
         if self.default_skin not in self.player_skins:
             self.default_skin = "default"
-        if self.default_static_skin not in self.player_static_skins:
-            self.default_static_skin = "default"
+        self.refresh_default_static_skin()
+
+    def refresh_default_static_skin(self) -> None:
+        """O padrão das skins estáticas a partir do ``DEFAULT_STATIC_SKIN`` do config ATUAL: id antigo vale como o apelido, e o que
+        não está entre as skins carregadas vira ``default``. Roda no ``load_skins`` e em todo recarregamento do config."""
+        skin = resolve_skin_alias(self.config.get("DEFAULT_STATIC_SKIN", "default"))
+        self.default_static_skin = skin if skin in self.player_static_skins else "default"
 
     def load_muse_skins(self) -> None:
         """As skins do EmpireMuse (2.3): cada id de ``rules/skins.JUKEBOX_IDS`` vale nos DOIS modos (``player_skins`` e
@@ -1120,6 +1136,29 @@ class BotPool:
             pass
         except Exception:
             logger.exception("Falha ao executar o pool de desenvolvimento")
+
+    def _open_fixed_relay(self, boot: BootReport, lavalink_servers: dict, start_local: bool) -> bool:
+        """Com ``RADIO_RELAY_PORT``, o relay das rádios ao vivo abre JÁ na subida: porta ocupada ou de um Lavalink local aparece aqui (ERROR e
+        saída não zero), nunca na primeira rádio, e nunca cai para uma porta efêmera. Sem a variável, nada muda (sobe sob demanda)."""
+        relay = self.radio.relay
+        if not relay.fixed_port:
+            return True
+        nodes = [node for node in lavalink_servers.values() if isinstance(node, dict)]
+        embedded = (
+            (os.environ.get("SERVER_PORT") or 8090) if start_local else None
+        )  # a mesma porta que o ``node_check`` usa
+        if relay.fixed_port in local_lavalink_ports(nodes, embedded):
+            boot.step(
+                "Relay das rádios", "fail", f"RADIO_RELAY_PORT ({relay.fixed_port}) é a porta de um Lavalink local"
+            )
+            return False
+        try:
+            port = self.loop.run_until_complete(relay.start())
+        except RelayStartError as error:
+            boot.step("Relay das rádios", "fail", str(error))
+            return False
+        boot.step("Relay das rádios", "ok", f"relay em {LOOPBACK}:{port}")
+        return True
 
     def setup(self):
         # As etapas que aconteceram antes do log (pasta de execução, Python) vêm do __main__ e saem logo depois do configure_logging.
@@ -1511,6 +1550,10 @@ class BotPool:
             self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
         install_exception_handlers(self.loop)  # exceção esquecida no laço vai ao log de erros, com o traceback
+
+        if not self._open_fixed_relay(boot, LAVALINK_SERVERS, start_local):
+            self.exit_code = 1
+            return
 
         self.start_heartbeat()
         self.start_logs_task()

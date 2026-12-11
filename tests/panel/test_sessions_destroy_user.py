@@ -79,7 +79,8 @@ def test_ouvinte_que_falha_nao_impede_os_outros_nem_a_destruicao_e_levanta_depoi
     assert (raised.value.destroyed, raised.value.failures) == (1, 1)
 
 
-def test_o_apagamento_marca_a_memoria_como_nao_limpa_quando_um_ouvinte_falha():
+@pytest.mark.asyncio
+async def test_o_apagamento_marca_a_memoria_como_nao_limpa_quando_um_ouvinte_falha():
     from empiremuse.utils.erasure import ErasureService
 
     loja = _loja(FakeClock())
@@ -90,14 +91,15 @@ def test_o_apagamento_marca_a_memoria_como_nao_limpa_quando_um_ouvinte_falha():
     loja.add_user_listener(broken)
     service = ErasureService(SimpleNamespace(panel_sessions=loja), rpc_closer=lambda user_id: 0)
 
-    result = service._close_connections(1001)
+    result = await service._close_connections(1001)
 
     assert result.ok is False
     loja._user_listeners.clear()
-    assert service._close_connections(1001).ok is True
+    assert (await service._close_connections(1001)).ok is True
 
 
-def test_o_apagamento_conta_as_sessoes_destruidas_mesmo_quando_um_ouvinte_falha():
+@pytest.mark.asyncio
+async def test_o_apagamento_conta_as_sessoes_destruidas_mesmo_quando_um_ouvinte_falha():
     from empiremuse.utils.erasure import ErasureService
 
     loja = _loja(FakeClock())
@@ -110,6 +112,6 @@ def test_o_apagamento_conta_as_sessoes_destruidas_mesmo_quando_um_ouvinte_falha(
     loja.add_user_listener(broken)
     service = ErasureService(SimpleNamespace(panel_sessions=loja), rpc_closer=lambda user_id: 0)
 
-    result = service._close_connections(1001)
+    result = await service._close_connections(1001)
 
     assert (result.count, result.ok) == (2, False)  # as duas sessões caíram (contam); a limpeza é parcial

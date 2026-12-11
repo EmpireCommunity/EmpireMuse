@@ -55,9 +55,12 @@ async def sem_global(*_a, **_k):
 
 def bot_falso():
     return SimpleNamespace(
-        config={"DEFAULT_STATIC_SKIN": "muse_text"},
         get_global_data=sem_global,
-        pool=SimpleNamespace(servers=SimpleNamespace(playlists=SimpleNamespace(list=sem_playlists)), i18n=get_i18n()),
+        pool=SimpleNamespace(
+            servers=SimpleNamespace(playlists=SimpleNamespace(list=sem_playlists)),
+            i18n=get_i18n(),
+            default_static_skin="muse_text",
+        ),
         music=SimpleNamespace(nodes={}),
         get_color=lambda *a: 0,
         get_global_command_named=lambda *a, **k: None,
@@ -119,13 +122,48 @@ async def test_an_old_skin_id_as_the_configured_default_gets_the_v2_idle(default
     canal.send = AsyncMock(return_value=MagicMock(spec=disnake.Message, pinned=True, channel=canal))
     bot = bot_falso()
     bot.get_channel = lambda _id: canal
-    bot.config = {"DEFAULT_STATIC_SKIN": default}
+    bot.pool.default_static_skin = default
     dados = {"player_controller": {"channel": str(CANAL), "fav_links": {}}}
 
     await send_idle_embed(canal, bot=bot, guild_data=dados)
 
     enviado = canal.send.await_args.kwargs
     assert "embed" not in enviado and isinstance(enviado["components"][0], disnake.ui.Container)
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    ("configured", "expected", "v2_idle"),
+    [("muse_expanded_black", "muse_jukebox", True), ("skin_que_nao_existe", "default", False)],
+)
+async def test_reloading_the_config_refreshes_the_static_default_the_idle_reads(configured, expected, v2_idle):
+    from empiremuse.cogs.legacy_cmds import Owner
+    from empiremuse.utils.client import BotPool
+
+    canal = MagicMock(spec=disnake.TextChannel)
+    canal.id = CANAL
+    canal.guild = SimpleNamespace(me=MagicMock(), id=1)
+    canal.guild.me.display_avatar.replace.return_value.url = "https://cdn.exemplo/avatar.png"
+    canal.send = AsyncMock(return_value=MagicMock(spec=disnake.Message, pinned=True, channel=canal))
+    bot = bot_falso()
+    bot.get_channel = lambda _id: canal
+    pool = bot.pool
+    pool.config = {"DEFAULT_STATIC_SKIN": "default"}
+    pool.default_static_skin = "default"
+    pool.player_static_skins = {"default": object(), "muse_jukebox": object()}
+    pool.load_cfg = lambda: {"DEFAULT_STATIC_SKIN": configured}
+    pool.refresh_default_static_skin = lambda: BotPool.refresh_default_static_skin(pool)
+    cog = Owner.__new__(Owner)
+    cog.bot = bot
+
+    await Owner.reloadconfig.callback(
+        cog, object()
+    )  # pelo painel do dono (sem contexto de prefixo): só devolve o texto
+    await send_idle_embed(canal, bot=bot, guild_data={"player_controller": {"channel": str(CANAL), "fav_links": {}}})
+
+    assert pool.default_static_skin == expected
+    enviado = canal.send.await_args.kwargs
+    assert ("embed" not in enviado) is v2_idle
 
 
 @pytest.mark.regression
@@ -177,7 +215,7 @@ async def test_a_player_swap_to_v1_asks_for_a_v1_idle_whatever_the_stored_skin_i
     canal.send = AsyncMock(return_value=MagicMock(spec=disnake.Message, pinned=True, channel=canal))
     bot = bot_falso()
     bot.get_channel = lambda _id: canal
-    bot.config = {"DEFAULT_STATIC_SKIN": "muse_jukebox"}  # a skin gravada é a C
+    bot.pool.default_static_skin = "muse_jukebox"  # a skin gravada é a C
     dados = {"player_controller": {"channel": str(CANAL), "fav_links": {}}}
 
     await send_idle_embed(canal, bot=bot, guild_data=dados, as_v2=as_v2)

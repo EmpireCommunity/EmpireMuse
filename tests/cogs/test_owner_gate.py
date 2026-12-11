@@ -17,7 +17,16 @@ from disnake.ext import commands
 
 import empiremuse.cogs
 import empiremuse.music_cog
-from empiremuse.cogs import error_handler, hardreset, legacy_cmds, ll_yt_oauth, player_resume, server_manager, user_bans
+from empiremuse.cogs import (
+    error_handler,
+    hardreset,
+    legacy_cmds,
+    ll_yt_oauth,
+    player_resume,
+    playlist_covers,
+    server_manager,
+    user_bans,
+)
 from empiremuse.cogs.error_handler import ErrorHandler
 from empiremuse.music_cog.voice_status import VoiceStatusMixin
 from empiremuse.rules.owner_gate import OwnerGateMode
@@ -73,9 +82,9 @@ def passes(scenario: str, who: str) -> bool:
 ADMIN_COMMANDS = {
     "getlavaservers", "restartlavalink", "updatelavalink", "reloadconfig", "reloadskins", "reload", "update", "panel",
     "setguildprefix", "cleardm", "shell", "setbanner", "setavatar", "hardreset", "ytoauth", "servers", "saveplayers",
-    "userbans",
+    "userbans", "capas",
 }  # fmt: skip
-COG_MODULES = (legacy_cmds, hardreset, ll_yt_oauth, server_manager, player_resume, user_bans)
+COG_MODULES = (legacy_cmds, hardreset, ll_yt_oauth, server_manager, player_resume, user_bans, playlist_covers)
 
 
 def cog_commands(module):
@@ -394,7 +403,8 @@ async def test_a6_voice_status_keeps_manage_guild_for_everyone_but_the_allowed_u
 
 EXPECTED_COG_MODULES = {
     "app_emojis", "data_erasure", "error_handler", "hardreset", "help_cog", "language", "lastfm", "legacy_cmds", "ll_yt_oauth",
-    "misc", "music", "music_settings", "player_resume", "radio", "server_manager", "server_playlists", "usage_tracker", "user_bans",
+    "misc", "music", "music_settings", "player_resume", "playlist_covers", "radio", "server_manager", "server_playlists",
+    "usage_tracker", "user_bans",
 }  # fmt: skip
 
 

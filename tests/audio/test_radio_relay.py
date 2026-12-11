@@ -360,6 +360,12 @@ class TestEntrance:
         "request_line",
         [
             b"POST /r/AAAAAAAAAAAAAAAAAAAAAA HTTP/1.0",
+            b"HEAD /r/AAAAAAAAAAAAAAAAAAAAAA HTTP/1.0",
+            b"CONNECT /r/AAAAAAAAAAAAAAAAAAAAAA HTTP/1.0",
+            b"GET / HTTP/1.0",
+            b"GET /r/ HTTP/1.0",
+            b"GET /r/x HTTP/1.0",
+            b"GET /r/" + b"A" * 23 + b" HTTP/1.0",
             b"GET /x HTTP/1.0",
             b"GET /r/short HTTP/1.0",
             b"GET /r/" + b"A" * 5000,

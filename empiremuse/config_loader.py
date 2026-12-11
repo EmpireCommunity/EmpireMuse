@@ -16,6 +16,7 @@ from empiremuse.rules.app_profile import (
     DEFAULT_TAGS,
 )
 from empiremuse.rules.cover import DEFAULT_COVER_HOSTS, normalize_cover_hosts
+from empiremuse.rules.relay_port import RelayPortError, parse_relay_port
 from empiremuse.rules.usage import clamp_retention_days
 from empiremuse.utils import branding
 
@@ -108,6 +109,8 @@ DEFAULT_CONFIG = {
     "IGNORE_SKINS": "",
     "IGNORE_STATIC_SKINS": "",
     "COVER_HOSTS": DEFAULT_COVER_HOSTS,
+    "PLAYLIST_COVER_EMOJI": False,
+    "PLAYLIST_COVER_OVER_ICON": True,
     "GUILD_DEAFEN_WARN": True,
     "ENABLE_DISCORD_URLS_PLAYBACK": True,
     "PLAYER_INFO_BACKUP_INTERVAL": 45,
@@ -132,6 +135,7 @@ DEFAULT_CONFIG = {
     "RUN_RPC_SERVER": False,
     "RPC_SERVER": "ws://localhost:$PORT/ws",
     "PORT": None,
+    "RADIO_RELAY_PORT": "",  # vazio = porta efêmera; com valor, o relay das rádios ao vivo escuta só em 127.0.0.1 nela
     "RPC_PUBLIC_URL": "",
     "ENABLE_RPC_COMMAND": False,
     "ENABLE_RPC_AUTH": True,
@@ -148,6 +152,8 @@ DEFAULT_CONFIG = {
     "PANEL_COOKIE_SECRET": "",
     "PANEL_SESSION_TTL_HOURS": 12,
     "PANEL_SESSION_IDLE_MINUTES": 60,
+    "PANEL_SESSION_PERSIST": True,
+    "PANEL_SESSION_EPOCH": 1,
     "PANEL_TRUST_PROXY": False,
     "PANEL_TRUSTED_PROXY_CIDRS": "",
     "PANEL_INSECURE_COOKIES": False,
@@ -337,6 +343,7 @@ def load_config():
         "YOUTUBE_TRACK_COOLDOWN",
         "PANEL_SESSION_TTL_HOURS",
         "PANEL_SESSION_IDLE_MINUTES",
+        "PANEL_SESSION_EPOCH",
         "METRICS_INTERVAL",
     ]:
         if CONFIG[i] in ("", None):  # só o ausente e o vazio usam o padrão; o 0 inteiro do config.json vale
@@ -364,6 +371,7 @@ def load_config():
         "ENABLE_RPC_COMMAND",
         "ENABLE_RPC_AUTH",
         "PANEL_ENABLED",
+        "PANEL_SESSION_PERSIST",
         "PANEL_TRUST_PROXY",
         "PANEL_INSECURE_COOKIES",
         "AUTO_DOWNLOAD_LAVALINK_SERVERLIST",
@@ -371,6 +379,8 @@ def load_config():
         "LOG_RETENTION_HOLD",
         "GUILD_DEAFEN_WARN",
         "ENABLE_DISCORD_URLS_PLAYBACK",
+        "PLAYLIST_COVER_EMOJI",
+        "PLAYLIST_COVER_OVER_ICON",
         "PLAYER_SESSIONS_MONGODB",
         "SENSITIVE_INFO_WARN",
         "ENABLE_DEFER_TYPING",
@@ -412,7 +422,14 @@ def load_config():
         except KeyError as e:
             raise Exception(f"Você usou uma configuração inválida! {i}: {CONFIG[i]}\n{repr(e)}")
 
-    CONFIG["RPC_SERVER"] = CONFIG["RPC_SERVER"].replace("$PORT", str(resolve_port(CONFIG.get("PORT"))))
+    web_port = resolve_port(CONFIG.get("PORT"))
+    CONFIG["RPC_SERVER"] = CONFIG["RPC_SERVER"].replace("$PORT", str(web_port))
+
+    # Inválida não sobe e nunca vira a porta efêmera: um filtro de saída por porta no host depende deste valor exato.
+    try:
+        CONFIG["RADIO_RELAY_PORT"] = parse_relay_port(CONFIG["RADIO_RELAY_PORT"], web_port=web_port)
+    except RelayPortError as e:
+        raise Exception(f"Você usou uma configuração inválida! {e}") from None
 
     CONFIG["UPDATE_PROXY_SOCKET"] = normalize_update_proxy_socket(CONFIG["UPDATE_PROXY_SOCKET"])
 

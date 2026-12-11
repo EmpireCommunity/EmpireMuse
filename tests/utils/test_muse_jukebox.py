@@ -679,7 +679,6 @@ async def test_when_the_privacy_rule_itself_raises_the_last_resort_still_publish
     tr, monkeypatch
 ):
     import empiremuse.utils.jukebox_panel as panel
-    from empiremuse.utils.music.skins.muse import _text
 
     secret = secret_player(tr, private=True, in_call_chat=False, static=True)
     player = WeakNamespace(**secret.__dict__)
@@ -690,8 +689,7 @@ async def test_when_the_privacy_rule_itself_raises_the_last_resort_still_publish
     def broken(*_a, **_k):
         raise RuntimeError("regra quebrada")
 
-    for module in (panel, _text):
-        monkeypatch.setattr(module, "player_hides_details", broken)
+    monkeypatch.setattr(panel, "player_hides_details", broken)
     monkeypatch.setattr(np_v2.card_facts, "build", broken)
 
     async def motion(*_a, **_k):

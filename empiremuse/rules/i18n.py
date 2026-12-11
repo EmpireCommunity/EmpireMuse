@@ -766,4 +766,6 @@ class Translator:
             category = plural(count)
         except Exception:  # noqa: BLE001
             category = _default_plural(count)
-        return source.get(f"{key}_{category}") or source.get(f"{key}_other")
+        # A chave sem sufixo vale para qualquer contagem (o mesmo critério de ``i18n.check.missing_keys``): um texto como
+        # "Estações: {count}" não precisa de forma de plural, e exigir ``_other`` mostrava a chave crua ao usuário.
+        return source.get(f"{key}_{category}") or source.get(f"{key}_other") or source.get(key)

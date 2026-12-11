@@ -3,7 +3,7 @@
 
 - ``build(player, settings)`` é síncrono, sem ``await`` e sem I/O: lê o player, o modo rádio pela cópia imutável
   ``JukeboxRadio.view(player)`` (nunca ``player.radio_mode``) e devolve o ``CardSpec`` já selado (``rules.card.seal``).
-- **Call privada:** um ponto só, ``jukebox_panel.player_hides_details``: oculta numa call privada (ou sem call conhecida),
+- **Call privada:** um ponto só, ``jukebox_panel.player_hides_or_unknown`` (falha fechada): oculta numa call privada (ou sem call conhecida),
   salvo com o player no chat de texto da própria call.
 - **Texto de fora:** todo campo passa pelos construtores de ``rules.card`` (``external_text(markdown=False)`` no teto).
 """
@@ -15,7 +15,7 @@ from typing import Any, NamedTuple, Optional
 
 from empiremuse.rules.card import CardSpec, CardState, make_radio, make_track, motion_allowed, seal
 from empiremuse.rules.skins import disc_motion_on
-from empiremuse.utils.jukebox_panel import player_hides_details
+from empiremuse.utils.jukebox_panel import player_hides_or_unknown
 from empiremuse.utils.music.cover_fetch import cover_url
 
 # Barra em texto do embed (opção C das respostas do Alicerce): N = 15 s, 12 segmentos, edição só quando o segmento muda.
@@ -71,7 +71,7 @@ def build(player: Any, settings: CardSettings) -> CardSpec:
     current = getattr(player, "current", None) if view is None else None
     spec = CardSpec(
         state=state,
-        hidden=player_hides_details(player),
+        hidden=player_hides_or_unknown(player),
         track=make_track(title=current.single_title) if current is not None else None,
         cover=_cover(current),
         radio=make_radio(name=view.name, logo_key=view.uuid or None) if view is not None else None,

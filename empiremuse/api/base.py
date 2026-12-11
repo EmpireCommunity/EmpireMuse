@@ -20,7 +20,7 @@ from empiremuse.api.errors import (
     ApiError,
     rate_limited,
 )
-from empiremuse.panel.sessions import Session, SessionStore
+from empiremuse.panel.sessions import Session, SessionStore, sessions_available
 from empiremuse.rules.user_cleanup import UserCleanupError
 from empiremuse.rules.error_code import safe_error_code
 from empiremuse.utils.user_ban import user_bans_of
@@ -39,6 +39,7 @@ AUTH_NONE = "none"  # só o /health, que fica na porta interna
 AUTH_KEY = "key"  # chave de serviço
 AUTH_SESSION = "session"  # chave de serviço e token de sessão
 AUTH_SESSION_OPTIONAL = "session_optional"  # a sessão, se vier e valer (reauth)
+_SESSION_AUTH = frozenset({AUTH_SESSION, AUTH_SESSION_OPTIONAL})
 
 
 def _destroy_user(store: SessionStore, user_id: str) -> None:
@@ -54,6 +55,9 @@ class ApiHandler(tornado.web.RequestHandler):
 
     auth = AUTH_KEY
     creates_sessions = False  # a rota gasta também o balde de criação de sessões
+    revokes_before_ready = (
+        False  # C5: o ``DELETE`` desta rota revoga o token mesmo antes do ``ready`` (só ``/session``)
+    )
 
     def initialize(self, ctx: ApiContext) -> None:
         self.ctx = ctx
@@ -75,6 +79,9 @@ class ApiHandler(tornado.web.RequestHandler):
         if self.auth == AUTH_NONE:
             return
         self.key_fingerprint = self._authenticate_key()
+        if self.auth in _SESSION_AUTH and not sessions_available(self.ctx.store, user_bans_of(self.ctx.pool)):
+            self._unavailable()
+            return
         if self.auth != AUTH_KEY:
             self._load_session(required=self.auth == AUTH_SESSION)
         if self.session is not None:  # por usuário (não por sessão), antes do balde da chave
@@ -83,6 +90,25 @@ class ApiHandler(tornado.web.RequestHandler):
         if self.creates_sessions:
             self._spend(self.ctx.limits.sessions, self.key_fingerprint)
         self._spend(self.ctx.limits.key, self.key_fingerprint)
+
+    def _unavailable(self) -> None:
+        """Antes do ``ready`` ou com a lista de banidos fora: 503 ``bot_unavailable`` em toda rota de sessão, inclusive as de
+        sessão opcional e o login, nunca 401 (D2: o painel só esquece o registro num 401). Exceção (C5): ``DELETE /session``
+        com token de formato válido revoga (o hash entra no conjunto pré-``ready``) e responde 204, como de costume."""
+        self._spend(self.ctx.limits.key, self.key_fingerprint)
+        token = self.request.headers.get(SESSION_HEADER, "")
+        closing = getattr(self.ctx.store, "closing", False)  # no desligamento nem o logout vale: não chegaria ao banco
+        if (
+            self.revokes_before_ready
+            and not closing
+            and self.request.method == "DELETE"
+            and _SESSION_TOKEN.fullmatch(token)
+        ):
+            self.ctx.store.destroy_api(token)
+            self.set_status(204)
+            self.finish()
+            return
+        raise ApiError(503, BOT_UNAVAILABLE)
 
     def _spend(self, limiter: Any, key: str) -> None:
         if not limiter.allow(key):

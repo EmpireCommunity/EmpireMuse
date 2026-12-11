@@ -426,6 +426,19 @@ def test_every_dropped_id_resolves_to_a_skin_that_stays():
     assert all(target in skins.RADIO_LOOKS for target in skins.RADIO_LOOK_ALIASES.values())
 
 
+def test_the_panel_names_each_offered_skin_like_the_skins_command():
+    from empiremuse.i18n import get_i18n
+    from empiremuse.panel.services.appearance import offered_skin_names
+
+    names = offered_skin_names(None, ("muse_jukebox", "muse_text", "default", "muse_text"))
+
+    tr = {locale: get_i18n().for_locale(locale) for locale in ("en-US", "pt-BR")}
+    assert [entry["id"] for entry in names] == ["muse_jukebox", "muse_text", "default"]
+    assert names[1]["names"] == [{"locale": loc, "name": t("skin.name.muse_text")} for loc, t in tr.items()]
+    assert {n["name"] for n in names[1]["names"]} == {"Jukebox Text", "Jukebox Texto"}
+    assert names[2]["names"] == [{"locale": "en-US", "name": "default"}, {"locale": "pt-BR", "name": "default"}]
+
+
 @pytest.mark.regression
 def test_the_panel_never_offers_a_retired_skin_id():
     from empiremuse.panel.services.appearance import allowed_skins, allowed_static_skins

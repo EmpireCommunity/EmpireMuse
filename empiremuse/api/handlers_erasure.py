@@ -69,8 +69,9 @@ class ErasureHandler(DataHandler):
     """Base das duas rotas: confere o login recente e o serviço antes de qualquer coisa que gaste ou emita token."""
 
     def require_recent_login(self) -> None:
-        """Idade do login = ``now - Session.created_at`` no relógio do store (§3.5 r4-E1); ``consented_at`` nunca entra."""
-        if not login_is_recent(self.session.created_at, self.ctx.clock()):
+        """Idade do login = ``now - Session.created_at`` no relógio do store (``store.now()``, C3; §3.5 r4-E1); ``consented_at``
+        nunca entra. Idade negativa (relógio voltou) = não recente."""
+        if not login_is_recent(self.session.created_at, self.ctx.store.now()):
             raise ApiError(401, REAUTH_REQUIRED)
 
     def require_service(self) -> None:
