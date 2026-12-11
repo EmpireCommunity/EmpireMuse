@@ -209,22 +209,41 @@ class RadioRunner:
 
     async def stop(self) -> None:
         """Desligada por quem manda (comando, painel): para o fluxo e esquece o estado. O contador é da store. Nada mais religa este runner."""
-        self._stopped = True
-        try:
-            await self.ports.stop_stream()
-        finally:
-            self.ports.radio_stopped()  # mesmo que fechar o fluxo falhe, o redesenho pendente não segue
-        self._set(Phase.OFF)
+        await self._halt()
 
     async def _shutdown(self, reason: Allowed) -> None:
         logger.warning("Rádio desligada (%s)", reason.value)  # sem IDs, sem nomes (R-12)
+        cancelled = False
+        try:
+            await self._halt()
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            # Mesmo cancelada no meio (fechamento do bot, desligamento concorrente) a perda do direito vai à store: ``set_enabled``
+            # é idempotente, então quem já desligou não perde a autoria, e o ``deactivate`` não cancela a própria tarefa.
+            if not cancelled:
+                await self.ports.turn_off(reason)  # sem cancelamento, a falha dele sobe como sempre
+            else:
+                try:
+                    await self.ports.turn_off(reason)
+                except Exception as error:  # noqa: BLE001 - a CancelledError original segue; só o tipo vai ao log (R-12)
+                    logger.warning("Perda do direito da rádio não registrada ao cancelar (%s)", type(error).__name__)
+
+    async def _halt(self) -> None:
+        """Para de vez e chega SEMPRE ao ``OFF``: uma falha ao fechar o fluxo ou ao cancelar o redesenho vai ao log e não deixa a
+        rádio "ligada" nem pula o ``turn_off`` de quem perdeu o direito."""
         self._stopped = True
         try:
             await self.ports.stop_stream()
+        except Exception as error:  # noqa: BLE001 - só o tipo vai ao log (R-12)
+            logger.warning("Fluxo da rádio não fechou ao desligar (%s)", type(error).__name__)
         finally:
-            self.ports.radio_stopped()  # mesmo que fechar o fluxo falhe, o redesenho pendente não segue
-        self._set(Phase.OFF)
-        await self.ports.turn_off(reason)
+            try:
+                self.ports.radio_stopped()  # o redesenho pendente não segue
+            except Exception as error:  # noqa: BLE001 - só o tipo vai ao log (R-12)
+                logger.warning("Redesenho da rádio não cancelado ao desligar (%s)", type(error).__name__)
+            self._set(Phase.OFF)
 
     # ------------------------------------------------------------------ reconexão (R-5, R-3, R-1)
 
