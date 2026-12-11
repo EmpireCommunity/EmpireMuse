@@ -188,13 +188,15 @@ class TestStart:
     @pytest.mark.asyncio
     @pytest.mark.regression
     @pytest.mark.parametrize("off_error", [None, RuntimeError("segredo-da-store")])
-    async def test_a_shutdown_cancelled_while_closing_the_stream_still_records_the_lost_right(self, off_error, caplog):
+    async def test_a_shutdown_cancelled_while_closing_the_stream_still_records_the_lost_right(
+        self, off_error: Exception | None, caplog: pytest.LogCaptureFixture
+    ) -> None:
         runner, ports, states = make()
         await runner.start()
         ports.off_error = off_error
         closing, release = asyncio.Event(), asyncio.Event()
 
-        async def slow_stop():
+        async def slow_stop() -> None:
             closing.set()
             await release.wait()
 
@@ -213,7 +215,7 @@ class TestStart:
 
     @pytest.mark.asyncio
     @pytest.mark.regression
-    async def test_without_a_cancellation_a_failing_turn_off_still_propagates(self):
+    async def test_without_a_cancellation_a_failing_turn_off_still_propagates(self) -> None:
         runner, ports, _ = make()
         await runner.start()
         ports.off_error = RuntimeError("store")
