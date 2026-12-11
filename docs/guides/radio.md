@@ -64,6 +64,7 @@ Bots só-rádio são definidos por `TOKEN_RADIO_<NOME>` no ambiente, sem configu
 - **Indisponível:** uma estação que esgota 3 ciclos em 1 h é marcada como indisponível por 30 min. Ela aparece com ⛔ na busca e não pode ser escolhida.
 - **Teste de saúde:** a cada 10 min o bot reexamina só as estações indisponíveis que alguma rádio **ligada** usa (até 20 por ciclo), sem contar clique no diretório.
 - **Estação e reserva fora:** a rádio fica na call em silêncio e o painel mostra "fora do ar".
+- **Porta do relay (`RADIO_RELAY_PORT`):** o Lavalink toca a rádio ao vivo por um endereço local do bot, `http://127.0.0.1:<porta>/r/<token>`. Sem a variável a porta é sorteada na primeira rádio ao vivo. Com ela (1024-65535, diferente de `PORT` e da porta de um Lavalink local), o relay abre nessa porta, só em `127.0.0.1`, já na subida, e o log mostra só `relay em 127.0.0.1:<porta>`. Porta ocupada, valor inválido ou porta de um Lavalink local: o bot não sobe (ERROR no log e saída diferente de zero), sem cair numa porta sorteada. Serve para quem filtra a saída do host por porta: o filtro libera exatamente esse destino. No filtro de saída do repositório (`deploy/egress-filter/`), o `relay_port` de `egress-vars.nft` tem de ser este mesmo valor (`0` quando a variável está vazia), e o `check-egress-filter.py --env` reprova a diferença nos dois sentidos. O relay só atende `GET /r/<token>`; outro método, caminho ou token fecha a conexão sem resposta.
 
 ## Rádio ao vivo pela Jukebox (modo rádio)
 

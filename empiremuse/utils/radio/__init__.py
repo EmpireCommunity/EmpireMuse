@@ -48,6 +48,13 @@ def load_locations() -> LocationTree | None:
         return None
 
 
+def _relay_port(pool: Any) -> int:
+    """``RADIO_RELAY_PORT`` já validada pelo ``config_loader`` (0 = efêmera); sem configuração (testes), efêmera."""
+    config = getattr(pool, "config", None)
+    port = config.get("RADIO_RELAY_PORT") if isinstance(config, dict) else None
+    return port if isinstance(port, int) and not isinstance(port, bool) else 0
+
+
 class RadioHub:
     """``pool.radio.store`` (rádios), ``.stations`` (estações do servidor), ``.premium`` (concessões e contador) e ``.service`` (o que roda agora)."""
 
@@ -75,7 +82,9 @@ class RadioHub:
             state_index=self.locations.state_index if self.locations else None
         )  # Radio Browser (R3): busca, uuid -> estação, local, limites e cache
         self.user_favorites = UserRadioFavorites(pool, self)
-        self.relay = RadioRelay()  # o único endereço que o Lavalink recebe: http://127.0.0.1:<porta>/r/<token>
+        self.relay = RadioRelay(
+            port=_relay_port(pool)
+        )  # o único endereço que o Lavalink recebe: http://127.0.0.1:<porta>/r/<token>
         self.health = StationHealth(pool)  # estações indisponíveis (R-10)
         self.jukebox = JukeboxRadio(
             pool, self

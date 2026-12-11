@@ -37,6 +37,7 @@ from empiremuse.serialization.cache import PLAYLIST_MAX_BYTES
 from empiremuse import paths
 from empiremuse.config_loader import load_config, resolve_port
 from empiremuse.rules.lavalink import is_loopback_host, node_rest_uri
+from empiremuse.rules.relay_port import local_lavalink_ports
 from empiremuse.health import (
     HEALTH_FILE_ENV,
     HEARTBEAT_INTERVAL,
@@ -76,6 +77,7 @@ from empiremuse.rules.owner_gate import parse_owner_ids, resolve_owner_gate
 from empiremuse.utils.user_ban import UserBans, user_bans_of
 from empiremuse.utils.user_ban_gate import install_interaction_gate
 from empiremuse.utils.radio import RadioHub
+from empiremuse.utils.radio.relay import LOOPBACK, RelayStartError
 from empiremuse.utils.radio.notice import refuse_radio_only
 from empiremuse.utils.jukebox_panel import JukeboxPanel
 from empiremuse.utils.servers import ServerStore
@@ -1135,6 +1137,29 @@ class BotPool:
         except Exception:
             logger.exception("Falha ao executar o pool de desenvolvimento")
 
+    def _open_fixed_relay(self, boot: BootReport, lavalink_servers: dict, start_local: bool) -> bool:
+        """Com ``RADIO_RELAY_PORT``, o relay das rádios ao vivo abre JÁ na subida: porta ocupada ou de um Lavalink local aparece aqui (ERROR e
+        saída não zero), nunca na primeira rádio, e nunca cai para uma porta efêmera. Sem a variável, nada muda (sobe sob demanda)."""
+        relay = self.radio.relay
+        if not relay.fixed_port:
+            return True
+        nodes = [node for node in lavalink_servers.values() if isinstance(node, dict)]
+        embedded = (
+            (os.environ.get("SERVER_PORT") or 8090) if start_local else None
+        )  # a mesma porta que o ``node_check`` usa
+        if relay.fixed_port in local_lavalink_ports(nodes, embedded):
+            boot.step(
+                "Relay das rádios", "fail", f"RADIO_RELAY_PORT ({relay.fixed_port}) é a porta de um Lavalink local"
+            )
+            return False
+        try:
+            port = self.loop.run_until_complete(relay.start())
+        except RelayStartError as error:
+            boot.step("Relay das rádios", "fail", str(error))
+            return False
+        boot.step("Relay das rádios", "ok", f"relay em {LOOPBACK}:{port}")
+        return True
+
     def setup(self):
         # As etapas que aconteceram antes do log (pasta de execução, Python) vêm do __main__ e saem logo depois do configure_logging.
         boot = getattr(self, "boot_report", None) or BootReport()
@@ -1525,6 +1550,10 @@ class BotPool:
             self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
         install_exception_handlers(self.loop)  # exceção esquecida no laço vai ao log de erros, com o traceback
+
+        if not self._open_fixed_relay(boot, LAVALINK_SERVERS, start_local):
+            self.exit_code = 1
+            return
 
         self.start_heartbeat()
         self.start_logs_task()
