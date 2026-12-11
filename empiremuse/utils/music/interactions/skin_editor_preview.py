@@ -4,7 +4,7 @@
 - **Call privada:** a mensagem do editor é pública no canal, então numa call privada (ou sem call conhecida, a regra de
   todas as skins) a prévia não usa o player de verdade. Com a visão mascarada (``private_call.PrivateCallView``) ela mostra
   o player sem faixa, capa, quem pediu nem fila; sem essa visão, os dados de exemplo (``player=None``). Vale em qualquer
-  canal, inclusive no chat de texto da própria call: a prévia não segue ``jukebox_panel.player_hides_details``.
+  canal, inclusive no chat de texto da própria call: a prévia não segue ``jukebox_panel.player_hides_details``; a regra é ``player_call_is_private``.
 """
 
 from __future__ import annotations
@@ -13,8 +13,9 @@ from typing import Any
 
 import disnake
 
-from empiremuse.utils.jukebox_panel import is_private
+from empiremuse.utils.jukebox_panel import player_call_is_private, warn_rule_failed
 from empiremuse.utils.music.errors import error_code_text, log_unexpected_error
+from empiremuse.utils.music.private_call import PrivateCallView
 from empiremuse.utils.music.skin_utils import skin_converter
 from empiremuse.utils.others import (
     CustomContext,
@@ -28,14 +29,13 @@ def preview_player(player: Any) -> Any:
     """O player que a prévia pode mostrar: o próprio numa call pública; numa privada, a visão mascarada ou nenhum."""
     if player is None:
         return None
-    voice = getattr(getattr(getattr(getattr(player, "guild", None), "me", None), "voice", None), "channel", None)
-    if voice is not None and not is_private(voice):
-        return player
     try:
-        from empiremuse.utils.music.private_call import PrivateCallView
-    except ImportError:  # sem a visão mascarada: os dados de exemplo
+        if not player_call_is_private(player):
+            return player
+        return PrivateCallView(player)
+    except Exception as error:  # noqa: BLE001 - sem saber se a call é privada, os dados de exemplo (falha fechada)
+        warn_rule_failed(error)  # o mesmo aviso limitado da regra: no máximo 1 por minuto, só o tipo do erro
         return None
-    return PrivateCallView(player)
 
 
 class SkinEditorPreviewMixin:

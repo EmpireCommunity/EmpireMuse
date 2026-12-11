@@ -3,7 +3,7 @@
 Uma mensagem V2 só tem ``components`` (nada de ``content`` nem ``embeds``). A árvore é um ``Container`` com a cor de destaque do
 estado: a ``Section`` (cabeçalho, título e artista, com o disco de acessório), a linha do tempo, os chips, "A seguir" e as linhas
 de controle com os MESMOS ``custom_id`` das outras skins (``_controls``). Todo texto de fora passa pelas peças já escapadas de
-``_text``; a regra de call privada é a de sempre (``jukebox_panel.player_hides_details``, via ``tx.Context.hidden``).
+``_text``; a regra de call privada é a de sempre (``jukebox_panel.player_hides_or_unknown``, falha fechada, via ``tx.Context.hidden``).
 
 ``build`` é síncrono e não conhece o disco: o passo ``np_v2`` pede o disco (assíncrono) e entrega a referência em ``thumb``
 (``attachment://disc-<hash>.gif``/``.png``, a URL da capa no plano B, ou o logo da estação). ``load(player)`` (sem passo) monta

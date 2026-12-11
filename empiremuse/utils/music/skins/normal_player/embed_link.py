@@ -12,7 +12,7 @@ from empiremuse.utils.music.converters import time_format, get_button_style, md_
 from empiremuse.utils.music.models import LavalinkPlayer
 from empiremuse.utils.others import PlayerControls
 from empiremuse.utils.music.app_emojis import emoji as app_emoji
-from empiremuse.utils.jukebox_panel import player_hides_details
+from empiremuse.utils.jukebox_panel import player_hides_or_unknown
 from empiremuse.utils.music.private_call import details_shown
 
 
@@ -91,7 +91,7 @@ class EmbedLinkSkin:
             except Exception:
                 txt += player.tr("player.recommended_song")
 
-        if player.command_log and not player_hides_details(
+        if player.command_log and not player_hides_or_unknown(
             player
         ):  # call privada, fora do chat dela: sem a última ação
             log = re.sub(

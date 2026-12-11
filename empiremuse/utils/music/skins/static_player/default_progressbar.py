@@ -12,7 +12,7 @@ from empiremuse.utils.music.converters import fix_characters, time_format, get_b
 from empiremuse.utils.music.models import LavalinkPlayer
 from empiremuse.utils.others import ProgressBar, PlayerControls
 from empiremuse.utils.music.app_emojis import emoji as app_emoji
-from empiremuse.utils.jukebox_panel import player_hides_details
+from empiremuse.utils.jukebox_panel import player_hides_or_unknown
 from empiremuse.utils.music.private_call import details_shown
 
 
@@ -80,14 +80,15 @@ class DefaultProgressbarStaticSkin:
                 mode = player.tr("player.recommendation")
             txt += player.tr("player.added_via_3", app_emoji=str(app_emoji(player.bot, "like")), mode=str(mode))
 
-        try:
-            vc_txt = player.tr(
-                "player.voice_channel",
-                app_emoji=str(app_emoji(player.bot, "speaker")),
-                mention=str(player.guild.me.voice.channel.mention),
-            )
-        except AttributeError:
-            pass
+        if details_shown(player):  # call privada: sem o canal de voz (a menção entrega a call)
+            try:
+                vc_txt = player.tr(
+                    "player.voice_channel",
+                    app_emoji=str(app_emoji(player.bot, "speaker")),
+                    mention=str(player.guild.me.voice.channel.mention),
+                )
+            except AttributeError:
+                pass
 
         if player.current.track_loops:
             txt += player.tr(
@@ -117,7 +118,7 @@ class DefaultProgressbarStaticSkin:
 
         txt += f"{vc_txt}\n"
 
-        if player.command_log and not player_hides_details(
+        if player.command_log and not player_hides_or_unknown(
             player
         ):  # call privada, fora do chat dela: sem a última ação
             txt += player.tr(
