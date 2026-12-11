@@ -18,7 +18,7 @@ import disnake
 from empiremuse.rules.i18n import fit
 from empiremuse.rules.radio_genres import GROUPS
 from empiremuse.rules.radio_mode import VOTE_TTL_S
-from empiremuse.rules.radio_station import genre_ref
+from empiremuse.rules.radio_station import GENRE_PREFIX, genre_ref
 from empiremuse.rules.text import external_text
 from empiremuse.utils.music import jukebox_ui
 from empiremuse.utils.radio.jukebox_errors import Refused
@@ -186,7 +186,7 @@ class StationChooser(disnake.ui.View):
         for station in self.stations:
             if station.id == ref:
                 return station.name
-        return self.tr(f"radio.genre.{ref.removeprefix('g:')}")
+        return self.tr(f"radio.genre.{ref.removeprefix(GENRE_PREFIX)}")
 
     async def _on_back(self, interaction: disnake.MessageInteraction) -> None:
         self.chosen = None

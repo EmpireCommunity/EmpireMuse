@@ -142,16 +142,16 @@ documento do servidor). Para criar uma paleta nova: copie `black.py`, troque as 
 
 ### 5.1 Skins 2.3 (`/skins`)
 
-- **Lista:** `rules/skins.RADIO_SKINS` é a única fonte: `portrait_black` e `portrait_white` (o Retrato, o visor na
-  vertical, com as paletas `black` e `white`) e `text` (a Rádio Texto). `black` e `white` continuam válidos como o visor
-  horizontal de antes.
+- **Lista:** `rules/skins.RADIO_SKINS` é a única fonte: `text` (a Rádio Texto) e `black` e `white` (o visor). O Retrato
+  esteve na 2.3.0-rc.5 e saiu antes da estável: `portrait_black` e `portrait_white` seguem no registro só para validar o valor gravado e
+  valem como `black` e `white` (`rules/skins.RADIO_LOOK_ALIASES`); o `/skins` não os oferece.
 - **Skin efetiva:** `rules/skins.radio_look(look, radio_skin)`: a da própria rádio (campo `look` do documento da rádio),
   senão a de todas as rádios do servidor (`radio_skin` no documento global `guilds`), senão `text` (`DEFAULT_RADIO_LOOK`, a
   Rádio Texto). Uma rádio antiga com `skin: black` não tem `look` (`look_from_legacy` devolve `None`) e segue o padrão: sai na
   Rádio Texto; a branca continua branca. O campo antigo `skin` (`black`/`white`) continua gravado para um rollback.
 - **Despacho** (`utils/radio/panel.skin_payload_async`): a `text` sai em texto (`text_payload`), sem a vaga de render; as
   de imagem saem por `visor_payload_async(..., render=...)`, com o desenho de quem chama (`render(snapshot, tr) -> PNG`; o
-  Retrato, ou o visor quando `render` falta). O anexo (`visor.png`), a vaga única e os controles são os mesmos em qualquer
+  visor da skin efetiva, ou o da skin gravada quando `render` falta). O anexo (`visor.png`), a vaga única e os controles são os mesmos em qualquer
   desenho.
 - **Controles:** `visor_components` monta as duas fileiras de botões e os dois selects para todas as skins; trocar de skin
   nunca muda um `custom_id`.

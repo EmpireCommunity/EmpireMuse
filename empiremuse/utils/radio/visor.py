@@ -399,7 +399,7 @@ def _track_text(value: object, *, custom: bool) -> str:
 
 def following_stations(snapshot: Any) -> tuple[Any, ...]:
     """As estações depois da atual na janela ``stations`` do snapshot: as de depois de ``current_index`` ou, sem índice, as de
-    posição maior que a atual; fora da lista, nenhuma. A regra única do visor, do Retrato e da Rádio Texto."""
+    posição maior que a atual; fora da lista, nenhuma. A regra única do visor e da Rádio Texto."""
     stations = tuple(getattr(snapshot, "stations", ()) or ())
     index = getattr(snapshot, "current_index", None)
     position = int(getattr(snapshot, "position", 0) or 0)
@@ -410,13 +410,13 @@ def following_stations(snapshot: Any) -> tuple[Any, ...]:
     return ()
 
 
-def from_snapshot(snapshot: "RadioPanelSnapshot | Any", *, custom: bool = False, next_max: int = MAX_NEXT) -> VisorData:
-    """``VisorData`` a partir do ``RadioPanelSnapshot`` (``utils/radio/snapshot.py``): até ``next_max`` estações seguintes
-    (``following_stations``; 2 no visor, o Retrato pede 4)."""
+def from_snapshot(snapshot: "RadioPanelSnapshot | Any", *, custom: bool = False) -> VisorData:
+    """``VisorData`` a partir do ``RadioPanelSnapshot`` (``utils/radio/snapshot.py``): até ``MAX_NEXT`` estações seguintes
+    (``following_stations``)."""
     position = int(getattr(snapshot, "position", 0) or 0)
     next_stations = tuple(
         NextStation(int(s.position), str(s.name), int(s.bitrate_kbps or 0), s.quality)
-        for s in following_stations(snapshot)[:next_max]
+        for s in following_stations(snapshot)[:MAX_NEXT]
     )
     return VisorData(
         station_name=str(snapshot.station_name or ""),

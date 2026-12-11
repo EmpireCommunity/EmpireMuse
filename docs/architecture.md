@@ -249,7 +249,8 @@ Os métodos mais longos do player (KI-29b) seguem o mesmo padrão do `/play`: `i
   das Clássicas. Os textos vêm do catálogo (`jbx.*`, `skin.*`). Em call privada, fora do chat de texto da própria call,
   nada da faixa, de quem pediu, da fila ou da rádio aparece.
 - **Fatos:** `utils/music/card_facts.build(player, settings)` monta o `CardSpec` (`rules/card.py`: tuplas imutáveis
-  comparáveis por `==`, com o texto de fora já limpo e cortado), que o passo da C usa para o disco.
+  comparáveis por `==`, com o texto de fora já limpo e cortado), que o passo da C usa para o disco: só o estado, a call
+  privada, o título da faixa, a capa, o nome e o logo da rádio e a animação.
 - **O disco** (`utils/render/disc_only.py`): a `DiscService` desenha o GIF e o PNG do disco na vaga única de desenho
   (`utils/render/slot.py`) e guarda o resultado por rótulo. A capa vem da `CoverService` do processo
   (`utils/music/covers.cover_service()`, dona única das buscas e do cache de capas, fechada no encerramento do pool). Com a

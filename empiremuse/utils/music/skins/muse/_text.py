@@ -27,8 +27,13 @@ TITLE_MAX = 120
 ARTISTS_MAX = 120
 ORIGIN_MAX = 80
 NAME_MAX = 60
-QUEUE_TITLE_MAX = 60
-QUEUE_ARTIST_MAX = 40
+# Uma linha da fila numa linha só no desktop: a largura em caracteres visíveis (o ``<t:R>`` conta ``ROW_TIME_WIDTH``).
+EMBED_ROW_WIDTH = 60  # a descrição do embed da Jukebox Texto (cerca de 480 px)
+EMBED_ROW_MIN_TITLE = 16  # com quem pediu e o horário, o título de 24 não caberia nos 60
+ROW_TIME_WIDTH = 14  # "em 25 segundos"
+ROW_MIN_TITLE = 24
+ROW_ARTIST_MAX = 24
+ROW_NAME_MAX = 14
 ICY_MAX = 120
 COUNTRY_MAX = 8
 MINI_QUEUE_ITEMS = 3
@@ -278,17 +283,32 @@ def queue_items(player: Any) -> tuple[str, list[Any]]:
     return "", []
 
 
-def queue_item_line(player: Any, n: int, track: Any, start: Optional[float]) -> str:
+def _visible(text: str) -> int:
+    return len(text.replace("\\", ""))
+
+
+def queue_row(
+    player: Any, n: int, track: Any, start: Optional[float], *, width: int, min_title: int = ROW_MIN_TITLE
+) -> str:
+    """Uma linha da fila em ``width`` caracteres visíveis: o artista sai quando o título já começa com ele ("Dua Lipa -
+    Levitating") e o título é cortado para o que sobra; o horário relativo fica na mesma linha."""
     length = "🔴" if track.is_stream else clock(track.duration)
-    parts = [f"**{external_text(track.single_title, QUEUE_TITLE_MAX) or '—'}**"]
-    if artist := external_text(track.authors_string, QUEUE_ARTIST_MAX):
-        parts.append(artist)
-    parts.append(length)
+    tail = []
+    artist = external_text(track.authors_string, ROW_ARTIST_MAX)
+    plain_title = external_text(track.single_title, TITLE_MAX, markdown=False).casefold()
+    plain_artist = external_text(track.authors_string, TITLE_MAX, markdown=False).casefold()
+    if artist and not (plain_artist and plain_title.startswith(plain_artist)):
+        tail.append(artist)
+    tail.append(length)
     if not by_bot(player, track) and (who := member_name(player, track.requester)):
-        parts.append(who)
+        tail.append(who if _visible(who) <= ROW_NAME_MAX else who[: ROW_NAME_MAX - 1].rstrip("\\") + "…")
     if start is not None:
-        parts.append(relative(start))
-    return f"`{n:02d}` " + " · ".join(parts)
+        tail.append("x" * ROW_TIME_WIDTH)  # só a largura: o ``<t:R>`` entra abaixo
+    room = max(min_title, width - 3 - sum(_visible(part) + 3 for part in tail))
+    title = external_text(track.single_title, room) or "—"
+    if start is not None:
+        tail[-1] = relative(start)
+    return f"`{n:02d}` " + " · ".join([f"**{title}**", *tail])
 
 
 def queue_block(player: Any, ctx: Context, tr: Tr, *, limit: int) -> list[str]:
@@ -307,7 +327,7 @@ def queue_block(player: Any, ctx: Context, tr: Tr, *, limit: int) -> list[str]:
     repeating = player.loop == "current" or getattr(player.current, "track_loops", 0) > 0
     start = track_end(player, ctx.now) if player.static and not repeating else None
     for n, track in enumerate(itertools.islice(tracks, limit), start=1):
-        lines.append(queue_item_line(player, n, track, start))
+        lines.append(queue_row(player, n, track, start, width=EMBED_ROW_WIDTH, min_title=EMBED_ROW_MIN_TITLE))
         if start is not None:
             start = None if track.is_stream else start + track.duration / 1000
     if len(tracks) > limit:

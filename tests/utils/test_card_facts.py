@@ -1,25 +1,17 @@
-"""Os fatos do cartão (``utils/music/card_facts.py``): o ``CardSpec`` montado do player (call privada, estados, R, fila,
-texto de fora) e as regras puras da barra de texto de 15 s. Player de mentira, sem rede nem relógio."""
+"""Os fatos do disco (``utils/music/card_facts.py``): o ``CardSpec`` montado do player (call privada, estados, R, texto de
+fora, animação, capa) e as regras puras da barra de texto de 15 s. Player de mentira, sem rede nem relógio."""
 
 from collections import deque
 from types import SimpleNamespace
 
 import pytest
 
-from empiremuse.rules.card import QUEUE_FACTS_MAX, By, CardState
-from empiremuse.utils.music import card_facts
-from empiremuse.utils.music.card_facts import (
-    FLAG_AUTOPLAY,
-    FLAG_REPEAT_QUEUE,
-    CardSettings,
-    build,
-    text_bar_interval_s,
-    text_bar_segment,
-)
+from empiremuse.rules.card import CardState
+from empiremuse.utils.music.card_facts import CardSettings, build, text_bar_interval_s, text_bar_segment
 
 pytestmark = pytest.mark.critical
 
-SETTINGS = CardSettings(skin="muse_expanded_black", theme="black", locale="pt-BR")
+SETTINGS = CardSettings()
 COVER = "https://i.scdn.co/image/abc"
 SECRET = "Segredo da Call"
 
@@ -89,8 +81,7 @@ def test_a_private_or_unknown_call_shows_nothing_of_what_plays(voice):
     queue = deque([Track("Próxima", requester=8)])
     spec = build(player(current=Track(), voice=voice, queue=queue), SETTINGS)
 
-    assert spec.hidden and spec.track is None and spec.cover is None and spec.voice_name == ""
-    assert spec.queue == () and spec.queue_total == 1 and spec.radio is None
+    assert spec.hidden and spec.track is None and spec.cover is None and spec.radio is None
     assert SECRET not in repr(spec) and "Alex" not in repr(spec) and "Próxima" not in repr(spec)
 
 
@@ -115,20 +106,20 @@ def test_a_private_call_in_radio_mode_hides_the_icy_title():
 
 
 @pytest.mark.parametrize(
-    ("kw", "state", "paused_at", "duration"),
+    ("kw", "state"),
     [
-        ({}, CardState.IDLE, None, None),
-        ({"current": Track()}, CardState.PLAYING, None, 209),  # tocando: a posição envelhece, não entra
-        ({"current": Track(), "paused": True}, CardState.PAUSED, 72, 209),  # pausada: a posição exata
-        ({"current": Track(stream=True)}, CardState.STREAM, None, None),
-        ({"current": Track(stream=True), "paused": True}, CardState.PAUSED, None, None),
+        ({}, CardState.IDLE),
+        ({"current": Track()}, CardState.PLAYING),
+        ({"current": Track(), "paused": True}, CardState.PAUSED),
+        ({"current": Track(stream=True)}, CardState.STREAM),
+        ({"current": Track(stream=True), "paused": True}, CardState.PAUSED),
     ],
 )
-def test_the_state_and_only_the_paused_position(kw, state, paused_at, duration):
+def test_the_state_title_and_cover(kw, state):
     spec = build(player(**kw), SETTINGS)
 
-    assert spec.state is state and spec.paused_at_s == paused_at
-    assert (spec.track.duration_s if spec.track else None) == duration
+    assert spec.state is state
+    assert (spec.track.title if spec.track else None) == ("Noite em Órbita" if "current" in kw else None)
     assert spec.cover == (COVER if "current" in kw else None)
 
 
@@ -137,8 +128,7 @@ def test_radio_mode_reads_the_view_without_track_or_cover(on_air, state):
     spec = build(player(current=Track(), view=radio_view(on_air)), SETTINGS)
 
     assert spec.state is state and spec.track is None and spec.cover is None
-    assert spec.radio.name == "Boa FM" and spec.radio.logo_key == "u-1" and "@everyone" not in spec.radio.title
-    assert spec.radio.attempt == (0 if on_air else 2) and spec.motion is False
+    assert spec.radio == ("Boa FM", "u-1") and spec.motion is False
 
 
 def test_hostile_track_text_reaches_the_card_clean():
@@ -146,82 +136,6 @@ def test_hostile_track_text_reaches_the_card_clean():
 
     assert "\n" not in spec.track.title and "@everyone" not in spec.track.title and "discord.gg" not in spec.track.title
     assert "\\" not in spec.track.title  # a imagem não leva escape de markdown
-
-
-@pytest.mark.parametrize(("from_station", "by", "requester"), [(True, By.STATION, ""), (False, By.MEMBER, "Alex")])
-def test_station_mode_names_the_station_and_its_tracks_have_no_requester(from_station, by, requester):
-    station = SimpleNamespace(ref="s-1", name="Lo-fi @here da Madrugada", kind="genre", since=0.0, playing=from_station)
-    spec = build(player(current=Track(), station=station), SETTINGS)
-
-    assert (
-        spec.state is CardState.PLAYING and spec.station.name.startswith("Lo-fi") and "@here" not in spec.station.name
-    )
-    assert (spec.track.by, spec.track.requester) == (by, requester)
-
-
-def test_a_private_call_in_station_mode_hides_the_station():
-    station = SimpleNamespace(ref="s-1", name="Lo-fi", kind="genre", since=0.0, playing=True)
-
-    assert build(player(current=Track(), voice="private", station=station), SETTINGS).station is None
-
-
-# ---------------------------------------------------------------------- fila, origem e chips
-
-
-def test_the_queue_is_capped_and_named_and_recommended_tracks_have_no_requester():
-    queued = build(player(current=Track(), queue=deque(Track(f"t{n}", requester=8) for n in range(12))), SETTINGS)
-    recommended = build(
-        player(current=Track(), autoplay=True, queue_autoplay=deque([Track("rec", autoplay=True)])), SETTINGS
-    )
-    empty = build(player(current=Track()), SETTINGS)
-
-    assert (queued.queue_kind, queued.queue_total, len(queued.queue)) == ("queue", 12, QUEUE_FACTS_MAX)
-    assert queued.queue[0].requester == "Bia"
-    assert (recommended.queue_kind, recommended.queue[0].requester) == ("recommended", "")
-    assert FLAG_AUTOPLAY in recommended.flags
-    assert (empty.queue_kind, empty.queue_total) == ("empty", 0)
-
-
-class CountingQueue(deque):
-    """Uma fila enorme que conta quantas faixas foram lidas dela."""
-
-    def __init__(self, tracks):
-        super().__init__(tracks)
-        self.read = 0
-
-    def __iter__(self):
-        for track in super().__iter__():
-            self.read += 1
-            yield track
-
-
-@pytest.mark.regression
-def test_a_huge_queue_is_read_only_up_to_the_card_cap():
-    queue = CountingQueue(Track(f"t{n}", requester=8) for n in range(5_000))
-
-    spec = build(player(current=Track(), queue=queue), SETTINGS)
-
-    assert (spec.queue_total, len(spec.queue)) == (5_000, QUEUE_FACTS_MAX) and queue.read <= QUEUE_FACTS_MAX
-
-
-@pytest.mark.parametrize(
-    ("source", "code", "autoplay", "requester", "by"),
-    [
-        ("spotify", "SP", False, "Alex", By.MEMBER),
-        ("youtube", "YT", True, "", By.RECOMMENDED),
-        ("https://evil.example", "WEB", False, "Alex", By.MEMBER),  # fonte desconhecida: sigla fixa
-    ],
-)
-def test_the_source_is_a_fixed_code_and_requester_only_for_members(source, code, autoplay, requester, by):
-    track = build(player(current=Track(source=source, autoplay=autoplay)), SETTINGS).track
-
-    assert (track.source, track.requester, track.by, track.origin) == (code, requester, by, "Órbita Lenta")
-
-
-def test_flags_session_and_volume():
-    spec = build(player(current=Track(), loop="queue", played=deque(range(9)), volume=120), SETTINGS)
-
-    assert FLAG_REPEAT_QUEUE in spec.flags and spec.session_played == 5 and spec.volume == 120
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,4 @@
-"""A codificação do PNG dos desenhos (o visor e o Retrato da rádio 24 h). Puro: pixels entram, bytes saem."""
+"""A codificação do PNG dos desenhos (o visor da rádio 24 h). Puro: pixels entram, bytes saem."""
 
 from __future__ import annotations
 

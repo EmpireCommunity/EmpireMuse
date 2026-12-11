@@ -1,6 +1,6 @@
 # `utils/render/`: desenho das imagens do bot
 
-Base do desenho de imagem do 2.3: o disco da Jukebox C (`muse_jukebox`) e os painéis da rádio 24 h (visor e Retrato). O
+Base do desenho de imagem do 2.3: o disco da Jukebox C (`muse_jukebox`) e o visor da rádio 24 h. O
 contrato de implementação é privado; este README resume o que o código garante e o orçamento de memória.
 
 ## Módulos
@@ -11,9 +11,9 @@ contrato de implementação é privado; este README resume o que o código garan
 | `budget.py` | os tetos nomeados (os de regra pura vêm de `rules/card.py` e são reexportados) | constantes |
 | `gif.py` | `encode_png` (`compress_level=6`) | puro |
 | `primitives.py` | ícones, logo em círculo (só PNG), `fit` por busca binária, texto recortado na caixa | puro |
-| `fonts.py` | `cmap_points` (os caracteres que a fonte do visor desenha) e os caminhos das fontes; o `FontBook` (arquivos com SHA-256 conferido, reserva por caractere) não tem chamador de produção desde que os cartões saíram | puro |
+| `fonts.py` | `cmap_points` (os caracteres que a fonte do visor desenha) | puro |
 | `disc_only.py` | o disco sozinho da Jukebox C: 128 px, 24 quadros de 80 ms, GIF até 256 KiB, PNG parado = quadro 0; rótulo da capa ou degradê "sem capa"; `DiscService.disc(cover, plain=)` com cache LRU por bytes (chave: sha256 do rótulo + versões) e a vaga de desenho; vaga ocupada = o plano B (a URL da capa). A capa vem da `CoverService` do processo (`utils/music/covers.cover_service()`, fechada no encerramento do pool) | um serviço por processo (`disc_service()`) |
-| `cards/` | o Retrato da rádio 24 h (`radio_portrait`, com os tokens, estados e rótulos de `utils/radio/visor.py`), o disco usado pelo `disc_only` (`disc.record_image`) e as medidas e cores dele (`layout`) | puro |
+| `cards/` | o disco usado pelo `disc_only` (`disc.record_image`) e as medidas e cores dele (`layout`) | puro |
 
 Os fatos que a imagem pode mostrar (`CardSpec`) e as regras puras (call privada, animação) ficam em
 `empiremuse/rules/card.py`.

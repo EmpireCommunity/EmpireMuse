@@ -25,7 +25,6 @@ from empiremuse.rules.radio import Radio
 from empiremuse.rules.skins import LEGACY_RADIO_SKINS, radio_look
 from empiremuse.utils.radio.chat import PermissionLost
 from empiremuse.utils.radio.runner import Allowed
-from empiremuse.utils.render.cards.radio_portrait import RADIO_SKINS as PORTRAIT_SKINS
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotCore, BotPool
@@ -44,9 +43,6 @@ PANEL_CLEANUP_LIMIT = 50  # mensagens do canal que se olham atrás de painéis a
 JOIN_WAIT_S = 8.0  # quanto o ``connect`` espera o Discord confirmar que o bot entrou na call
 JOIN_POLL_S = 0.5
 ARRIVAL_PURGE_LIMIT = 500  # mensagens do chat da call apagadas na chegada do setup (como a limpeza da Jukebox)
-
-
-PORTRAIT_LOOKS = frozenset(PORTRAIT_SKINS)  # as skins da rádio desenhadas pelo Retrato (S7)
 
 
 async def guild_radio_skin(bot: Any, guild_id: int) -> object:
@@ -72,13 +68,9 @@ def call_name(guild: Any, radio: Radio) -> Optional[str]:
 
 
 def render_look(snapshot: Any, tr: Any, *, custom: bool = False) -> bytes:
-    """O PNG do painel na skin efetiva (``snapshot.look``, de ``rules/skins.radio_look``): o Retrato nas ``portrait_*``; o visor
-    nas ``black``/``white``. É o ``render`` de ``panel.skin_payload_async``, que leva a ``text`` ao painel em texto antes."""
+    """O PNG do painel na skin efetiva (``snapshot.look``, de ``rules/skins.radio_look``, que já leva ``portrait_*`` a
+    ``black``/``white``): o visor. É o ``render`` de ``panel.skin_payload_async``, que leva a ``text`` ao painel em texto antes."""
     look = getattr(snapshot, "look", None)
-    if look in PORTRAIT_LOOKS:
-        from empiremuse.utils.render.cards.radio_portrait import PortraitCard, from_radio_snapshot, render_portrait
-
-        return render_portrait(PortraitCard(from_radio_snapshot(snapshot, custom=custom), str(look)), tr)
     from empiremuse.utils.radio.visor import render_snapshot
 
     if look in LEGACY_RADIO_SKINS:

@@ -560,7 +560,7 @@ async def visor_payload_async(
     ``now`` = quem chama não pode esperar a vaga (a rádio subindo: o áudio nunca espera um desenho). Vaga ocupada: o painel
     sai sem a imagem (``blank``, sem ``file``) e quem chama pede a edição que a traz.
 
-    ``render(snapshot, tr) -> PNG`` = o desenho da skin efetiva (o Retrato, em ``discord_ports.render_look``); sem ele, o visor
+    ``render(snapshot, tr) -> PNG`` = o desenho da skin efetiva (o visor, em ``discord_ports.render_look``); sem ele, o visor
     da skin gravada. O anexo, a vaga e os controles são os mesmos em qualquer desenho."""
     draw = render or partial(render_snapshot, custom=custom)
     try:
@@ -629,7 +629,7 @@ async def skin_payload_async(
     channel: Optional[str] = None,
 ) -> dict[str, Any]:
     """O painel da rádio na skin efetiva (``snapshot.look``, de ``rules/skins.radio_look``): ``text`` sai em texto, sem a vaga de
-    render; as de imagem saem por ``visor_payload_async`` com o ``render`` de quem chama (o Retrato, o visor)."""
+    render; as de imagem saem por ``visor_payload_async`` com o ``render`` de quem chama (o visor)."""
     if getattr(snapshot, "look", None) in TEXT_LOOKS:
         return text_payload(
             tr, snapshot, filter_options=filter_options, color=color, emojis=emojis, custom=custom, channel=channel
