@@ -1029,12 +1029,15 @@ class BotPool:
 
         # um padrão do ``.env`` com id antigo vale como o apelido: quem compara o padrão vê a skin que o player desenha
         self.default_skin = resolve_skin_alias(self.default_skin)
-        self.default_static_skin = resolve_skin_alias(self.default_static_skin)
-
         if self.default_skin not in self.player_skins:
             self.default_skin = "default"
-        if self.default_static_skin not in self.player_static_skins:
-            self.default_static_skin = "default"
+        self.refresh_default_static_skin()
+
+    def refresh_default_static_skin(self) -> None:
+        """O padrão das skins estáticas a partir do ``DEFAULT_STATIC_SKIN`` do config ATUAL: id antigo vale como o apelido, e o que
+        não está entre as skins carregadas vira ``default``. Roda no ``load_skins`` e em todo recarregamento do config."""
+        skin = resolve_skin_alias(self.config.get("DEFAULT_STATIC_SKIN", "default"))
+        self.default_static_skin = skin if skin in self.player_static_skins else "default"
 
     def load_muse_skins(self) -> None:
         """As skins do EmpireMuse (2.3): cada id de ``rules/skins.JUKEBOX_IDS`` vale nos DOIS modos (``player_skins`` e

@@ -63,15 +63,22 @@ def test_the_fail_closed_helper_hides_when_the_rule_raises(monkeypatch):
 def test_the_rule_failure_is_a_rate_limited_warning_without_call_or_track_data(monkeypatch, caplog):
     monkeypatch.setattr(jukebox_panel, "player_hides_details", _broken)
     monkeypatch.setattr(jukebox_panel, "_rule_failed_logged_at", None)
+    now = [1000.0]
+    monkeypatch.setattr(jukebox_panel, "time", SimpleNamespace(monotonic=lambda: now[0]))  # sem relógio real
     caplog.set_level(logging.DEBUG, logger=jukebox_panel.logger.name)
 
     for _ in range(3):
         jukebox_panel.player_hides_or_unknown(object())
+    now[0] += jukebox_panel._RULE_FAILED_LOG_EVERY_S - 1  # ainda dentro do minuto: nada novo
+    jukebox_panel.player_hides_or_unknown(object())
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert warnings[0].exc_info is None and "RuntimeError" in warnings[0].getMessage()
     assert "regra quebrada" not in warnings[0].getMessage()
+    now[0] += 1  # o minuto passou: avisa de novo
+    jukebox_panel.player_hides_or_unknown(object())
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 2
 
 
 @pytest.mark.regression
