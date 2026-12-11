@@ -30,6 +30,7 @@ class FakePorts:
         self.stopped_for_good = 0  # paradas de verdade (desligada), não as de pausa ou reconexão
         self.stop_error: Exception | None = None  # fechar o fluxo falha (o _release da ao vivo revoga o token)
         self.stopped_error: Exception | None = None  # cancelar o redesenho pendente falha
+        self.off_error: Exception | None = None  # registrar a perda do direito falha (a store fora)
         self.offs: list[Allowed] = []
         self.durations = list(durations)
         self.in_flight = 0
@@ -121,6 +122,8 @@ class FakePorts:
 
     async def turn_off(self, reason):
         self.offs.append(reason)
+        if self.off_error is not None:
+            raise self.off_error
 
     def durations_ms(self):
         return self.durations
@@ -184,9 +187,11 @@ class TestStart:
 
     @pytest.mark.asyncio
     @pytest.mark.regression
-    async def test_a_shutdown_cancelled_while_closing_the_stream_still_records_the_lost_right(self):
+    @pytest.mark.parametrize("off_error", [None, RuntimeError("segredo-da-store")])
+    async def test_a_shutdown_cancelled_while_closing_the_stream_still_records_the_lost_right(self, off_error, caplog):
         runner, ports, states = make()
         await runner.start()
+        ports.off_error = off_error
         closing, release = asyncio.Event(), asyncio.Event()
 
         async def slow_stop():
@@ -203,6 +208,20 @@ class TestStart:
 
         assert runner.phase is Phase.OFF and states[-1] is None
         assert ports.offs == [Allowed.NO_PREMIUM]
+        failed = "Perda do direito da rádio não registrada ao cancelar (RuntimeError)"
+        assert (failed in caplog.text) is (off_error is not None) and "segredo-da-store" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    async def test_without_a_cancellation_a_failing_turn_off_still_propagates(self):
+        runner, ports, _ = make()
+        await runner.start()
+        ports.off_error = RuntimeError("store")
+
+        with pytest.raises(RuntimeError):
+            await runner._shutdown(Allowed.NO_PREMIUM)
+
+        assert runner.phase is Phase.OFF and ports.offs == [Allowed.NO_PREMIUM]
 
 
 class TestReconnectNow:

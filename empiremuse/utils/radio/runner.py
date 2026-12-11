@@ -213,12 +213,22 @@ class RadioRunner:
 
     async def _shutdown(self, reason: Allowed) -> None:
         logger.warning("Rádio desligada (%s)", reason.value)  # sem IDs, sem nomes (R-12)
+        cancelled = False
         try:
             await self._halt()
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
             # Mesmo cancelada no meio (fechamento do bot, desligamento concorrente) a perda do direito vai à store: ``set_enabled``
             # é idempotente, então quem já desligou não perde a autoria, e o ``deactivate`` não cancela a própria tarefa.
-            await self.ports.turn_off(reason)
+            if not cancelled:
+                await self.ports.turn_off(reason)  # sem cancelamento, a falha dele sobe como sempre
+            else:
+                try:
+                    await self.ports.turn_off(reason)
+                except Exception as error:  # noqa: BLE001 - a CancelledError original segue; só o tipo vai ao log (R-12)
+                    logger.warning("Perda do direito da rádio não registrada ao cancelar (%s)", type(error).__name__)
 
     async def _halt(self) -> None:
         """Para de vez e chega SEMPRE ao ``OFF``: uma falha ao fechar o fluxo ou ao cancelar o redesenho vai ao log e não deixa a
