@@ -264,6 +264,12 @@ class DiscService:
 _SERVICE: Optional[DiscService] = None
 
 
+def cached_images(key: Optional[str]) -> Optional[DiscImages]:
+    """As imagens já prontas do disco ``key``, sem criar o serviço; ``None`` se não há serviço, chave ou cache."""
+    service = _SERVICE
+    return service.cache.get(key) if service is not None and key else None
+
+
 def disc_service(cover_hosts: object) -> DiscService:
     """A instância do processo, criada no primeiro uso com o ``COVER_HOSTS`` já validado pelo ``config_loader``."""
     global _SERVICE

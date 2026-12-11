@@ -417,6 +417,7 @@ class Owner(commands.Cog):
     )
     async def reloadconfig(self, ctx: Union[CustomContext, disnake.MessageInteraction]):
         self.bot.pool.config = self.bot.pool.load_cfg()
+        self.bot.pool.refresh_default_static_skin()  # o ocioso V2 lê o padrão do pool, não o config
 
         txt = "**As configurações do bot foram recarregadas com sucesso!**"
 
@@ -505,6 +506,7 @@ class Owner(commands.Cog):
             raise GenericError("**Nenhum módulo encontrado...**")
 
         self.bot.pool.config = load_config()
+        self.bot.pool.refresh_default_static_skin()
 
         if isinstance(ctx, CustomContext):
             await ctx.send(embed=disnake.Embed(colour=self.bot.get_color(ctx.me), description=txt))

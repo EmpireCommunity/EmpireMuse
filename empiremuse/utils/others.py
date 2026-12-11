@@ -586,7 +586,7 @@ async def _idle_in_v2(bot: BotCore, guild_id: int, guild_data: dict, target: Any
         static = saved_player_skins(guild_data["player_controller"], global_data)[1]
     except KeyError, TypeError:
         static = None
-    effective = static or bot.config.get("DEFAULT_STATIC_SKIN") or DEFAULT_JUKEBOX_SKIN
+    effective = static or bot.pool.default_static_skin or DEFAULT_JUKEBOX_SKIN
     return resolve_skin_alias(effective) == "muse_jukebox"  # um padrão com id antigo desenha a C, e o ocioso também
 
 
