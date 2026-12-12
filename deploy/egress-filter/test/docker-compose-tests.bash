@@ -155,13 +155,39 @@ open(path, "w", encoding="utf-8").write(text)
 PY
 }
 
+# ---------- 0. nftables.service ativo ----------
+echo "== 0. nftables.service ativo: a parada do guia preserva as regras do Docker"
+# O início dele apaga tudo (o nftables.conf começa com `flush ruleset`); o Docker reinicia em seguida e recria as regras, como num boot.
+must systemctl start nftables.service
+must systemctl reset-failed docker.service
+must systemctl restart docker.service
+others_run() { is_running registro && is_running vizinho && is_running outro; }
+must until_ok 60 others_run
+neighbor_online() { docker exec vizinho python -c "import socket; socket.create_connection(('example.com', 443), 5)"; }
+must until_ok 30 neighbor_online
+# Os comandos são os dos guias, lidos deles: o mesmo bloco nos dois modos.
+documented_stop() { sed -n '/^ *if systemctl is-active --quiet nftables/,/^ *systemctl mask nftables/{s/^ *//;p}' "$1"; }
+documented_stop "$SRC/COMPOSE.md" > "$WORK/parar-nftables"
+must test -s "$WORK/parar-nftables"
+must cmp "$WORK/parar-nftables" <(documented_stop "$SRC/README.md")
+flushes_on_stop() { systemctl show -p ExecStop nftables.service | grep -q 'flush ruleset'; }
+yes "controle: a parada normal do nftables.service apagaria as regras" flushes_on_stop
+must systemctl is-active --quiet nftables.service
+nft -s list ruleset > "$WORK/regras-antes" 2> /dev/null
+must grep -qi docker "$WORK/regras-antes"
+yes "o bloco do guia roda" bash "$WORK/parar-nftables"
+nft -s list ruleset > "$WORK/regras-depois" 2> /dev/null
+no "o nftables.service parou" systemctl is-active --quiet nftables.service
+yes "o nftables.service ficou mascarado" test "$(systemctl is-enabled nftables.service 2> /dev/null)" = masked
+yes "nenhuma regra mudou, nem as do Docker" diff "$WORK/regras-antes" "$WORK/regras-depois"
+yes "outro container continua na internet" neighbor_online
+
 # Instalação, como no COMPOSE.md.
 mkdir -p "$ETC"
 must install -m 0644 "$SRC/empiremuse-egress-compose.nft" "$SRC/COMPOSE.md" "$ETC/"
 must install -m 0644 "$SRC/egress-compose-vars.nft.example" "$ETC/egress-compose-vars.nft"
 must install -m 0755 "$SRC/check-egress-filter.py" "$SRC/check-egress-compose.py" "$SBIN/"
 must install -m 0644 "$SRC/$UNIT.service" "$SRC/$UNIT-check.service" "$SRC/$UNIT-check.timer" "$SRC/$UNIT-alert.service" /etc/systemd/system/
-systemctl mask nftables.service > /dev/null 2>&1
 must systemctl daemon-reload
 # O comando de recuperação é lido do próprio script e tem de ser o mesmo do COMPOSE.md: o teste roda o que o alerta manda rodar.
 RECOVERY="$(sed -n 's/^RECOVERY = "\(.*\)"$/\1/p' "$SBIN/check-egress-compose.py")"
@@ -203,6 +229,9 @@ traffic_is_filtered() { # traffic_is_filtered MOMENTO
 echo "== 1. observação: MACs ativos, sem trava"
 must uncomment macs
 must systemctl start "$UNIT"
+docker_rules_remain() { diff "$WORK/regras-antes" <(nft -s list ruleset 2> /dev/null | sed '/^table \(inet\|bridge\) empiremuse_egress_compose {/,/^}/d'); }
+yes "subir o filtro não mexe nas outras regras" docker_rules_remain
+yes "outro container continua na internet com o filtro ativo" neighbor_online
 must compose up -d --wait bot
 no "não há trava na observação" test -e "$LOCK"
 yes "identity aprova o container sem a trava" check identity
@@ -283,7 +312,11 @@ traffic_is_filtered "depois do /update"
 echo "== 5. rede nova com o bot no ar: o vigia para o bot na 1a falha"
 must docker network connect outra "$BOT"
 no "o vigia reprova" systemctl start "$UNIT-check.service"
-yes "o alerta para o bot" until_ok 90 is_stopped "$BOT"
+# A espera do rollback, lida do guia, tem de cobrir também o alerta que a conferência acabou de disparar.
+WAIT_FOR_CHECK="$(grep -m1 '^while systemctl show' "$SRC/COMPOSE.md")"
+must test -n "$WAIT_FOR_CHECK"
+yes "a espera do guia termina" timeout 120 bash -c "$WAIT_FOR_CHECK"
+yes "o alerta parou o bot antes do fim da espera" is_stopped "$BOT"
 yes "a trava foi retirada" until_ok 30 test ! -e "$LOCK"
 alert_tells_recovery() { journalctl --no-pager -u "$UNIT-alert" | grep -qF "$RECOVERY"; }
 yes "o alerta registra o comando de recuperação" until_ok 30 alert_tells_recovery

@@ -72,10 +72,22 @@ Como root, com todos os comandos **na raiz do repositório**. Guarde uma cópia 
 
 ### 1. Preparar
 
+> **O `nftables.service` deixa de carregar o `/etc/nftables.conf`.** As regras que você mantém ali seguem ativas só até o próximo boot. Se depende delas, carregue-as por
+> outra unit, sem o `flush ruleset`, antes de instalar. Um serviço com `PartOf=nftables.service` para junto com ele: liste-os antes com
+> `systemctl show -p ConsistsOf --value nftables.service` e religue-os depois.
+
 ```sh
 mkdir -p /etc/empiremuse/egress-compose
 systemctl is-enabled nftables.service > /etc/empiremuse/egress-compose/nftables.service.estado-anterior
-systemctl mask nftables.service   # o /etc/nftables.conf do Debian apaga todas as tabelas, inclusive as do Docker
+if systemctl is-active --quiet nftables.service; then
+    # A parada normal dele no Debian é `nft flush ruleset`, que apaga também as regras do Docker. Este ajuste temporário a troca por uma que não apaga nada.
+    mkdir -p /run/systemd/system/nftables.service.d
+    printf '[Service]\nExecStop=\n' > /run/systemd/system/nftables.service.d/sem-flush.conf
+    systemctl daemon-reload
+    [ -z "$(systemctl show -p ExecStop --value nftables.service)" ] && systemctl stop nftables.service
+fi
+systemctl mask nftables.service
+systemctl is-active nftables.service   # tem de responder "inactive"; senão, pare aqui: iniciar o filtro o pararia do jeito normal
 install -m 0644 deploy/egress-filter/empiremuse-egress-compose.nft deploy/egress-filter/COMPOSE.md /etc/empiremuse/egress-compose/
 install -m 0644 deploy/egress-filter/egress-compose-vars.nft.example /etc/empiremuse/egress-compose/egress-compose-vars.nft
 install -m 0755 deploy/egress-filter/check-egress-filter.py deploy/egress-filter/check-egress-compose.py /usr/local/sbin/
@@ -151,14 +163,23 @@ docker logs --tail 20 empiremuse
   bot. `stop` e `restart` da unit **param o bot**. Um `nft -f` manual faz o vigia parar o bot.
 - **`/update`, "Update project" e `docker compose up`:** nada a fazer, porque o bloco está no próprio compose. Ao trocar o compose pelo do repositório, descomente
   tudo de novo: sem o bloco, o vigia para o bot em até um minuto.
-- **Voltar à observação:** desligue o vigia, comente a trava e recrie o bot; só depois troque para `deny_observe` e faça o `reload`.
+- **Voltar à observação:** desligue o vigia e espere o que estiver em andamento (passo 1 do rollback), comente a trava e recrie o bot; só depois troque para
+  `deny_observe` e faça o `reload`.
 
 ## Rollback (nesta ordem)
 
 > **O modo host também está instalado neste servidor?** Os dois dividem a máscara do `nftables.service` e o `check-egress-filter.py`: pule o passo 4 enquanto o outro
 > estiver em uso, não apague o script e, ao atualizar, copie os scripts dos dois juntos.
 
-1. `systemctl disable --now empiremuse-egress-compose-check.timer` e `rm -f /run/empiremuse-egress-compose-watch/falhas`.
+1. Desligue o vigia e espere terminar a conferência ou o alerta que já estiver em andamento: desligar o timer não os encerra, e eles parariam o bot recriado sem a trava.
+   Não use `systemctl stop` neles, que pode contar como falha e disparar o alerta.
+
+```sh
+systemctl disable --now empiremuse-egress-compose-check.timer
+while systemctl show -p ActiveState,Job empiremuse-egress-compose-check.service empiremuse-egress-compose-alert.service | grep -qE 'activating|^Job=[1-9]'; do sleep 1; done
+rm -f /run/empiremuse-egress-compose-watch/falhas
+```
+
 2. Comente a trava no compose (os `mac_address` podem ficar) e recrie o bot com o `docker compose … up -d` da instalação.
 3. `systemctl disable --now empiremuse-egress-compose`: remove só as duas tabelas.
 4. Se o `nftables.service.estado-anterior` era `enabled` ou `disabled`: `systemctl unmask nftables.service` e, se era `enabled`, `systemctl enable nftables.service`. Antes,
@@ -178,7 +199,7 @@ docker logs --tail 20 empiremuse
 - `run-compose-tests.bash`: rede de verdade em namespaces descartáveis, IPv4 e IPv6. Todo destino negado é testado antes **sem** o filtro e tem de ser alcançável. Com
   o módulo `br_netfilter` carregado, repete os casos com ele ligado e desligado (sem o módulo, avisa que pulou; `BR_NETFILTER=require` torna a falta um erro).
 - `mutation-compose-tests.bash`: cada alteração das regras tem de ser pega pela prova.
-- `docker-compose-tests.bash`: Docker de verdade, **só no runner do CI** (recusa qualquer outra máquina), com os backends `iptables` e `nftables`: instalação,
+- `docker-compose-tests.bash`: Docker de verdade, **só no runner do CI** (recusa qualquer outra máquina), com os backends `iptables` e `nftables`: `nftables.service` ativo, instalação,
   reinício do daemon, `/update` com o comando real do auxiliar, rede nova com o bot no ar, laço de reinício, ordem de boot e recuperação. Antes de cada destino
   negado, o host confirma que ele está no ar.
 - `tests/deploy/test_egress_compose_check.py` e `tests/runtime/test_egress_lock.py`: as regras puras do check e da checagem de subida.

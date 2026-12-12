@@ -10,7 +10,7 @@ Documentation=file:///etc/empiremuse/egress/README.md
 Before=empiremuse-host.service
 DefaultDependencies=yes
 # O nftables.service do Debian começa o /etc/nftables.conf com `flush ruleset` e apagaria as tabelas do Docker e esta. Os dois não convivem:
-# mascare o nftables.service (`systemctl mask nftables.service`) e mantenha este Conflicts= como segunda barreira.
+# pare e mascare o nftables.service como no README.md (a parada normal dele também apaga tudo) e mantenha este Conflicts= como segunda barreira.
 Conflicts=nftables.service
 
 [Service]
