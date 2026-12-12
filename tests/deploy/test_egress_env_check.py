@@ -72,6 +72,7 @@ def test_the_resolution_matches_the_loader_of_the_bot(home, monkeypatch):
         ("RADIO_RELAY_PORT # sem valor\n", 0),
         ("RADIO_RELAY_PORT=\n", 0),
         ("RADIO_RELAY_PORT= # nada\n", 0),
+        ("OUTRA=a#b #c\nRADIO_RELAY_PORT=8799 \t # relay #1\n", 8799),
         ("RADIO_RELAY_PORT=8800\nRADIO_RELAY_PORT='8801' # o último vale\n", 8801),
         ("SERVER_PORT=8802\nRADIO_RELAY_PORT=${SERVER_PORT}\n", 8802),
         ("RADIO_RELAY_PORT=${PORT:-8803}\n", 8803),
@@ -94,6 +95,9 @@ def test_the_dotenv_is_read_like_python_dotenv(home, monkeypatch, dotenv, relay)
         'DESCRICAO="começa aqui\nRADIO_RELAY_PORT=8765\ntermina aqui"\n',
         "﻿RADIO_RELAY_PORT=8765\n",
         "=8765\n",
+        "RADIO_RELAY_PORT=${PORT}${PORT}\n",
+        "DESCRICAO=" + " " * 4096 + "\n",
+        "RADIO_RELAY_PORT\x1c=8765\n",
     ],
 )
 def test_a_dotenv_that_cannot_be_read_for_sure_is_refused_without_showing_it(home, dotenv):

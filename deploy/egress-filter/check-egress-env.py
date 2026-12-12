@@ -29,14 +29,15 @@ DEFAULT_WEB_PORT = 6000
 DEFAULT_LAVALINK_PORT = 8090
 MIN_RELAY_PORT = 1024
 MAX_PORT = 65535
-MAX_FILE_BYTES = 1024 * 1024
+MAX_FILE_BYTES = 64 * 1024
+MAX_LINE = 4096
 
 _JSON_ERRORS = (ValueError, RecursionError)
 # Caracteres que o python-dotenv trata como espaço ou quebra de modo próprio, e os de controle: num .env legítimo não aparecem.
-_ODD_CHARACTER = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029\ufeff]")
+_ODD_CHARACTERS = frozenset(map(chr, (*range(0x20), 0x7F, 0x85, 0x2028, 0x2029, 0xFEFF))) - {"\t", "\n", "\r"}
 _LINE = re.compile(r"\s*(?:export[^\S\n]+)?(?:'([^'\n]+)'|([^=#\s]+))[^\S\n]*(?:(=[^\S\n]*)(.*)|#.*)?")
 _QUOTED = re.compile(r"""(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")[^\S\n]*(?:#.*)?""")
-_REFERENCE = re.compile(r"\$\{([^}:]*)(?::-([^}]*))?\}")
+_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 
 class EnvError(Exception):
@@ -57,12 +58,20 @@ def _is_empty(value: object) -> bool:
     return value is None or str(value).strip() == ""
 
 
+def _without_comment(text: str) -> str:
+    """O valor sem aspas até o primeiro ``#`` que vem depois de um espaço."""
+    mark = text.find("#", 1)
+    while mark > 0 and not text[mark - 1].isspace():
+        mark = text.find("#", mark + 1)
+    return (text[:mark] if mark > 0 else text).rstrip()
+
+
 def _split_value(name: str, operator: str, rest: str, number: int) -> str:
     """O valor de uma linha ``NOME=resto`` como o python-dotenv o lê, antes de expandir as referências."""
     if len(operator) > 1 and rest.startswith("#"):
         return ""
     if rest[:1] not in ("'", '"'):
-        return re.sub(r"\s+#.*", "", rest).rstrip()
+        return _without_comment(rest)
     quoted = _QUOTED.fullmatch(rest)
     if quoted is None:
         raise EnvError(f"linha {number}: aspas sem fechar, valor em várias linhas ou texto depois das aspas")
@@ -73,23 +82,27 @@ def _split_value(name: str, operator: str, rest: str, number: int) -> str:
 
 
 def _expand(name: str, value: str, known: Mapping[str, str | None]) -> str:
-    """``${NOME}`` e ``${NOME:-padrão}`` como o python-dotenv: o padrão só vale se o nome não existe (vazio não conta)."""
+    """``${NOME}`` ou ``${NOME:-padrão}`` como o python-dotenv: o padrão só vale se o nome não existe (vazio não conta).
 
-    def lookup(match: re.Match[str]) -> str:
-        target = match.group(1)
-        if target not in PORT_NAMES:
-            raise EnvError(f"{name} usa uma variável que o check não lê (só {', '.join(PORT_NAMES)})")
-        return (known[target] if target in known else match.group(2)) or ""
-
-    return _REFERENCE.sub(lookup, value)
+    A referência tem de ser o valor inteiro: uma porta montada por partes não é um caso real.
+    """
+    if "$" not in value:
+        return value
+    reference = _REFERENCE.fullmatch(value)
+    if reference is None or reference.group(1) not in PORT_NAMES:
+        raise EnvError(f"{name} só pode ter um número ou uma referência a {', '.join(PORT_NAMES)}")
+    target = reference.group(1)
+    return (known[target] if target in known else reference.group(2)) or ""
 
 
 def parse_dotenv(text: str, environment: Mapping[str, str | None]) -> dict[str, str | None]:
     """As portas e o EMPIREMUSE_HOME de um ``.env``, na ordem do arquivo (o último vale). Chave sem ``=`` vale None."""
-    if _ODD_CHARACTER.search(text):
+    if not _ODD_CHARACTERS.isdisjoint(text):
         raise EnvError("caractere de controle ou marca de ordem de bytes")
     values: dict[str, str | None] = {}
     for number, line in enumerate(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), start=1):
+        if len(line) > MAX_LINE:
+            raise EnvError(f"linha {number}: mais de {MAX_LINE} caracteres")
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         match = _LINE.fullmatch(line)

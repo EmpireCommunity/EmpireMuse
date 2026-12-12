@@ -22,6 +22,8 @@ EnvironmentFile=-/etc/empiremuse/egress/check.env
 # Diretório de runtime do filtro (root, 0700): guarda o RETRATO da tabela aprovada, que o vigia compara a cada minuto. Existe enquanto a unit está ativa.
 RuntimeDirectory=empiremuse-egress-filter
 RuntimeDirectoryMode=0700
+# Limite por comando, no início e no reload.
+TimeoutStartSec=60
 # Valida a sintaxe antes de trocar a tabela; a carga e a recarga são atômicas (um único `nft -f`, que apaga e recria a tabela na mesma transação).
 ExecStartPre=/usr/sbin/nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
 ExecStart=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
