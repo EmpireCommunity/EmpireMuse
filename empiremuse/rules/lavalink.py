@@ -37,4 +37,7 @@ def is_embedded_node(node: object, embedded_port: object) -> bool:
     """O nó da lista é o Lavalink que o PRÓPRIO bot sobe? Ele escuta só em ``127.0.0.1``, na ``embedded_port``."""
     if not isinstance(node, Mapping) or str(node.get("host")).strip().lower() not in ("127.0.0.1", "localhost"):
         return False
-    return str(node.get("port")).strip() == str(embedded_port).strip()
+    port, embedded = str(node.get("port")).strip(), str(embedded_port).strip()
+    if all(text.isascii() and text.isdigit() for text in (port, embedded)):
+        return int(port) == int(embedded)  # "08090" e 8090 são a mesma porta
+    return port == embedded

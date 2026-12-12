@@ -42,10 +42,10 @@ PANEL_CLEANUP_LIMIT = 50  # mensagens do canal que se olham atrás de painéis a
 
 JOIN_WAIT_S = 8.0  # quanto o ``connect`` espera o Discord confirmar que o bot entrou na call
 JOIN_POLL_S = 0.5
-# Prazos de cada etapa do ``turn_off``. Com o ``STOP_STREAM_DEADLINE_S`` do runner a soma fica abaixo dos 10 s que o pool espera ao fechar.
+# Prazos das duas etapas do ``turn_off`` que esperam alguém. Com o ``STOP_STREAM_DEADLINE_S`` do runner a soma fica abaixo dos
+# 10 s que o pool espera ao fechar.
 STORE_OFF_DEADLINE_S = 4.0
 DEACTIVATE_DEADLINE_S = 2.0  # acima do ``STOP_STREAM_DEADLINE_S``: o ``deactivate`` para o fluxo de novo e ainda segue
-LEAVE_CALL_DEADLINE_S = 1.0
 ARRIVAL_PURGE_LIMIT = 500  # mensagens do chat da call apagadas na chegada do setup (como a limpeza da Jukebox)
 
 
@@ -580,8 +580,9 @@ class DiscordRadioPorts:
     async def turn_off(self, reason: Allowed) -> None:
         """Perdeu o direito: a rádio vira DESLIGADA (a transição do contador é da store) e o bot sai da call.
 
-        Um prazo por etapa: o que não responde numa não impede a seguinte nem a deixa sem limite. Tudo NESTA tarefa, porque o
-        ``deactivate`` poupa a tarefa atual e cancelaria a partida se ela fosse outra."""
+        O banco e a parada da rádio têm um prazo cada, e o que não responde numa etapa não impede a seguinte. A saída da call não tem
+        prazo: o ``destroy`` do player só agenda o trabalho. O ``deactivate`` roda NESTA tarefa, porque ele poupa a tarefa atual e
+        cancelaria a partida se ela fosse outra."""
         hub = self.pool.radio
         try:
             async with asyncio.timeout(STORE_OFF_DEADLINE_S):
@@ -600,8 +601,7 @@ class DiscordRadioPorts:
         if player is None:
             return
         try:
-            async with asyncio.timeout(LEAVE_CALL_DEADLINE_S):
-                await player.destroy()
+            await player.destroy()
         except Exception as error:  # noqa: BLE001
             logger.warning("Rádio sem sair da call (%s)", type(error).__name__)
 

@@ -89,6 +89,12 @@ def _is_guild_id(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+def _log_late_failure(task: asyncio.Task[bool]) -> None:
+    """A falha de um desligamento que já não tem quem a receba: só o tipo vai ao log (R-12)."""
+    if not task.cancelled() and (error := task.exception()) is not None:
+        logger.warning("Desligamento da rádio não concluído depois do corte (%s)", type(error).__name__)
+
+
 class RadioStore:
     def __init__(self, pool: BotPool, premium: PremiumStore) -> None:
         self.pool = pool
@@ -96,6 +102,8 @@ class RadioStore:
         self._station_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )  # só as em uso
+        # Referência forte: um desligamento segue mesmo sem quem o pediu.
+        self._disabling: set[asyncio.Task[bool]] = set()
 
     def station_lock(self, guild_id: int) -> asyncio.Lock:
         """A trava das estações do servidor, a MESMA do ``StationStore``: apagar uma estação e pô-la numa rádio nunca se cruzam.
@@ -511,7 +519,8 @@ class RadioStore:
         **Ligar reserva a vaga ANTES de gravar ``enabled``**, então o contador nunca fica abaixo do número de rádios ligadas (um desligamento
         concorrente não consegue devolver uma vaga que ainda não foi reservada). Se a gravação perde a disputa ou falha, a vaga volta. Depois de
         ligar, o premium é conferido de novo: uma revogação que passou entre a reserva e a gravação não deixa rádio ligada. **Desligar grava
-        primeiro e devolve a vaga depois**, só quem ganhou a transição. ``NoPremium``/``NoRoom`` deixam a rádio como estava.
+        primeiro e devolve a vaga depois**, só quem ganhou a transição, e as duas escritas terminam mesmo que quem pediu seja cortado no
+        meio (``_disable``). ``NoPremium``/``NoRoom`` deixam a rádio como estava.
         """
         for _ in range(CAS_ATTEMPTS):
             current = self._radio(await self._find(radio_id))
@@ -525,9 +534,8 @@ class RadioStore:
             if enabled:  # ligar de verdade começa a programação virtual agora; o reinício do bot a continua dessa época
                 changed = dataclasses.replace(changed, clock_started_at=time.time())
             if not enabled:
-                if not await self._save(radio_id, to_document(changed, updated_by=updated_by), current.rev):
+                if not await self._disable(changed, current.rev, updated_by):
                     continue  # outro escritor passou na frente: relê (a transição pode já ter sido feita por ele)
-                await self.premium.release(current.guild_id)
                 return changed
             if not await self.premium.reserve(current.guild_id):
                 if await self.premium.fresh(current.guild_id) is None:
@@ -546,6 +554,26 @@ class RadioStore:
                 raise NoPremium
             return changed
         raise RadioConflict
+
+    async def _disable(self, off: Radio, expected_rev: int, updated_by: str) -> bool:
+        """Grava a rádio desligada e devolve a vaga numa tarefa própria: um corte (prazo ou cancelamento) só encerra a ESPERA. Sem isso, um
+        corte entre as duas escritas deixaria a vaga presa, porque repetir o pedido já encontra a rádio desligada. O CAS em ``rev`` dá a
+        transição a um só, então a vaga volta uma vez só. Um processo que morre no meio fica para o ``reconcile`` da subida."""
+        task = asyncio.create_task(self._save_off_and_release(off, expected_rev, updated_by))
+        self._disabling.add(task)
+        task.add_done_callback(self._disabling.discard)
+        try:
+            await asyncio.wait({task})  # não cancela a tarefa quando quem espera é cancelado
+        except asyncio.CancelledError:
+            task.add_done_callback(_log_late_failure)
+            raise
+        return task.result()
+
+    async def _save_off_and_release(self, off: Radio, expected_rev: int, updated_by: str) -> bool:
+        if not await self._save(off.id, to_document(off, updated_by=updated_by), expected_rev):
+            return False
+        await self.premium.release(off.guild_id)
+        return True
 
     async def _give_back(self, guild_id: int) -> None:
         """Devolve a vaga reservada de uma ligação que não aconteceu (falha aqui só deixa o contador alto até a próxima subida)."""

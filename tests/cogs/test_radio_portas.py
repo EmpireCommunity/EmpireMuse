@@ -298,14 +298,13 @@ class TestTurnOff:
     @pytest.mark.asyncio
     @pytest.mark.regression
     @pytest.mark.parametrize("cancelled", [False, True])
-    @pytest.mark.parametrize("stuck", ["destroy", "deactivate"])
-    async def test_each_step_has_its_own_deadline_when_the_database_and_another_hang(
-        self, stuck, cancelled, monkeypatch
+    async def test_the_database_and_the_deactivate_hanging_together_do_not_hold_the_turn_off(
+        self, cancelled, monkeypatch
     ):
         """Prazo zero no lugar do relógio: cada espera pendurada é cortada na volta seguinte do loop."""
-        steps = ("DEACTIVATE_DEADLINE_S", "LEAVE_CALL_DEADLINE_S")
-        for name in steps if cancelled else ("STORE_OFF_DEADLINE_S", *steps):
-            monkeypatch.setattr(discord_ports, name, 0)
+        monkeypatch.setattr(discord_ports, "DEACTIVATE_DEADLINE_S", 0)
+        if not cancelled:
+            monkeypatch.setattr(discord_ports, "STORE_OFF_DEADLINE_S", 0)
         w = build()
         await grant(w)
         await w.ports.connect()
@@ -315,10 +314,7 @@ class TestTurnOff:
             in_store.set()
             await asyncio.Event().wait()
 
-        w.hub.store.set_enabled = hang
-        w.player.destroy = AsyncMock(side_effect=hang if stuck == "destroy" else None)
-        if stuck == "deactivate":
-            w.hub.manager.deactivate = hang
+        w.hub.store.set_enabled = w.hub.manager.deactivate = hang
 
         task = asyncio.create_task(w.ports.turn_off(Allowed.NO_PREMIUM))
         await in_store.wait()
@@ -354,7 +350,6 @@ class TestTurnOff:
             runner_module.STOP_STREAM_DEADLINE_S
             + discord_ports.STORE_OFF_DEADLINE_S
             + discord_ports.DEACTIVATE_DEADLINE_S
-            + discord_ports.LEAVE_CALL_DEADLINE_S
         )
         assert total < RADIO_CLOSE_TIMEOUT
 
