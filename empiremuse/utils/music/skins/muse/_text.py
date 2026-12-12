@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 from typing import Any, Callable, NamedTuple, Optional
 
 from empiremuse.rules.jukebox_panel import last_action_of
@@ -43,6 +44,8 @@ MINI_QUEUE_ITEMS = 3
 STATIC_QUEUE_ITEMS = 8
 TEXT_BAR_CELLS = 12
 BAR_FULL, BAR_HEAD, BAR_EMPTY = "▰", "●", "▱"  # os emojis pb_* da spec ainda não existem no kit (desvio, ver relatório)
+
+_ESCAPED = re.compile(r"\\(.)")
 
 Tr = Callable[..., str]
 
@@ -287,7 +290,8 @@ def queue_items(player: Any) -> tuple[str, list[Any]]:
 
 
 def _visible(text: str) -> int:
-    return len(text.replace("\\", ""))
+    """Quantos caracteres aparecem: a barra do escape não conta, a barra do próprio texto (``\\\\``) conta uma vez."""
+    return len(_ESCAPED.sub(r"\1", text))
 
 
 def _clip(text: str, limit: int) -> str:
@@ -327,9 +331,10 @@ def queue_row(
     room = width - ROW_NUMBER_WIDTH - ROW_SEPARATOR_WIDTH - len(length)
     if start is not None:
         room -= ROW_SEPARATOR_WIDTH + ROW_TIME_WIDTH
-    artist, who = _share_row(artist, who, room - min(min_title, _visible(title_md(track))))
+    title = title_md(track)
+    artist, who = _share_row(artist, who, room - min(min_title, _visible(title)))
     room -= sum(ROW_SEPARATOR_WIDTH + _visible(part) for part in (artist, who) if part)
-    title = external_text(track.single_title, room) or "—"
+    title = _clip(title, room)  # a mesma conta da reserva: o escape do markdown não gasta espaço
     when = relative(start) if start is not None else ""
     return f"`{n:02d}` " + " · ".join(part for part in (f"**{title}**", artist, length, who, when) if part)
 

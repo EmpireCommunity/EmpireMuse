@@ -1173,17 +1173,21 @@ class MusicSettings(commands.Cog):
         if not radio_allowed and plan_save(view.initial, view.draft, view.choices.radios, radio_allowed=True) != plan:
             text += "\n⚠️ " + tr("skin.no_permission")  # a edição das rádios foi descartada, a escrita fica bloqueada
 
-        global_data = await bot.get_global_data(guild.id, db_name=DBModel.guilds)
-        skins = await load_custom_skins(bot, guild.id, global_data)
-        if skins.rejected:
-            text += "\n\n⚠️ " + tr("skin.custom_rejected", count=skins.rejected)
-
         try:
+            global_data = await bot.get_global_data(guild.id, db_name=DBModel.guilds)
+            skins = await load_custom_skins(bot, guild.id, global_data)
+            if skins.rejected:
+                text += "\n\n⚠️ " + tr("skin.custom_rejected", count=skins.rejected)
             await reply(text)
-        finally:  # uma queda de rede não é ``HTTPException`` e sobe: o que gravou chega aos players e às rádios mesmo assim
-            redraw_radio_panels(bot.pool, guild.id, self._radio_panels(plan, current.radios, saved_plan.radio_looks))
-            if self._touches_players(plan):
-                await self._reload_player_skins(bot, guild.id, global_data, skins, inter.author.mention, tr)
+        except Exception:
+            # Já gravou: o banco ou a rede caiu depois (a queda de rede não é ``HTTPException``). Os players e as rádios se refazem
+            # e sobe o erro original: uma falha na recarga só vai ao log.
+            await self._refresh_after_partial_save(bot, guild.id, plan, current.radios, inter.author.mention, tr)
+            raise
+
+        redraw_radio_panels(bot.pool, guild.id, self._radio_panels(plan, current.radios, saved_plan.radio_looks))
+        if self._touches_players(plan):
+            await self._reload_player_skins(bot, guild.id, global_data, skins, inter.author.mention, tr)
 
     def _touches_players(self, plan) -> bool:
         """Só a skin das rádios mudou: os players ficam como estão."""

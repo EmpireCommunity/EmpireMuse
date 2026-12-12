@@ -640,6 +640,48 @@ class TestCommand:
 
     @pytest.mark.asyncio
     @pytest.mark.regression
+    async def test_a_reload_that_also_fails_does_not_hide_the_network_error_of_the_reply(self, monkeypatch, caplog):
+        async def reload(self, *args, **kwargs):
+            raise RuntimeError("recarga")
+
+        monkeypatch.setattr(MusicSettings, "_reload_player_skins", reload)
+
+        with pytest.raises(ConnectionError, match="rede"):
+            await run_skins(
+                monkeypatch,
+                Bot({"global_skin": False}),
+                change=lambda d: _replace(d, disc_motion=False),
+                reply_error=ConnectionError("rede"),
+            )
+
+        assert "Falha ao recarregar os players depois do /skins (RuntimeError)" in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    async def test_a_database_drop_right_after_saving_still_reloads_the_players(self, monkeypatch):
+        reloads, reads = [], []
+        load = music_settings.load_custom_skins
+
+        async def reload(self, *args, **kwargs):
+            reloads.append(args)
+
+        async def flaky(*args):
+            reads.append(args)
+            if len(reads) == 1:
+                raise ConnectionError("banco")
+            return await load(*args)
+
+        monkeypatch.setattr(MusicSettings, "_reload_player_skins", reload)
+        monkeypatch.setattr(music_settings, "load_custom_skins", flaky)
+        bot = Bot({"global_skin": False})
+
+        with pytest.raises(ConnectionError, match="banco"):
+            await run_skins(monkeypatch, bot, change=lambda d: _replace(d, disc_motion=False))
+
+        assert bot.global_writes and len(reloads) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
     async def test_a_failure_after_the_global_write_still_reconciles_the_players_with_what_was_saved(self, monkeypatch):
         calls = []
 

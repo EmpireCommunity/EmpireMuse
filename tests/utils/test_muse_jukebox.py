@@ -457,6 +457,20 @@ def test_a_long_artist_and_requester_are_clipped_so_the_row_still_fits(tr, width
 
 
 @pytest.mark.regression
+@pytest.mark.parametrize("title", ["Halo (Live)", "Halo (Live) [HD]"])  # 16 visíveis = a reserva da Jukebox Texto
+def test_a_short_title_with_markdown_characters_is_never_clipped(tr, title):
+    tx = muse_jukebox.tx
+    player = _player(tr, static=True)
+    player.guild.get_member = lambda member_id: SimpleNamespace(display_name="Maria_Eduarda_Cavalcanti")
+    track = _track(title)
+    track.authors_string = "Orquestra Filarmônica de Viena"
+
+    row = tx.queue_row(player, 1, track, None, width=tx.EMBED_ROW_WIDTH, min_title=tx.EMBED_ROW_MIN_TITLE)
+
+    assert f"**{title}**" in row.replace("\\", "")
+
+
+@pytest.mark.regression
 def test_a_private_call_has_no_timeline_and_the_idle_options_carry_no_track_title(tr):
     from empiremuse.utils.others import PlayerControls
 
