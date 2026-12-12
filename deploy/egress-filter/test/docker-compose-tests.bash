@@ -47,6 +47,8 @@ diagnose() {
     journalctl --no-pager -n 30 -u docker || true
 }
 must() { "$@" || { echo "ERRO de preparação: $*"; diagnose; exit 2; }; }
+# Com o pipefail, o `grep -q` que fecha o pipe antes do fim derruba quem ainda escreve e o caso reprova à toa: este lê tudo.
+has() { grep "$@" > /dev/null; }
 until_ok() { # until_ok SEGUNDOS comando...
     local deadline=$((SECONDS + $1))
     shift
@@ -170,7 +172,7 @@ documented_stop() { sed -n '/^ *if systemctl is-active --quiet nftables/,/^ *sys
 documented_stop "$SRC/COMPOSE.md" > "$WORK/parar-nftables"
 must test -s "$WORK/parar-nftables"
 must cmp "$WORK/parar-nftables" <(documented_stop "$SRC/README.md")
-flushes_on_stop() { systemctl show -p ExecStop nftables.service | grep -q 'flush ruleset'; }
+flushes_on_stop() { systemctl show -p ExecStop nftables.service | has 'flush ruleset'; }
 yes "controle: a parada normal do nftables.service apagaria as regras" flushes_on_stop
 must systemctl is-active --quiet nftables.service
 nft -s list ruleset > "$WORK/regras-antes" 2> /dev/null
@@ -199,7 +201,7 @@ recover() { sh -c "$RECOVERY"; }
 HOST_IP="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
 address() { docker inspect -f "{{(index .NetworkSettings.Networks \"$2\").$3}}" "$1"; } # address CONTAINER REDE CAMPO
 from_host() { python3 -c 'import socket, sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), 3)' "$1" "$2"; }
-from_bot() { docker exec "$BOT" python /app/client.py tcp "$1" "$2" 2> /dev/null | grep -qx OK; }
+from_bot() { docker exec "$BOT" python /app/client.py tcp "$1" "$2" 2> /dev/null | has -x OK; }
 open_from_bot() { docker exec "$BOT" python -c "import socket; socket.create_connection(('$1', $2), 5)"; }
 destinations() { # os destinos internos, relidos a cada vez: os IPs mudam quando o daemon reinicia
     echo "vizinho da mesma rede|$(address vizinho proxy IPAddress)|8080"
@@ -318,7 +320,7 @@ must test -n "$WAIT_FOR_CHECK"
 yes "a espera do guia termina" timeout 120 bash -c "$WAIT_FOR_CHECK"
 yes "o alerta parou o bot antes do fim da espera" is_stopped "$BOT"
 yes "a trava foi retirada" until_ok 30 test ! -e "$LOCK"
-alert_tells_recovery() { journalctl --no-pager -u "$UNIT-alert" | grep -qF "$RECOVERY"; }
+alert_tells_recovery() { journalctl --no-pager -u "$UNIT-alert" | has -F "$RECOVERY"; }
 yes "o alerta registra o comando de recuperação" until_ok 30 alert_tells_recovery
 no "sem a trava, docker start é recusado" docker start "$BOT"
 must docker network disconnect outra "$BOT"
@@ -331,8 +333,8 @@ cp -p "$COMPOSE" "$WORK/compose.bom"
 sed -i 's/^\( *\)mac_address: "02:45:4d:00:00:02"/\1# mac_address: "02:45:4d:00:00:02"/' "$COMPOSE"
 compose up -d bot > /dev/null 2>&1
 yes "o container sai com 78" until_ok 30 exited_with "$BOT" 78
-refusal_logged() { docker logs "$BOT" 2>&1 | grep -q 'interface fora do filtro'; }
-yes "o motivo está no log do container" refusal_logged
+refusal_logged() { docker logs "$BOT" 2>&1 | has 'interface fora do filtro'; }
+yes "o motivo está no log do container" until_ok 15 refusal_logged
 cp -p "$WORK/compose.bom" "$COMPOSE"
 must compose up -d --wait bot
 yes "com o mac_address de volta, o bot sobe" check identity --require-lock
