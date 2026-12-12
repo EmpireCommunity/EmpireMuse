@@ -76,7 +76,7 @@ Proposta, a executar depois do merge da fase 1; cada passo com verificação e r
 
 1. **Preparar:** criar o diretório (`mkdir -p /etc/empiremuse/egress`), registrar o estado atual com `systemctl is-enabled nftables.service > /etc/empiremuse/egress/nftables.service.estado-anterior` (o rollback o restaura) e então
    parar e mascarar o `nftables.service` com o bloco abaixo (o `/etc/nftables.conf` do Debian começa com `flush ruleset` e apagaria as tabelas do Docker e esta; a unit do filtro também tem `Conflicts=nftables.service`, que o
-   pararia do jeito normal); `systemctl is-active nftables.service` tem de responder `inactive` antes do passo 2;
+   pararia do jeito normal); `systemctl is-active nftables.service` tem de responder `inactive` antes do passo 2 (se responder `failed`, ele não está rodando: use `systemctl reset-failed nftables.service` e confira de novo);
    conferir que `/etc/resolv.conf` aponta para `127.0.0.53`. Copiar `empiremuse-egress.nft`, `egress-vars.nft` (de `egress-vars.nft.example`, com `relay_port` = `RADIO_RELAY_PORT` do bot e `deny_chain = deny_observe`), este README
    e as units para `/etc/empiremuse/egress/` e `/etc/systemd/system/`; `check-egress-filter.py` **e** `check-egress-env.py` para `/usr/local/sbin/` (root, 0755). Criar `/etc/empiremuse/egress/check.env` com
    `EGRESS_UID=10001` (igual ao `bot_uid` do `egress-vars.nft`) e `EGRESS_CHECK_ARGS=--env <caminho da credencial do bot> --runtime-dir <pasta>` (as units do filtro e do vigia leem este arquivo). A `<pasta>` é o `EMPIREMUSE_HOME` do bot, que a credencial tem de definir; se a unit do bot a monta

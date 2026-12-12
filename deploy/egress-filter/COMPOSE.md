@@ -58,7 +58,8 @@ Vazias por padrão. Aplique com `systemctl reload empiremuse-egress-compose`.
 - **Mongo do `docker-compose.deps.yml`:** descomente o `mac_address` dele e use `define mongo_macs = { 02:45:4d:00:00:03 }`. Libera só a porta TCP 27017 daquele
   container. Um Mongo em outro projeto, no host ou na rede local não tem exceção.
 - **DNS em endereço privado** (o roteador, por exemplo): só é preciso se `docker exec empiremuse cat /etc/resolv.conf` mostrar, na linha `ExtServers`, um
-  endereço privado **sem** `host(...)`. Com `host(...)` é o Docker que consulta, fora do filtro. Use `define dns_servers4 = { 192.168.1.1 }`.
+  endereço privado **sem** `host(...)`. Com `host(...)` é o Docker que consulta, fora do filtro. Use `define dns_servers4 = { 192.168.1.1 }`. Se o servidor for um container da mesma rede, dê a ele um
+  `ipv4_address` fixo: o endereço pode mudar na recriação, e a exceção passaria a valer para outro container.
 - **Host que sai para a internet por uma ponte** (`br0`, `vmbr0`, comum em virtualização): `define uplink_bridges = { "br0" }`. Nunca uma ponte do Docker.
 
 Outro projeto, serviço, uid ou nome de container: crie `/etc/empiremuse/egress-compose/check.env` com
@@ -88,6 +89,7 @@ if systemctl is-active --quiet nftables.service; then
 fi
 systemctl mask nftables.service
 systemctl is-active nftables.service   # tem de responder "inactive"; senão, pare aqui: iniciar o filtro o pararia do jeito normal
+# Se responder "failed", ele não está rodando: use `systemctl reset-failed nftables.service` e confira de novo.
 install -m 0644 deploy/egress-filter/empiremuse-egress-compose.nft deploy/egress-filter/COMPOSE.md /etc/empiremuse/egress-compose/
 install -m 0644 deploy/egress-filter/egress-compose-vars.nft.example /etc/empiremuse/egress-compose/egress-compose-vars.nft
 install -m 0755 deploy/egress-filter/check-egress-filter.py deploy/egress-filter/check-egress-compose.py /usr/local/sbin/
