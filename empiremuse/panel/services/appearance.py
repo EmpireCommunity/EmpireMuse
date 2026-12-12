@@ -43,6 +43,7 @@ from empiremuse.rules.skins import (
 logger = logging.getLogger(__name__)
 
 MSG_SKIN = "Escolha uma skin da lista."
+AMBIGUOUS_CLASSICS = ("default", "default_progressbar")  # o id sozinho parece dizer "a skin padrão"
 
 
 def _offered(names: tuple[str, ...]) -> tuple[str, ...]:
@@ -64,8 +65,10 @@ def _names(tr: Translator) -> dict[str, str]:
 
 
 def skin_names(pool: Any) -> dict[str, str]:
-    """Nome de exibição das skins do EmpireMuse (``id -> nome`` no idioma do painel); as Clássicas mostram o id."""
-    return _names(panel_translator(pool))
+    """Nome de exibição das skins nos selects do painel (``id -> nome`` no idioma dele); as Clássicas mostram o id, e as de
+    ``AMBIGUOUS_CLASSICS`` também a família."""
+    tr = panel_translator(pool)
+    return {**_names(tr), **{skin_id: f"{skin_id} ({tr('skin.classic')})" for skin_id in AMBIGUOUS_CLASSICS}}
 
 
 def offered_skin_names(pool: Any, ids: tuple[str, ...]) -> list[dict[str, Any]]:

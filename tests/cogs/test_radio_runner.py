@@ -228,36 +228,22 @@ class TestStart:
 
     @pytest.mark.asyncio
     @pytest.mark.regression
-    @pytest.mark.parametrize("cancelled", [False, True])
-    async def test_a_turn_off_that_never_answers_ends_at_the_deadline(self, cancelled, monkeypatch, caplog) -> None:
-        """Prazo zero no lugar do relógio: o ``turn_off`` pendurado é cortado na volta seguinte do loop."""
-        monkeypatch.setattr(runner_module, "TURN_OFF_DEADLINE_S", 0)
-        runner, ports, _ = make()
+    @pytest.mark.parametrize("way", ["stop", "shutdown"])
+    async def test_a_stream_that_never_closes_does_not_hold_the_halt(self, way, monkeypatch, caplog) -> None:
+        """Prazo zero no lugar do relógio: a espera pendurada é cortada na volta seguinte do loop."""
+        monkeypatch.setattr(runner_module, "STOP_STREAM_DEADLINE_S", 0)
+        runner, ports, states = make()
         await runner.start()
-        closing = asyncio.Event()
+        ports.stop_stream = asyncio.Event().wait
 
-        async def slow_stop() -> None:
-            closing.set()
-            await asyncio.Event().wait()
-
-        async def stuck(_reason) -> None:
-            await asyncio.Event().wait()
-
-        ports.turn_off = stuck
-        if cancelled:
-            ports.stop_stream = slow_stop
-        task = asyncio.create_task(runner._shutdown(Allowed.NO_PREMIUM))
-        if cancelled:
-            await closing.wait()
-            task.cancel()
+        task = asyncio.create_task(runner.stop() if way == "stop" else runner._shutdown(Allowed.NO_PREMIUM))
         for _ in range(20):
             await asyncio.sleep(0)
 
-        assert task.done() and runner.phase is Phase.OFF
-        # Cancelada, segue cancelada e a falha vai só ao log; sem cancelamento, o prazo sobe como qualquer falha.
-        assert task.cancelled() is cancelled
-        assert cancelled or isinstance(task.exception(), TimeoutError)
-        assert ("não registrada ao cancelar (TimeoutError)" in caplog.text) is cancelled
+        assert task.done() and task.exception() is None
+        assert runner.phase is Phase.OFF and states[-1] is None and ports.stopped_for_good == 1
+        assert ports.offs == ([] if way == "stop" else [Allowed.NO_PREMIUM])
+        assert "Fluxo da rádio não fechou ao desligar (TimeoutError)" in caplog.text
 
 
 class TestReconnectNow:

@@ -3,6 +3,7 @@ do comando, skins personalizadas preservadas (S-04 privado), prefixo + cache do 
 e efeitos em memória. Regras extraídas do código em helpers_settings (command_*)."""
 
 import copy
+import re
 from urllib.parse import urlencode
 
 from tests.panel.helpers_settings import HOSTILE_SKIN, assentar, command_prefix_max_length
@@ -22,6 +23,17 @@ class AppearanceReadTest(HttpBase):
         _, form, _ = self.open_form(browser, 100, "aparencia", "skin")
         assert set(form.choices("skin")) == {"default", HOSTILE_SKIN}
         assert set(form.choices("static_skin")) == {"default", "green", "blue"}
+
+    def test_the_ambiguous_classics_say_their_family_and_still_submit_the_id(self):
+        browser = self.logged_in()
+        skins = self.world.bot1.player_skins
+        skins["default_progressbar"] = skins["default"]
+        _, form, page = self.open_form(browser, 100, "aparencia", "skin")
+        html = page if isinstance(page, str) else page.body.decode()
+        assert {"default", "default_progressbar"} <= set(form.choices("skin"))
+        for skin_id in ("default", "default_progressbar"):
+            assert re.search(rf'<option value="{skin_id}"[^>]*>{skin_id} \(Clássica\)</option>', html)
+        assert re.search(r'<option value="neon"[^>]*>neon</option>', html)
 
 
 # ============================================================================ Aparência: escrita no servidor

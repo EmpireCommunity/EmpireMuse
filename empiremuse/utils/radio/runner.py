@@ -43,8 +43,8 @@ STABLE_AFTER_S = 120.0  # conectada por tanto tempo, a próxima queda recomeça 
 OUT_OF_CALL_TICKS = (
     2  # passos seguidos fora da call até o vigia religar (a rádio volta pelo recuo, sem depender do evento do Discord)
 )
-TURN_OFF_DEADLINE_S = (
-    8.0  # registrar a perda do direito (banco e saída da call): abaixo dos 10 s que o pool espera as rádios ao fechar
+STOP_STREAM_DEADLINE_S = (
+    1.5  # fechar o fluxo ao desligar; com os prazos do ``turn_off`` (discord_ports) fica abaixo dos 10 s do pool
 )
 VERDICT_EVERY_S = 30.0  # reconfere premium/canal/permissão de quem está tocando ou pausada
 
@@ -226,25 +226,20 @@ class RadioRunner:
             # Mesmo cancelada no meio (fechamento do bot, desligamento concorrente) a perda do direito vai à store: ``set_enabled``
             # é idempotente, então quem já desligou não perde a autoria, e o ``deactivate`` não cancela a própria tarefa.
             if not cancelled:
-                await self._turn_off(reason)  # sem cancelamento, a falha dele (inclusive o prazo) sobe como sempre
+                await self.ports.turn_off(reason)  # sem cancelamento, a falha dele (inclusive o prazo) sobe como sempre
             else:
                 try:
-                    await self._turn_off(reason)
+                    await self.ports.turn_off(reason)
                 except Exception as error:  # noqa: BLE001 - a CancelledError original segue; só o tipo vai ao log (R-12)
                     logger.warning("Perda do direito da rádio não registrada ao cancelar (%s)", type(error).__name__)
 
-    async def _turn_off(self, reason: Allowed) -> None:
-        """``turn_off`` com prazo: um banco ou Discord que não responde não segura o desligamento. Roda NESTA tarefa, porque o
-        ``deactivate`` poupa a tarefa atual e cancelaria a partida se ela fosse outra."""
-        async with asyncio.timeout(TURN_OFF_DEADLINE_S):
-            await self.ports.turn_off(reason)
-
     async def _halt(self) -> None:
-        """Para de vez e chega SEMPRE ao ``OFF``: uma falha ao fechar o fluxo ou ao cancelar o redesenho vai ao log e não deixa a
-        rádio "ligada" nem pula o ``turn_off`` de quem perdeu o direito."""
+        """Para de vez e chega SEMPRE ao ``OFF``: uma falha ao fechar o fluxo (inclusive o fim do prazo) ou ao cancelar o redesenho
+        vai ao log e não deixa a rádio "ligada" nem pula o ``turn_off`` de quem perdeu o direito."""
         self._stopped = True
         try:
-            await self.ports.stop_stream()
+            async with asyncio.timeout(STOP_STREAM_DEADLINE_S):
+                await self.ports.stop_stream()
         except Exception as error:  # noqa: BLE001 - só o tipo vai ao log (R-12)
             logger.warning("Fluxo da rádio não fechou ao desligar (%s)", type(error).__name__)
         finally:
