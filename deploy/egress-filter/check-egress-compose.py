@@ -53,6 +53,7 @@ RUNTIME_DIR = "/run/empiremuse-egress-compose"
 LOCK_NAME = "trava.json"
 SNAPSHOT_NAME = "retrato.json"
 LOCK_VERSION = 1
+IDENTITY_READS = 5
 LOCK_TARGET = "/run/empiremuse-egress/trava.json"  # o mesmo caminho de empiremuse/egress_lock.py
 DOCKER_UNIT = "docker.service"
 ENGINES = ("docker", "containerd", "podman")
@@ -111,6 +112,7 @@ EXPECTED_RULES: dict[str, dict[str, tuple[str, ...]]] = {
             "ether type == arp; accept",
             _ND,
             _DB_ACCEPT,
+            _DNS,
             f"ip daddr . th dport != @seen4; {_SYN}; limit; log; add @seen4",
             f"ip6 daddr . th dport != @seen6; {_SYN}; limit; log; add @seen6",
             f"{_SYN}; counter; jump DENY",
@@ -131,23 +133,26 @@ _PLAIN: frozenset[str] = frozenset()
 _INTERVAL = frozenset({"interval"})
 _DYNAMIC = frozenset({"dynamic", "timeout"})
 _SEEN_SETS = {"seen4": ("ipv4_addr . inet_service", _DYNAMIC), "seen6": ("ipv6_addr . inet_service", _DYNAMIC)}
-_MAC_SETS = {"bot_mac": ("ether_addr", _PLAIN), "mongo_mac": ("ether_addr", _PLAIN)}
+# Iguais nas duas tabelas, inclusive nos elementos.
+_MAC_SET = ("ether_addr", _PLAIN)
+_SHARED_SETS = {"bot_mac": _MAC_SET, "mongo_mac": _MAC_SET, "dns4": ("ipv4_addr", _PLAIN)}
 EXPECTED_SETS: dict[str, dict[str, tuple[str, frozenset[str]]]] = {
     "inet": {
-        **_MAC_SETS,
+        **_SHARED_SETS,
         **_SEEN_SETS,
-        "dns4": ("ipv4_addr", _PLAIN),
         "uplink": ("ifname", _PLAIN),
         "deny4": ("ipv4_addr", _INTERVAL),
         "deny6": ("ipv6_addr", _INTERVAL),
     },
-    "bridge": {**_MAC_SETS, **_SEEN_SETS},
+    "bridge": {**_SHARED_SETS, **_SEEN_SETS},
 }
 
 # Tuplas nomeadas de propósito (ver check-egress-filter.py): este script roda com o python3 do host, anterior ao 3.14.
 _RUN_ERRORS = (OSError, subprocess.SubprocessError)
 _JSON_ERRORS = (json.JSONDecodeError, KeyError, TypeError, AttributeError, IndexError)
 _TABLE_ERRORS = (CheckError, OSError, *_JSON_ERRORS)
+
+ByName = Mapping[str, Mapping[str, Any]]
 
 
 class DaemonError(Exception):
@@ -165,8 +170,8 @@ class Approved:
     enforcing: bool
     bot_macs: frozenset[str]
     db_macs: frozenset[str]
-    dns4: tuple[str, ...]
-    uplink: tuple[str, ...]
+    dns4: frozenset[str]
+    uplink: frozenset[str]
 
 
 def _say(text: str, *, critical: bool = False) -> None:
@@ -295,35 +300,33 @@ def _check_mac(mac: str, what: str) -> None:
         raise CheckError(f"{what}: {mac} não é um MAC local unicast fora do prefixo 02:42")
 
 
-def _check_values(
-    tables: Mapping[str, Mapping[str, Any]],
-) -> tuple[frozenset[str], frozenset[str], list[str], list[str]]:
+def _check_values(tables: ByName) -> tuple[frozenset[str], ...]:
     """(MACs do bot, MACs do mongo, DNS, pontes de uplink), sem os marcadores de "nenhuma exceção"."""
-    macs = {name: {family: frozenset(_elements(sets, name)) for family, sets in tables.items()} for name in _MAC_SETS}
-    for name, found in macs.items():
+    shared = {name: {key: frozenset(_elements(sets, name)) for key, sets in tables.items()} for name in _SHARED_SETS}
+    for name, found in shared.items():
         if found["inet"] != found["bridge"]:
             raise CheckError(f"o conjunto {name} difere entre as tabelas inet e bridge")
-    bot, mongo = macs["bot_mac"]["inet"], macs["mongo_mac"]["inet"] - {NO_MAC}
+    bot, mongo = shared["bot_mac"]["inet"], shared["mongo_mac"]["inet"] - {NO_MAC}
+    dns = shared["dns4"]["inet"] - {NO_DNS}
     for mac in bot:
         _check_mac(mac, "bot_macs")
     for mac in mongo:
         _check_mac(mac, "mongo_macs")
     if bot & mongo:
         raise CheckError("o mesmo MAC aparece como bot e como mongo")
-    dns = [address for address in _elements(tables["inet"], "dns4") if address != NO_DNS]
     for address in dns:
         try:
             ipaddress.IPv4Address(address)
         except ValueError as error:
             raise CheckError("dns_servers4 só aceita endereços IPv4 exatos") from error
-    uplink = [name for name in _elements(tables["inet"], "uplink") if name != NO_UPLINK]
+    uplink = frozenset(_elements(tables["inet"], "uplink")) - {NO_UPLINK}
     for name in uplink:
         if "*" in name or _DOCKER_BRIDGE.fullmatch(name):
             raise CheckError(f"uplink_bridges não pode ter um curinga nem uma ponte do Docker ({name})")
     return bot, mongo, dns, uplink
 
 
-def validate(documents: Mapping[str, Mapping[str, Any]]) -> Approved:
+def validate(documents: ByName) -> Approved:
     """A validação em mundo fechado das duas tabelas vivas. Devolve o que elas aprovam ou levanta CheckError."""
     modes: set[str] = set()
     tables: dict[str, Mapping[str, Any]] = {}
@@ -347,8 +350,7 @@ def validate(documents: Mapping[str, Mapping[str, Any]]) -> Approved:
         raise CheckError("as tabelas inet e bridge estão em modos diferentes (recusa e observação)")
     host.check_cover(tables["inet"], "deny4", host.REQUIRED_DENY4)
     host.check_cover(tables["inet"], "deny6", host.REQUIRED_DENY6)
-    bot, mongo, dns, uplink = _check_values(tables)
-    return Approved("deny_enforce" in modes, bot, mongo, tuple(dns), tuple(uplink))
+    return Approved("deny_enforce" in modes, *_check_values(tables))
 
 
 # --------------------------------------------------------------------------- identidade: regras puras
@@ -421,9 +423,7 @@ def _lock_problems(container: Mapping[str, Any], lock: str) -> list[str]:
     return ["a trava não está montada (bloco opt-in do compose comentado ou apagado)"]
 
 
-def _network_problems(
-    container: Mapping[str, Any], networks: Mapping[str, Mapping[str, Any]], approved: Approved
-) -> list[str]:
+def _network_problems(container: Mapping[str, Any], networks: ByName, approved: Approved) -> list[str]:
     endpoints = container["NetworkSettings"].get("Networks") or {}
     if not endpoints:
         return ["o container não está em nenhuma rede"]
@@ -447,12 +447,7 @@ def _network_problems(
 
 
 def container_problems(
-    container: Mapping[str, Any],
-    networks: Mapping[str, Mapping[str, Any]],
-    approved: Approved,
-    *,
-    uid: int,
-    lock: str | None,
+    container: Mapping[str, Any], networks: ByName, approved: Approved, *, uid: int, lock: str | None
 ) -> list[str]:
     """Tudo que impede ESTE container de ser o que o filtro reconhece. `lock` é o caminho da trava no host, ou None na observação."""
     labels = container["Config"].get("Labels") or {}
@@ -551,10 +546,7 @@ class Docker:
 
     def is_mongo(self, identifier: str) -> bool:
         labels = self._json("container", "inspect", identifier)[0]["Config"].get("Labels") or {}
-        return (labels.get("com.docker.compose.project"), labels.get("com.docker.compose.service")) == (
-            self._project,
-            "mongo",
-        )
+        return [labels.get(f"com.docker.compose.{name}") for name in ("project", "service")] == [self._project, "mongo"]
 
     def stop(self, identifier: str) -> bool:
         """Para o container e confirma. True só se ele comprovadamente não está rodando."""
@@ -571,10 +563,13 @@ class Docker:
         return False
 
 
-def check_identity(docker: Docker, approved: Approved, *, uid: int, lock: str | None, required: bool) -> None:
-    """Levanta IdentityError se algum bot em uso não é o que o filtro reconhece. Sem bot rodando não há o que proteger."""
+def _read_identity(
+    docker: Docker, approved: Approved, *, uid: int, lock: str | None, required: bool
+) -> tuple[list[str], list[str]]:
+    """Uma leitura: (ids dos bots em uso, problemas). Sem bot rodando não há o que proteger."""
     problems, live = list[str](), list[bool]()
-    for identifier in docker.running_bots():
+    identifiers = docker.running_bots()
+    for identifier in identifiers:
         container = docker.container(identifier)
         if container is None:
             continue
@@ -595,8 +590,21 @@ def check_identity(docker: Docker, approved: Approved, *, uid: int, lock: str | 
         problems += docker.host_problems()
     if required and not any(live):
         problems.append("o bot não está rodando; suba-o e confira de novo")
-    if problems:
-        raise IdentityError("; ".join(problems))
+    return identifiers, problems
+
+
+def check_identity(docker: Docker, approved: Approved, *, uid: int, lock: str | None, required: bool) -> None:
+    """Levanta IdentityError se algum bot em uso não é o que o filtro reconhece."""
+    # As consultas são separadas, e um /update pode trocar um container no meio: um problema só vale se a leitura seguinte o repetir.
+    previous = None
+    for _ in range(IDENTITY_READS):
+        current = _read_identity(docker, approved, uid=uid, lock=lock, required=required)
+        if not current[1]:
+            return
+        if current == previous:
+            raise IdentityError("; ".join(current[1]))
+        previous = current
+    raise DaemonError("o container do bot mudou a cada leitura da conferência")
 
 
 # --------------------------------------------------------------------------- estado no disco e comandos
@@ -654,14 +662,9 @@ def _clear_lock(path: str) -> None:
 
 def write_lock(path: str, macs: Iterable[str]) -> None:
     payload = json.dumps({"version": LOCK_VERSION, "macs": sorted(macs)})
-    temp = f"{path}.tmp"
-    descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o444)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(payload + "\n")
-    os.chmod(temp, 0o444)  # o uid do bot lê de dentro do container
     if os.path.isdir(path):
         _clear_lock(path)
-    os.replace(temp, path)
+    host.write_atomic(path, payload + "\n", 0o444)  # o uid do bot lê de dentro do container
 
 
 def withdraw_lock(context: Context, *, every_bot: bool) -> bool:
@@ -717,11 +720,8 @@ def command_publish(context: Context) -> int:
         return 1
     if not approved.enforcing and not withdraw_lock(context, every_bot=False):
         return 1
-    exceptions = [
-        f"{name}={','.join(sorted(values))}"
-        for name, values in (("mongo", approved.db_macs), ("dns", approved.dns4), ("uplink", approved.uplink))
-        if values
-    ]
+    found = {"mongo": approved.db_macs, "dns": approved.dns4, "uplink": approved.uplink}
+    exceptions = [f"{name}={','.join(sorted(values))}" for name, values in found.items() if values]
     mode = "recusa, trava publicada" if approved.enforcing else "OBSERVAÇÃO (só conta e registra), sem trava"
     sys.stdout.write(f"filtro de saída (compose) ativo: {mode}; exceções: {' '.join(exceptions) or 'nenhuma'}\n")
     return 0

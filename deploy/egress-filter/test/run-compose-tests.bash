@@ -94,7 +94,7 @@ NFT
 
 server() { local ns="$1"; shift; ip netns exec "$ns" python3 "$HERE/server.py" "$@" & }
 server bot tcp:10.88.0.2:6000 tcp:10.87.0.2:6000 "tcp:[fd00:87::2]:6000"
-server viz tcp:10.87.0.3:80 udp:10.87.0.3:53 "tcp:[fd00:87::3]:80"
+server viz tcp:10.87.0.3:80 tcp:10.87.0.3:53 udp:10.87.0.3:53 udp:10.87.0.3:5353 "tcp:[fd00:87::3]:80"
 server mon tcp:10.88.0.4:27017 tcp:10.88.0.4:22 udp:10.88.0.4:27017 "tcp:[2001:db8:a::4]:27017" "tcp:[2001:db8:a::4]:22"
 server out tcp:10.89.0.3:80 tcp:198.51.100.3:80 "tcp:[2001:db8:c::3]:80"
 server net tcp:192.0.2.10:443 udp:192.0.2.10:443 "tcp:[2001:db8:b::10]:443" tcp:10.9.9.9:443 udp:10.9.9.9:53 tcp:169.254.169.254:80 \
@@ -168,6 +168,12 @@ ALLOW=(
 )
 DB_ALLOW=("mongo:27017|bot tcp 10.88.0.4 27017" "mongo:27017 por IPv6|bot tcp 2001:db8:a::4 27017")
 DNS_ALLOW=("resolvedor privado TCP|bot tcp 192.168.1.1 53" "resolvedor privado UDP|bot udp 192.168.1.1 53")
+NEIGHBOR_DNS_ALLOW=("resolvedor na mesma ponte TCP|bot tcp 10.87.0.3 53" "resolvedor na mesma ponte UDP|bot udp 10.87.0.3 53")
+NEIGHBOR_DNS_DENY=(
+    "resolvedor na mesma ponte em outra porta|bot tcp 10.87.0.3 80"
+    "resolvedor na mesma ponte em outra porta por UDP|bot udp 10.87.0.3 5353"
+    "outro vizinho na 22, com o resolvedor liberado|bot tcp 10.88.0.4 22"
+)
 DENY=(
     "vizinho da mesma ponte|bot tcp 10.87.0.3 80"
     "vizinho da mesma ponte por IPv6|bot tcp fd00:87::3 80"
@@ -194,14 +200,14 @@ DENY=(
 )
 
 echo "== 0. sem o filtro: todos os casos são alcançáveis (nenhum caso negado passa vazio)"
-group allow "sem filtro: " "${ALLOW[@]}" "${DB_ALLOW[@]}" "${DNS_ALLOW[@]}" "${DENY[@]}"
+group allow "sem filtro: " "${ALLOW[@]}" "${DB_ALLOW[@]}" "${DNS_ALLOW[@]}" "${DENY[@]}" "${NEIGHBOR_DNS_ALLOW[@]}" "${NEIGHBOR_DNS_DENY[@]}"
 [ "$failures" -eq 0 ] || { echo "a topologia de teste está errada"; exit 2; }
 PHASE=filter
 
 echo "== 1. recusa, sem exceções"
 load deny_enforce
 group allow "" "${ALLOW[@]}"
-group deny "" "${DENY[@]}" "${DB_ALLOW[@]}" "${DNS_ALLOW[@]}"
+group deny "" "${DENY[@]}" "${DB_ALLOW[@]}" "${DNS_ALLOW[@]}" "${NEIGHBOR_DNS_ALLOW[@]}"
 refused() { [ "$(from bot tcp "$1" "$2")" = BLOCKED:ConnectionRefusedError ]; }
 truth "outra ponte é recusada na hora, sem esperar o timeout" refused 10.89.0.3 80
 truth "o host é recusado na hora, sem esperar o timeout" refused 10.88.0.1 2375
@@ -217,13 +223,22 @@ group deny "" "${DENY[@]}"
 ip -n bot -6 neigh flush all 2> /dev/null
 result "Neighbor Discovery entre vizinhos da ponte (mongo por IPv6)" allow "$(from bot tcp 2001:db8:a::4 27017)"
 
+neighbor_dns() { # neighbor_dns PREFIXO   o resolvedor é um container da mesma ponte: só a porta 53 dele passa
+    load deny_enforce "" 10.87.0.3
+    group allow "$1" "${NEIGHBOR_DNS_ALLOW[@]}"
+    group deny "$1" "${NEIGHBOR_DNS_DENY[@]}"
+}
+neighbor_dns ""
+
 echo "== 3. br_netfilter (os quadros da ponte também passam pelos ganchos inet)"
 if [ -e /proc/sys/net/bridge/bridge-nf-call-iptables ]; then
     for value in 0 1; do
         sysctl -qw "net.bridge.bridge-nf-call-iptables=$value" "net.bridge.bridge-nf-call-ip6tables=$value"
         flush_neighbors 2> /dev/null
+        load deny_enforce "$DB_MAC" 192.168.1.1
         group allow "br_netfilter=$value: " "${ALLOW[@]}" "${DB_ALLOW[@]}"
         group deny "br_netfilter=$value: " "${DENY[@]}"
+        neighbor_dns "br_netfilter=$value: "
     done
 elif [ "${BR_NETFILTER:-}" = require ]; then
     result "br_netfilter disponível (exigido por BR_NETFILTER=require)" allow AUSENTE
@@ -280,15 +295,15 @@ falsehood "retire remove a tabela bridge" nft list table bridge empiremuse_egres
 truth "retire não mexe em outra tabela" nft list table ip teste_dnat
 truth "retire de novo não falha" check retire
 
-altered() { # altered RÓTULO MOTIVO 'texto antigo' 'texto novo'   o check tem de reprovar a tabela alterada, por este motivo
-    python3 - "$RULES" "$WORK/alterado.nft" "$3" "$4" << 'PY' || { echo "ERRO de preparação: alteração inválida ($1)"; exit 2; }
+altered() { # altered RÓTULO MOTIVO 'texto antigo' 'texto novo' [VEZES]   o check tem de reprovar a tabela alterada, por este motivo
+    python3 - "$RULES" "$WORK/alterado.nft" "$3" "$4" "${5:-1}" << 'PY' || { echo "ERRO de preparação: alteração inválida ($1)"; exit 2; }
 import sys
 
-src, dst, old, new = sys.argv[1:5]
+src, dst, old, new, times = sys.argv[1:6]
 text = open(src, encoding="utf-8").read()
 if old not in text:
     sys.exit("o trecho a alterar não existe no arquivo de regras: " + old)
-open(dst, "w", encoding="utf-8").write(text.replace(old, new, 1))
+open(dst, "w", encoding="utf-8").write(text.replace(old, new, int(times)))
 PY
     LOAD_FILE="$WORK/alterado.nft" load deny_enforce
     refuses "$1" "$2"
@@ -310,6 +325,9 @@ else
     altered "faixa removida" "deny4 não cobre 192.168.0.0/16" '192.168.0.0/16, 198.18.0.0/15' '198.18.0.0/15'
     altered "MACs do bot com validade" "o conjunto inet bot_mac não tem o tipo" $'        type ether_addr\n        elements = $bot_macs' $'        type ether_addr\n        timeout 1h\n        elements = $bot_macs'
     altered "MACs do bot diferentes entre as tabelas" "bot_mac difere entre as tabelas" 'elements = $bot_macs' 'elements = { 02:45:4d:00:00:09 }'
+    altered "MAC do bot zerado" "bot_macs: 00:00:00:00:00:00" 'elements = $bot_macs' 'elements = { 00:00:00:00:00:00 }' 2
+    altered "resolvedor diferente entre as tabelas" "dns4 difere entre as tabelas" 'elements = $dns_servers4' 'elements = { 192.168.1.1 }'
+    altered "DNS da ponte em outra porta" "(bot_neighbor)" $'27017 accept\n        ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept\n        ip daddr . th' $'27017 accept\n        ip daddr @dns4 meta l4proto { tcp, udp } th dport 80 accept\n        ip daddr . th'
     altered "cadeia a mais" "as cadeias da tabela inet" '    chain forward {' $'    chain outra {\n    }\n    chain forward {'
     altered "cadeia que recusa trocada na ponte" "(deny_enforce)" $'    chain deny_enforce {\n        drop' $'    chain deny_enforce {\n        accept'
     syn='        tcp flags & (syn | ack) == syn counter jump '

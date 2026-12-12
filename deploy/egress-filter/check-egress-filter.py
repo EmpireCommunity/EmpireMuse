@@ -30,6 +30,7 @@ ausente ou com dono/permissão errados é falha. Com `--state` o vigia só sai c
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import importlib.util
 import ipaddress
@@ -546,14 +547,26 @@ def normalize(document: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+def write_atomic(path: str, payload: str, mode: int) -> None:
+    """Grava por um arquivo temporário e troca. Um temporário que sobrou é apagado antes: sem CAP_DAC_OVERRIDE nem o root reabre um 0444."""
+    temp = f"{path}.tmp"
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(temp)
+    try:
+        descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.chmod(temp, mode)
+        os.replace(temp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
 def write_snapshot(path: str, document: dict[str, Any]) -> None:
     payload = json.dumps({"version": SNAPSHOT_VERSION, "table": normalize(document)}, sort_keys=True)
-    temp = f"{path}.tmp"
-    descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(payload)
-    os.chmod(temp, 0o600)
-    os.replace(temp, path)
+    write_atomic(path, payload, 0o600)
 
 
 def compare_snapshot(document: dict[str, Any], path: str) -> None:

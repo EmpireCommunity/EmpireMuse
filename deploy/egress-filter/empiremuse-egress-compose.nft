@@ -75,7 +75,7 @@ table inet empiremuse_egress_compose {
     chain bot_forward {
         ct state established accept
         ct state related meta l4proto { icmp, ipv6-icmp } accept
-        # Com br_netfilter ligado, os quadros da mesma ponte também passam por aqui: o Neighbor Discovery e a exceção do Mongo se repetem.
+        # Com br_netfilter ligado, os quadros da mesma ponte também passam por aqui: o Neighbor Discovery e as exceções do Mongo e do DNS se repetem.
         icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
         ether daddr @mongo_mac tcp dport 27017 accept
         ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept
@@ -120,6 +120,10 @@ table bridge empiremuse_egress_compose {
         type ether_addr
         elements = $mongo_macs
     }
+    set dns4 {
+        type ipv4_addr
+        elements = $dns_servers4
+    }
     set seen4 {
         type ipv4_addr . inet_service
         flags dynamic,timeout
@@ -147,6 +151,7 @@ table bridge empiremuse_egress_compose {
         ether type arp accept
         icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
         ether daddr @mongo_mac tcp dport 27017 accept
+        ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept
         ip daddr . th dport != @seen4 tcp flags & (syn | ack) == syn limit rate 30/minute burst 30 packets log prefix "empiremuse-egress-compose vizinho: " level info add @seen4 { ip daddr . th dport }
         ip6 daddr . th dport != @seen6 tcp flags & (syn | ack) == syn limit rate 30/minute burst 30 packets log prefix "empiremuse-egress-compose vizinho: " level info add @seen6 { ip6 daddr . th dport }
         tcp flags & (syn | ack) == syn counter jump $deny_chain

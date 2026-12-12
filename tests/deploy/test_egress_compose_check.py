@@ -37,7 +37,7 @@ def load_check() -> ModuleType:
 
 
 check = load_check()
-APPROVED = check.Approved(True, frozenset({MAC_DEFAULT, MAC_PROXY}), frozenset({MAC_MONGO}), (), ())
+APPROVED = check.Approved(True, frozenset({MAC_DEFAULT, MAC_PROXY}), frozenset({MAC_MONGO}), frozenset(), frozenset())
 
 
 def bot(**host_config) -> dict:
@@ -269,6 +269,30 @@ def test_the_lock_is_readable_by_the_bot_and_lists_the_macs(context):
     assert json.loads(lock.read_text()) == {"version": 1, "macs": [MAC_DEFAULT, MAC_PROXY]}
 
 
+@pytest.mark.regression
+def test_a_lock_write_survives_a_leftover_temp_file_and_leaves_none_behind(tmp_path, monkeypatch):
+    lock = tmp_path / check.LOCK_NAME
+    leftover = tmp_path / f"{check.LOCK_NAME}.tmp"
+    leftover.write_text("pela metade")
+    leftover.chmod(0o444)
+
+    check.write_lock(str(lock), [MAC_DEFAULT])
+    assert json.loads(lock.read_text())["macs"] == [MAC_DEFAULT]
+
+    def full_disk(*_args):
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(check.os, "replace", full_disk)
+    for write in (
+        lambda: check.write_lock(str(lock), []),
+        lambda: check.host.write_snapshot(str(lock), {"nftables": []}),
+    ):
+        with pytest.raises(OSError, match="disco cheio"):
+            write()
+        assert not leftover.exists()
+    assert json.loads(lock.read_text())["macs"] == [MAC_DEFAULT]
+
+
 def test_the_watch_acts_on_the_first_identity_failure(context, tmp_path):
     docker = FakeDocker()
     ctx = context(docker)
@@ -278,6 +302,71 @@ def test_the_watch_acts_on_the_first_identity_failure(context, tmp_path):
 
     good["NetworkSettings"]["Networks"]["proxy"]["MacAddress"] = "9a:77:1c:2c:aa:5e"
     assert watch(ctx, tmp_path) == 1
+
+
+class ReplacedBots(FakeDocker):
+    """A cada consulta às redes o bot já foi trocado por outro, com os mesmos MACs, como num /update. `swaps` limita as trocas."""
+
+    def __init__(self, container, swaps):
+        super().__init__([container])
+        self.swaps = swaps
+
+    def networks(self, names):
+        (current,) = self.containers.values()
+        if self.swaps:
+            self.swaps -= 1
+            current = {**current, "Id": f"{self.swaps:064d}"}
+            self.containers = {current["Id"]: current}
+        found = networks()
+        for name in names:
+            peers = found[name]["Containers"]
+            peers[current["Id"]] = peers.pop("b" * 64)
+        return {name: found[name] for name in names}
+
+
+@pytest.mark.regression
+def test_a_bot_replaced_during_the_check_is_read_again(context, tmp_path):
+    docker = ReplacedBots(bot(), swaps=1)
+    ctx = context(docker)
+    docker.containers = {"b" * 64: with_lock(bot(), ctx)}
+
+    assert watch(ctx, tmp_path) == 0
+    assert docker.swaps == 0
+
+
+def test_a_bot_that_never_settles_counts_as_a_failure_and_the_second_one_acts(context, tmp_path):
+    docker = ReplacedBots(bot(), swaps=1000)
+    ctx = context(docker)
+    docker.containers = {"b" * 64: with_lock(bot(), ctx)}
+
+    assert [watch(ctx, tmp_path), watch(ctx, tmp_path)] == [0, 1]
+
+
+@pytest.mark.regression
+def test_a_mongo_replaced_during_the_check_is_read_again_but_a_second_holder_is_refused(context, tmp_path, monkeypatch):
+    docker = FakeDocker()
+    ctx = context(docker)
+    docker.containers = {"b" * 64: with_lock(bot(), ctx)}
+    two_holders = networks()
+    two_holders["proxy"]["Containers"]["n" * 64] = {"MacAddress": MAC_MONGO}
+    readings = iter([two_holders])
+    monkeypatch.setattr(docker, "networks", lambda _names: next(readings, networks()))
+    assert watch(ctx, tmp_path) == 0
+
+    monkeypatch.setattr(docker, "networks", lambda _names: two_holders)
+    assert watch(ctx, tmp_path) == 1
+
+
+def test_two_containers_with_the_same_mac_are_refused_at_once(context, tmp_path, monkeypatch, capsys):
+    docker = FakeDocker()
+    ctx = context(docker)
+    docker.containers = {"b" * 64: with_lock(bot(), ctx)}
+    shared = networks()
+    shared["proxy"]["Containers"]["x" * 64] = {"MacAddress": MAC_PROXY}
+    monkeypatch.setattr(docker, "networks", lambda _names: shared)
+
+    assert watch(ctx, tmp_path) == 1
+    assert "outro container da rede proxy usa o mesmo MAC do bot" in capsys.readouterr().err
 
 
 def test_the_watch_waits_for_the_second_daemon_failure_and_ignores_an_absent_bot(context, tmp_path):
@@ -421,6 +510,7 @@ def test_a_bot_between_two_restarts_passes_without_its_macs_but_is_still_stopped
 
     assert watch(ctx, tmp_path) == 0
     assert Path(ctx.lock).exists()
+    assert check.command_identity(ctx, require_lock=True) == 1  # sem MAC não dá para aprovar
 
     assert check.command_stop_bot(ctx) == 0
     assert restarting["State"]["Running"] is False

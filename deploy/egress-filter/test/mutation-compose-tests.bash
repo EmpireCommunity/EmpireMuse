@@ -50,6 +50,8 @@ mutant sem-drop-final-na-ponte $'limit rate 30/minute burst 30 packets log prefi
 mutant dns-sem-porta 'ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept' 'ip daddr @dns4 accept'
 mutant mongo-so-no-inet $'        ether type arp accept\n        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept\n        ether daddr @mongo_mac tcp dport 27017 accept' $'        ether type arp accept\n        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept'
 mutant mongo-so-na-ponte '        ether daddr @mongo_mac tcp dport 27017 accept' ''
+mutant dns-so-no-inet $'27017 accept\n        ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept\n        ip daddr . th' $'27017 accept\n        ip daddr . th'
+mutant dns-sem-porta-na-ponte $'27017 accept\n        ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept\n        ip daddr . th' $'27017 accept\n        ip daddr @dns4 accept\n        ip daddr . th'
 mutant tabela-dormant 'table inet empiremuse_egress_compose {' $'table inet empiremuse_egress_compose {\n    flags dormant'
 
 echo
