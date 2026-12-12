@@ -10,6 +10,7 @@ import pytest
 from empiremuse.rules.radio import check_radio, radio_id
 from empiremuse.utils.radio import RadioHub
 from empiremuse.utils.radio.runner import Allowed, Phase
+from empiremuse.utils.radio.service import RadioState
 from tests.cogs.test_radio_runner import FakePorts
 from tests.persistence.test_radio_store import FakeDb
 
@@ -313,6 +314,35 @@ class TestStoppingForReal:
         await asyncio.gather(pending, return_exceptions=True)
 
         assert pending.cancelled() and not world.manager.is_running(r.id)
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    async def test_a_deactivate_cut_while_ending_the_stage_still_cancels_the_start_and_forgets_the_state(self, world):
+        r = await enabled_radio(world)
+        connecting, ending = asyncio.Event(), asyncio.Event()
+
+        async def hang_connect():
+            connecting.set()
+            await asyncio.Event().wait()
+
+        async def hang_stage():
+            world.hub.service.publish(r.id, RadioState())  # um estado que chegou depois de o runner parar
+            ending.set()
+            await asyncio.Event().wait()
+
+        world.ports.connect, world.ports.end_stage = hang_connect, hang_stage
+        await world.manager.activate(r, wait=False)
+        pending = world.manager._starts[r.id]
+        await connecting.wait()
+
+        cut = asyncio.create_task(world.manager.deactivate(r.id))
+        await ending.wait()
+        cut.cancel()
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+        assert cut.cancelled() and pending.cancelled()
+        assert world.hub.service.state(r.id) is None
 
     @pytest.mark.asyncio
     async def test_deactivating_before_a_queued_start_runs_means_it_never_connects(self, world):

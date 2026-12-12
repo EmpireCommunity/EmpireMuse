@@ -332,6 +332,23 @@ class TestTurnOff:
         assert task.cancelled() is cancelled, "o prazo não toma o lugar do cancelamento"
         assert cancelled or isinstance(task.exception(), TimeoutError)
 
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    @pytest.mark.parametrize("original", [asyncio.CancelledError, ConnectionError])
+    async def test_a_failing_deactivate_never_replaces_the_original_failure(self, original, caplog):
+        w = build()
+        await grant(w)
+        await w.ports.connect()
+        w.hub.store.set_enabled = AsyncMock(side_effect=original)
+        w.hub.manager.deactivate = AsyncMock(side_effect=RuntimeError("segredo-do-gerenciador"))
+
+        with pytest.raises(original):
+            await w.ports.turn_off(Allowed.NO_PREMIUM)
+
+        w.player.destroy.assert_awaited_once()
+        assert "não parou de todo ao desligar (RuntimeError)" in caplog.text
+        assert "segredo-do-gerenciador" not in caplog.text
+
     def test_the_whole_shutdown_fits_in_what_the_pool_waits_for_the_radios(self):
         total = (
             runner_module.STOP_STREAM_DEADLINE_S

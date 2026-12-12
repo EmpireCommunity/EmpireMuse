@@ -590,8 +590,8 @@ class DiscordRadioPorts:
             try:
                 async with asyncio.timeout(DEACTIVATE_DEADLINE_S):
                     await hub.manager.deactivate(self.radio.id)
-            except TimeoutError:  # só ao log: não pode tomar o lugar de um cancelamento (ou da falha do banco) em curso
-                logger.warning("Rádio não parou de todo no prazo ao desligar")
+            except Exception as error:  # noqa: BLE001 - só o tipo, e só ao log: não toma o lugar de um cancelamento nem da falha do banco
+                logger.warning("Rádio não parou de todo ao desligar (%s)", type(error).__name__)
             finally:
                 await self._leave_call()
 
