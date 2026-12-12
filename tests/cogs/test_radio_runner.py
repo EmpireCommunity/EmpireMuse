@@ -7,6 +7,7 @@ from collections import deque
 
 import pytest
 
+from empiremuse.utils.radio import runner as runner_module
 from empiremuse.utils.radio.runner import Allowed, Phase, ProcessLimits, RadioRunner
 from empiremuse.utils.radio.service import RadioState
 
@@ -224,6 +225,39 @@ class TestStart:
             await runner._shutdown(Allowed.NO_PREMIUM)
 
         assert runner.phase is Phase.OFF and ports.offs == [Allowed.NO_PREMIUM]
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    @pytest.mark.parametrize("cancelled", [False, True])
+    async def test_a_turn_off_that_never_answers_ends_at_the_deadline(self, cancelled, monkeypatch, caplog) -> None:
+        """Prazo zero no lugar do relógio: o ``turn_off`` pendurado é cortado na volta seguinte do loop."""
+        monkeypatch.setattr(runner_module, "TURN_OFF_DEADLINE_S", 0)
+        runner, ports, _ = make()
+        await runner.start()
+        closing = asyncio.Event()
+
+        async def slow_stop() -> None:
+            closing.set()
+            await asyncio.Event().wait()
+
+        async def stuck(_reason) -> None:
+            await asyncio.Event().wait()
+
+        ports.turn_off = stuck
+        if cancelled:
+            ports.stop_stream = slow_stop
+        task = asyncio.create_task(runner._shutdown(Allowed.NO_PREMIUM))
+        if cancelled:
+            await closing.wait()
+            task.cancel()
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+        assert task.done() and runner.phase is Phase.OFF
+        # Cancelada, segue cancelada e a falha vai só ao log; sem cancelamento, o prazo sobe como qualquer falha.
+        assert task.cancelled() is cancelled
+        assert cancelled or isinstance(task.exception(), TimeoutError)
+        assert ("não registrada ao cancelar (TimeoutError)" in caplog.text) is cancelled
 
 
 class TestReconnectNow:

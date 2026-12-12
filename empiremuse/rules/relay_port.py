@@ -13,6 +13,7 @@ from empiremuse.rules.lavalink import is_loopback_host
 MIN_RELAY_PORT = 1024
 MAX_RELAY_PORT = 65535
 EPHEMERAL = 0
+MAX_PORT_DIGITS = 10
 
 
 class RelayPortError(ValueError):
@@ -25,10 +26,12 @@ def parse_relay_port(value: object, *, web_port: int) -> int:
         return EPHEMERAL
     if isinstance(value, bool) or not isinstance(value, (int, str)):  # true/1.5/lista do config.json não são porta
         raise RelayPortError(f"RADIO_RELAY_PORT deve ser um número de porta, mas recebeu {value!r}.")
-    try:
-        port = int(str(value).strip())
-    except ValueError:
-        raise RelayPortError(f"RADIO_RELAY_PORT deve ser um número de porta, mas recebeu {str(value)!r}.") from None
+    text = str(value).strip()
+    if not (
+        text.isascii() and text.isdigit() and len(text) <= MAX_PORT_DIGITS
+    ):  # o ``int`` aceitaria "+28080", "28_080" e "２８０８０"
+        raise RelayPortError(f"RADIO_RELAY_PORT deve ser um número de porta, mas recebeu {str(value)[:40]!r}.")
+    port = int(text)
     if port == EPHEMERAL:
         return EPHEMERAL
     if not MIN_RELAY_PORT <= port <= MAX_RELAY_PORT:
@@ -38,6 +41,20 @@ def parse_relay_port(value: object, *, web_port: int) -> int:
     if port == web_port:
         raise RelayPortError(f"RADIO_RELAY_PORT ({port}) não pode ser a mesma porta do servidor web (PORT).")
     return port
+
+
+def parse_port_range(text: str) -> tuple[int, int] | None:
+    """O par de ``net.ipv4.ip_local_port_range`` ("32768\t60999"); ``None`` se não for legível."""
+    parts = text.split()
+    if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
+        return None
+    return int(parts[0]), int(parts[1])
+
+
+def in_port_range(port: int, port_range: tuple[int, int]) -> bool:
+    """A porta está na faixa (pontas incluídas) que o sistema sorteia para conexões de saída e portas efêmeras?"""
+    low, high = port_range
+    return low <= port <= high
 
 
 def local_lavalink_ports(nodes: Iterable[Mapping[str, object]], embedded_port: object | None) -> frozenset[int]:

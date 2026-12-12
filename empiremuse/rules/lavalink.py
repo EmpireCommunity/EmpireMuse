@@ -1,6 +1,7 @@
 """Confiança e autoridade HTTP dos nós Lavalink, sem resolução de nomes."""
 
 import ipaddress
+from collections.abc import Mapping
 
 
 def is_loopback_host(host: object) -> bool:
@@ -30,3 +31,10 @@ def node_authority(host: str, port: int | str) -> str:
 
 def node_rest_uri(host: str, port: int | str, secure: bool = False) -> str:
     return f"{'https' if secure else 'http'}://{node_authority(host, port)}"
+
+
+def is_embedded_node(node: object, embedded_port: object) -> bool:
+    """O nó da lista é o Lavalink que o PRÓPRIO bot sobe? Ele escuta só em ``127.0.0.1``, na ``embedded_port``."""
+    if not isinstance(node, Mapping) or str(node.get("host")).strip().lower() not in ("127.0.0.1", "localhost"):
+        return False
+    return str(node.get("port")).strip() == str(embedded_port).strip()

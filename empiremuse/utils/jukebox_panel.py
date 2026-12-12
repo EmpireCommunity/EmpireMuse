@@ -86,16 +86,28 @@ def player_hides_details(player: Any, channel: Any = None) -> bool:
 
 
 _RULE_FAILED_LOG_EVERY_S = 60.0
-_rule_failed_logged_at: Optional[float] = None
+_RULE_FAILED_MAX_GUILDS = 256
+_rule_failed_logged_at: dict[Any, float] = {}  # servidor -> último aviso, do mais antigo ao mais novo
 
 
-def warn_rule_failed(error: Exception) -> None:
-    """Avisa (no máximo 1 vez por minuto) que a regra falhou; só o tipo do erro, sem dado de call, faixa nem usuário."""
-    global _rule_failed_logged_at
-    now = time.monotonic()
-    if _rule_failed_logged_at is not None and now - _rule_failed_logged_at < _RULE_FAILED_LOG_EVERY_S:
+def _guild_key(player: Any) -> Any:
+    """O servidor do player; ``None`` (uma vaga só para todos) quando nem isso dá para ler."""
+    try:
+        return player.guild.id
+    except Exception:  # noqa: BLE001 - o player que quebrou a regra pode quebrar aqui também
+        return None
+
+
+def warn_rule_failed(error: Exception, player: Any) -> None:
+    """Avisa (no máximo 1 vez por minuto por servidor) que a regra falhou; só o tipo do erro, sem dado de call, faixa, servidor nem usuário."""
+    key, now = _guild_key(player), time.monotonic()
+    last = _rule_failed_logged_at.get(key)
+    if last is not None and now - last < _RULE_FAILED_LOG_EVERY_S:
         return
-    _rule_failed_logged_at = now
+    _rule_failed_logged_at.pop(key, None)  # volta ao fim da fila: o primeiro é sempre o mais antigo
+    if len(_rule_failed_logged_at) >= _RULE_FAILED_MAX_GUILDS:
+        del _rule_failed_logged_at[next(iter(_rule_failed_logged_at))]
+    _rule_failed_logged_at[key] = now
     logger.warning("Regra de privacidade falhou (%s): escondendo", type(error).__name__)
 
 
@@ -104,7 +116,7 @@ def player_hides_or_unknown(player: Any, channel: Any = None) -> bool:
     try:
         return player_hides_details(player, channel)
     except Exception as error:  # noqa: BLE001 - sem saber, esconde
-        warn_rule_failed(error)
+        warn_rule_failed(error, player)
         return True
 
 

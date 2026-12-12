@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from empiremuse.logs.boot import BootReport
+from empiremuse.utils import client
 from empiremuse.utils.client import BotPool
 from empiremuse.utils.radio.relay import RadioRelay, RelayStartError
 from tests.audio.test_radio_relay import MP3, Station, fetch, relay, sends
@@ -106,6 +107,12 @@ class TestOnlyTheExactRequestAnswers:
 class TestBoot:
     """``BotPool._open_fixed_relay``: com a porta definida o relay abre na subida; falha = ERROR e ``False`` (o ``setup`` sai com 1)."""
 
+    @pytest.fixture(autouse=True)
+    def no_kernel_range(self, monkeypatch, tmp_path):
+        """Sem ``/proc``: a porta livre dos testes é efêmera e, no host real, sairia o aviso da faixa."""
+        self.range_file = tmp_path / "ip_local_port_range"
+        monkeypatch.setattr(client, "LOCAL_PORT_RANGE_FILE", self.range_file)
+
     @staticmethod
     def open_at_boot(relay_port: int, servers: dict | None = None, *, start_local: bool = False):
         loop = asyncio.new_event_loop()
@@ -130,6 +137,17 @@ class TestBoot:
 
         assert ok and r.port == port
         assert caplog.messages == [f"Relay das rádios: relay em 127.0.0.1:{port}"]
+
+    @pytest.mark.regression
+    def test_a_port_the_system_may_hand_out_only_warns(self, caplog):
+        port = unused_port()
+        self.range_file.write_text(f"{port}\t{port}\n")
+        with caplog.at_level(logging.INFO, logger="boot-test"):
+            ok, r = self.open_at_boot(port)
+
+        assert ok and r.port == port
+        assert [record.levelno for record in caplog.records] == [logging.WARNING, logging.INFO]
+        assert "RADIO_RELAY_PORT" in caplog.messages[0]
 
     def test_a_busy_port_is_an_error_at_boot(self, caplog):
         holder = hold("127.0.0.1")
