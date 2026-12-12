@@ -392,6 +392,10 @@ class FakeCommands:
             output = json.dumps([self.container])
         elif args[:2] == ["network", "inspect"]:
             output = json.dumps([{"Name": name, **networks()[name]} for name in args[2:]])
+        elif args[0] == "version":
+            output = "29.0.0"
+        elif args[0] == "info":
+            output = json.dumps({"SecurityOptions": ["name=seccomp,profile=builtin"]})
         elif args[0] == "stop":
             self.container["State"] = {"Running": False, "Restarting": False}
             output = ""
@@ -400,13 +404,19 @@ class FakeCommands:
         return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
 
-@pytest.mark.regression
-def test_a_bot_between_two_restarts_is_not_judged_but_is_still_stopped(context, tmp_path, monkeypatch):
-    ctx = context(check.Docker("docker", "empiremuse", "bot"))
-    restarting = with_lock(bot(), ctx)
-    restarting["State"] = {"Running": True, "Restarting": True}
-    for endpoint in restarting["NetworkSettings"]["Networks"].values():
+def between_restarts(container: dict) -> dict:
+    """Como o Docker mostra o container entre dois reinícios: ainda Running, mas sem os MACs."""
+    container = copy.deepcopy(container)
+    container["State"] = {"Running": True, "Restarting": True}
+    for endpoint in container["NetworkSettings"]["Networks"].values():
         endpoint["MacAddress"] = ""
+    return container
+
+
+@pytest.mark.regression
+def test_a_bot_between_two_restarts_passes_without_its_macs_but_is_still_stopped(context, tmp_path, monkeypatch):
+    ctx = context(check.Docker("docker", "empiremuse", "bot"))
+    restarting = between_restarts(with_lock(bot(), ctx))
     monkeypatch.setattr(check, "_run", FakeCommands(restarting))
 
     assert watch(ctx, tmp_path) == 0
@@ -415,6 +425,21 @@ def test_a_bot_between_two_restarts_is_not_judged_but_is_still_stopped(context, 
     assert check.command_stop_bot(ctx) == 0
     assert restarting["State"]["Running"] is False
     assert not Path(ctx.lock).exists()
+
+
+@pytest.mark.regression
+def test_a_bot_between_two_restarts_still_needs_the_lock_and_the_hardening(context, tmp_path, monkeypatch, capsys):
+    ctx = context(check.Docker("docker", "empiremuse", "bot"))
+    restarting = between_restarts(with_lock(bot(), ctx))
+    restarting["Mounts"] = [mount for mount in restarting["Mounts"] if mount["Destination"] != check.LOCK_TARGET]
+    restarting["HostConfig"]["Privileged"] = True
+    monkeypatch.setattr(check, "_run", FakeCommands(restarting))
+
+    assert watch(ctx, tmp_path) == 1
+
+    message = capsys.readouterr().err
+    assert "a trava não está montada" in message
+    assert "o container é privileged" in message
 
 
 @pytest.mark.parametrize(("state", "active"), [("active", True), ("reloading", True), ("inactive", False)])

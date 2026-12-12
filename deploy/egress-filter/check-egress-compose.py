@@ -457,7 +457,8 @@ def container_problems(
     """Tudo que impede ESTE container de ser o que o filtro reconhece. `lock` é o caminho da trava no host, ou None na observação."""
     labels = container["Config"].get("Labels") or {}
     version = parse_version(labels.get("com.docker.compose.version"))
-    problems = _hardening_problems(container, uid) + _network_problems(container, networks, approved)
+    problems = _hardening_problems(container, uid)
+    problems += [] if container["State"].get("Restarting") else _network_problems(container, networks, approved)
     if version is None or version < MIN_COMPOSE:
         problems.append(f"container criado por um Docker Compose anterior ao {_dotted(MIN_COMPOSE)}")
     if lock is not None:
@@ -572,27 +573,27 @@ class Docker:
 
 def check_identity(docker: Docker, approved: Approved, *, uid: int, lock: str | None, required: bool) -> None:
     """Levanta IdentityError se algum bot em uso não é o que o filtro reconhece. Sem bot rodando não há o que proteger."""
-    problems: list[str] = []
-    checked = 0
+    problems, live = list[str](), list[bool]()
     for identifier in docker.running_bots():
         container = docker.container(identifier)
-        # Entre dois reinícios o Docker mantém Running e apaga os MACs. Não há processo no ar, e a próxima subida confere a trava de novo.
-        if container is None or container["State"].get("Restarting"):
+        if container is None:
             continue
+        # Entre dois reinícios o Docker apaga os MACs e mantém o resto. A próxima subida só confere a trava se o container a monta.
+        restarting = bool(container["State"].get("Restarting"))
         try:
-            networks = docker.networks(container["NetworkSettings"].get("Networks") or {})
+            networks = {} if restarting else docker.networks(container["NetworkSettings"].get("Networks") or {})
         except DaemonError:
             if docker.container(identifier) is None:
                 continue
             raise
-        checked += 1
+        live.append(not restarting)
         problems += container_problems(container, networks, approved, uid=uid, lock=lock)
         holders = mongo_holders(networks.values(), approved)
         if len(holders) > 1 or not all(docker.is_mongo(holder) for holder in holders):
             problems.append("o MAC liberado para o mongo não é só do serviço mongo deste projeto")
-    if checked:
+    if live:
         problems += docker.host_problems()
-    elif required:
+    if required and not any(live):
         problems.append("o bot não está rodando; suba-o e confira de novo")
     if problems:
         raise IdentityError("; ".join(problems))

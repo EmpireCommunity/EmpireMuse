@@ -35,7 +35,7 @@ MAX_LINE = 4096
 _JSON_ERRORS = (ValueError, RecursionError)
 # Caracteres que o python-dotenv trata como espaço ou quebra de modo próprio, e os de controle: num .env legítimo não aparecem.
 _ODD_CHARACTERS = frozenset(map(chr, (*range(0x20), 0x7F, 0x85, 0x2028, 0x2029, 0xFEFF))) - {"\t", "\n", "\r"}
-_LINE = re.compile(r"\s*(?:export[^\S\n]+)?(?:'([^'\n]+)'|([^=#\s]+))[^\S\n]*(?:(=[^\S\n]*)(.*)|#.*)?")
+_LINE = re.compile(r"\s*(?:export[^\S\n]+)?(?:'([^'\n]+)'|([^=#\s'][^=#\s]*))[^\S\n]*(?:(=[^\S\n]*)(.*)|#.*)?")
 _QUOTED = re.compile(r"""(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")[^\S\n]*(?:#.*)?""")
 _REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 

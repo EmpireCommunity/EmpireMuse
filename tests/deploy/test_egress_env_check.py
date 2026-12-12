@@ -98,6 +98,7 @@ def test_the_dotenv_is_read_like_python_dotenv(home, monkeypatch, dotenv, relay)
         "RADIO_RELAY_PORT=${PORT}${PORT}\n",
         "DESCRICAO=" + " " * 4096 + "\n",
         "RADIO_RELAY_PORT\x1c=8765\n",
+        "'NOTA\nRADIO_RELAY_PORT=8765\n'X'=1\n",
     ],
 )
 def test_a_dotenv_that_cannot_be_read_for_sure_is_refused_without_showing_it(home, dotenv):
