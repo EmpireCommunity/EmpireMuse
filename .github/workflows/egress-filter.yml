@@ -45,7 +45,9 @@ jobs:
           sudo unshare -n nft -c -I "$RUNNER_TEMP/etc" -f deploy/egress-filter/empiremuse-egress.nft
           bash -n deploy/egress-filter/test/run-tests.bash
           bash -n deploy/egress-filter/test/mutation-tests.bash
-          python3 -I -c "import ast; ast.parse(open('deploy/egress-filter/check-egress-filter.py').read())"
+          for script in check-egress-filter check-egress-env; do
+            python3 -I -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "deploy/egress-filter/$script.py"
+          done
 
       - name: Compilar o cliente Java (JDK do runner)
         run: |

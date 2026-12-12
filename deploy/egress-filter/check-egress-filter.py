@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Confere o filtro de saída carregado: valida uma tabela NOVA (mundo fechado) e vigia a tabela em uso (igualdade com um retrato). Sai com 1 se falhar.
 
-    check-egress-filter.py [--enforce] [--uid 10001] [--env CREDENCIAL] [--resolv /etc/resolv.conf] [--write-snapshot ARQ]
+    check-egress-filter.py [--enforce] [--uid 10001] [--env CREDENCIAL --runtime-dir PASTA[:PASTA_NA_UNIT]] [--resolv /etc/resolv.conf] [--write-snapshot ARQ]
     check-egress-filter.py --compare-snapshot ARQ [--state ARQ --failures-to-fail 2]
 
-Só biblioteca padrão; roda com `python3 -I`. Na unit do bot: ExecStartPre=+/usr/local/sbin/check-egress-filter.py --enforce --uid N --env <credencial>
+Só biblioteca padrão; roda com `python3 -I`. Na unit do bot: ExecStartPre=+/usr/local/sbin/check-egress-filter.py --enforce --uid N --env <credencial> --runtime-dir <pasta>
 (o "+" roda com privilégios: o bot não tem CAP_NET_ADMIN).
 
 CAMADA 1, validar uma tabela nova (instalação, reload, ExecStartPre do bot): MUNDO FECHADO sobre `nft -j list table inet empiremuse_egress`.
@@ -18,9 +18,9 @@ CAMADA 1, validar uma tabela nova (instalação, reload, ExecStartPre do bot): M
 - deny4/deny6 contêm TODAS as faixas da lista completa (REQUIRED_*, igual à do arquivo de regras; o teste compara as duas); allow_loopback_tcp só `127.0.0.1 . porta`.
 - `--enforce`: o modo observação também reprova. `--write-snapshot ARQ`: se tudo passou, grava o retrato normalizado (sem handles, valores de counter e elementos dinâmicos
   de seen4/seen6) em ARQ, do root, 0600 e de forma atômica.
-- `--env`: lê SÓ PORT, SERVER_PORT e RADIO_RELAY_PORT (JSON ou KEY=VALUE como o python-dotenv; nunca executa nem imprime o resto) e confere as portas do filtro, nos dois sentidos,
-  com a MESMA lógica do bot (web = PORT, senão SERVER_PORT, senão 6000; Lavalink = SERVER_PORT, senão 8090). O arquivo e TODOS os diretórios do caminho real (até /) têm de ser do root e sem
-  escrita para grupo e outros (um diretório sticky, como /var/tmp, é aceito porque só o dono mexe nas entradas dele). Use um subdiretório do root, nunca /var/tmp direto.
+- `--env` e `--runtime-dir`: confere as portas do filtro com as que o bot vai usar, nos dois sentidos, juntando o env, o `config.json` e o `.env` como o bot (check-egress-env.py).
+  O arquivo do --env e TODOS os diretórios do caminho real (até /) têm de ser do root e sem escrita para grupo e outros (um diretório sticky, como /var/tmp, é aceito porque só o
+  dono mexe nas entradas dele). Use um subdiretório do root, nunca /var/tmp direto.
 
 CAMADA 2, o vigia (`--compare-snapshot ARQ --enforce`): a tabela viva, normalizada, tem de ser IGUAL ao retrato gravado depois de uma validação aprovada E tem de passar de novo na validação em mundo fechado no modo que recusa (sem isso, um reload para o modo observação regravaria o retrato e o vigia o aprovaria). Qualquer diferença, retrato
 ausente ou com dono/permissão errados é falha. Com `--state` o vigia só sai com 1 depois de `--failures-to-fail` falhas CONSECUTIVAS; se o estado não puder ser gravado, ele age.
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import importlib.util
 import ipaddress
 import json
 import os
@@ -39,7 +40,10 @@ import stat
 import subprocess
 import sys
 from collections.abc import Sequence
+from types import ModuleType
 from typing import Any
+
+sys.dont_write_bytecode = True  # não deixa __pycache__ ao lado do script
 
 FAMILY = "inet"
 TABLE = "empiremuse_egress"
@@ -85,9 +89,6 @@ ALLOWED_EXPRESSIONS = {
     "deny_observe": frozenset({"accept"}),
     "log": frozenset({"match", "limit", "log", "set"}),
 }
-ENV_PORT_NAMES = ("PORT", "SERVER_PORT", "RADIO_RELAY_PORT")
-DEFAULT_WEB_PORT = 6000
-DEFAULT_LAVALINK_PORT = 8090
 VERDICTS = ("accept", "drop", "reject", "jump", "goto", "return", "queue", "continue")
 SNAPSHOT_VERSION = 1
 
@@ -452,29 +453,6 @@ def _require_root_owned_path(path: str, what: str) -> None:
         current = parent
 
 
-_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
-
-
-def _expand_references(values: dict[str, str]) -> dict[str, str]:
-    """Expande `${NOME}` e `${NOME:-padrão}` entre as três variáveis, como o python-dotenv. Referência a QUALQUER outra variável reprova:
-    o check não lê o resto do arquivo, então não consegue saber o valor e não adivinha."""
-
-    def resolve(name: str, depth: int) -> str:
-        if depth > 4:
-            raise CheckError("referências circulares entre PORT, SERVER_PORT e RADIO_RELAY_PORT")
-        return _REFERENCE.sub(lambda match: lookup(match, depth + 1), values.get(name, ""))
-
-    def lookup(match: re.Match[str], depth: int) -> str:
-        target, default = match.group(1), match.group(2)
-        if target not in ENV_PORT_NAMES:
-            raise CheckError(
-                "o env do bot referencia uma variável que o check não lê (só PORT, SERVER_PORT e RADIO_RELAY_PORT)"
-            )
-        return resolve(target, depth) or (default or "")
-
-    return {name: resolve(name, 0) for name in values}
-
-
 def _read_root_owned(path: str, what: str) -> str:
     """Lê o arquivo SÓ depois de conferir a cadeia de diretórios do caminho real e o próprio descritor aberto.
 
@@ -490,39 +468,23 @@ def _read_root_owned(path: str, what: str) -> str:
         return handle.read()
 
 
-def _read_env_ports(path: str) -> tuple[int, int, int]:
-    """(porta web, porta do Lavalink, RADIO_RELAY_PORT) como o BOT as resolve; só PORT, SERVER_PORT e RADIO_RELAY_PORT são lidas.
+def _load_env_check() -> ModuleType:
+    """O check-egress-env.py, ao lado deste arquivo. Só quem usa --env precisa dele."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "check-egress-env.py")
+    spec = importlib.util.spec_from_file_location("check_egress_env", path)
+    if spec is None or spec.loader is None:
+        raise CheckError(f"não foi possível carregar {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
-    Igual ao bot (`config_loader.resolve_port`): a web é PORT, senão SERVER_PORT (Pterodactyl), senão 6000; o Lavalink local usa SERVER_PORT, senão 8090.
-    Nada além dessas chaves é guardado nem impresso.
-    """
-    text = _read_root_owned(path, "o arquivo do --env")
-    values: dict[str, str] = {}
+
+def _check_env(path: str, runtime_dir: str, ports: dict[str, list[int]]) -> None:
+    env_check = _load_env_check()
     try:
-        data = json.loads(text)
-        if isinstance(data, dict):
-            values = {name: str(data[name]) for name in ENV_PORT_NAMES if data.get(name) not in (None, "")}
-    except json.JSONDecodeError:
-        for name in ENV_PORT_NAMES:
-            # Formato .env como o python-dotenv: `export` opcional, aspas opcionais, comentário inline (` # ...`) em valor sem aspas, o último vale.
-            found = re.findall(rf"^\s*(?:export\s+)?{name}\s*=(.*)$", text, re.MULTILINE)
-            if not found:
-                continue
-            raw = found[-1].strip()
-            quoted = re.match(r"""^(['"])(.*?)\1\s*(?:#.*)?$""", raw)
-            value = quoted.group(2) if quoted else re.sub(r"\s+#.*$", "", raw).strip()
-            if value:
-                values[name] = value
-    values = _expand_references(values)
-    try:
-        web = int(values.get("PORT") or values.get("SERVER_PORT") or DEFAULT_WEB_PORT)
-        return web, int(values.get("SERVER_PORT") or DEFAULT_LAVALINK_PORT), int(values.get("RADIO_RELAY_PORT") or 0)
-    except ValueError as error:
-        raise CheckError("PORT, SERVER_PORT ou RADIO_RELAY_PORT do env do bot não é número") from error
-
-
-def _check_env(path: str, ports: dict[str, list[int]]) -> None:
-    web, lavalink, relay_env = _read_env_ports(path)
+        web, lavalink, relay_env = env_check.resolve_ports(_read_root_owned(path, "o arquivo do --env"), runtime_dir)
+    except env_check.EnvError as error:
+        raise CheckError(str(error)) from None
     if set(ports["lavalink+web"]) != {web, lavalink}:
         raise CheckError(
             f"portas do filtro {sorted(set(ports['lavalink+web']))} diferem das do bot (web {web}, Lavalink {lavalink})"
@@ -614,7 +576,7 @@ def _compare_snapshot(document: dict[str, Any], path: str) -> None:
 
 
 def _validate_table(
-    document: dict[str, Any], uid: int, *, enforce: bool, env: str | None
+    document: dict[str, Any], uid: int, *, enforce: bool, env: tuple[str, str] | None
 ) -> tuple[str, dict[str, list[int]]]:
     """A validação em mundo fechado de uma tabela. Devolve (modo, portas) ou levanta CheckError."""
     rules, chains, sets = _organize(document)
@@ -625,7 +587,7 @@ def _validate_table(
     _check_cover(sets, "deny6", REQUIRED_DENY6)
     target, ports = _check_bot_out(rules, sets)
     if env:
-        _check_env(env, ports)
+        _check_env(*env, ports)
     mode = "recusa" if target == "deny_enforce" else "OBSERVAÇÃO (só conta e registra)"
     if target != "deny_enforce" and enforce:
         raise CheckError("MODO OBSERVAÇÃO (deny_observe) ativo, e esta conferência exige o modo que recusa")
@@ -678,6 +640,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--env", help="arquivo de env/credencial do bot (só PORT, SERVER_PORT e RADIO_RELAY_PORT são lidas)"
     )
+    parser.add_argument(
+        "--runtime-dir",
+        help="com --env, obrigatório: o EMPIREMUSE_HOME do bot (config.json e .env); PASTA_DO_HOST:PASTA_NA_UNIT se a unit usa BindPaths=",
+    )
     parser.add_argument("--resolv", default="/etc/resolv.conf", help="resolv.conf a conferir")
     parser.add_argument(
         "--write-snapshot", help="com a validação aprovada, grava o retrato normalizado da tabela neste arquivo"
@@ -695,6 +661,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--nft", default="nft", help="caminho do nft")
     args = parser.parse_args(argv)
+    if bool(args.env) != bool(args.runtime_dir):
+        parser.error(
+            "--env e --runtime-dir andam juntos: o bot também lê o config.json e o .env do diretório de execução"
+        )
 
     if args.compare_snapshot:
         try:
@@ -713,7 +683,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         document = _nft_document(args.nft)
-        mode, _ = _validate_table(document, args.uid, enforce=args.enforce, env=args.env)
+        mode, _ = _validate_table(
+            document, args.uid, enforce=args.enforce, env=(args.env, args.runtime_dir) if args.env else None
+        )
         if args.write_snapshot:
             _write_snapshot(args.write_snapshot, document)
         if args.state:
