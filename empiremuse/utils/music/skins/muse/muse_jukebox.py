@@ -34,7 +34,7 @@ AMBER = disnake.Colour(0xF59E0B)
 RED = disnake.Colour(0xE11D48)
 GRAY = disnake.Colour(0x80848E)
 CALL_MAX = 40
-TITLE_MAX = 80
+HEADING_TITLE_MAX = 80  # o título da faixa no ``##`` da C; o das linhas e do embed é o ``TITLE_MAX`` do ``_text``
 ARTISTS_MAX = 80
 ALBUM_MAX = 60
 JUKEBOX_QUEUE_ITEMS = 8
@@ -99,8 +99,8 @@ def link_label(text: str) -> str:
 def _title_text(track: Any, tr: tx.Tr) -> str:
     """O título da faixa em ``##`` com o link; transmissão sem título (vazio ou igual à URL) = ``jbx.stream.untitled``."""
     url = tx.track_url(track)
-    title = link_label(external_text(track.single_title, TITLE_MAX, markdown=False))
-    raw_url = external_text(str(track.uri or track.search_uri or ""), TITLE_MAX, markdown=False)
+    title = link_label(external_text(track.single_title, HEADING_TITLE_MAX, markdown=False))
+    raw_url = external_text(str(track.uri or track.search_uri or ""), HEADING_TITLE_MAX, markdown=False)
     if track.is_stream and (not title or title == raw_url):
         title = tr("jbx.stream.untitled")
     title = title or "—"
