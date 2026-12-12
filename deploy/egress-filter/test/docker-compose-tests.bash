@@ -180,6 +180,7 @@ must grep -qi docker "$WORK/regras-antes"
 yes "o bloco do guia roda" bash "$WORK/parar-nftables"
 nft -s list ruleset > "$WORK/regras-depois" 2> /dev/null
 no "o nftables.service parou" systemctl is-active --quiet nftables.service
+no "o ajuste temporário da parada não sobra" test -e /run/systemd/system/nftables.service.d/sem-flush.conf
 yes "o nftables.service ficou mascarado" test "$(systemctl is-enabled nftables.service 2> /dev/null)" = masked
 yes "nenhuma regra mudou, nem as do Docker" diff "$WORK/regras-antes" "$WORK/regras-depois"
 yes "outro container continua na internet" neighbor_online

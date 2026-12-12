@@ -96,6 +96,8 @@ Proposta, a executar depois do merge da fase 1; cada passo com verificação e r
        printf '[Service]\nExecStop=\n' > /run/systemd/system/nftables.service.d/sem-flush.conf
        systemctl daemon-reload
        [ -z "$(systemctl show -p ExecStop --value nftables.service)" ] && systemctl stop nftables.service
+       # Já parado, o ajuste sai: senão ficaria valendo até o próximo boot, mesmo depois do rollback.
+       systemctl is-active --quiet nftables.service || { rm -f /run/systemd/system/nftables.service.d/sem-flush.conf; systemctl daemon-reload; }
    fi
    systemctl mask nftables.service
    ```

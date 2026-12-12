@@ -86,6 +86,8 @@ if systemctl is-active --quiet nftables.service; then
     printf '[Service]\nExecStop=\n' > /run/systemd/system/nftables.service.d/sem-flush.conf
     systemctl daemon-reload
     [ -z "$(systemctl show -p ExecStop --value nftables.service)" ] && systemctl stop nftables.service
+    # Já parado, o ajuste sai: senão ficaria valendo até o próximo boot, mesmo depois do rollback.
+    systemctl is-active --quiet nftables.service || { rm -f /run/systemd/system/nftables.service.d/sem-flush.conf; systemctl daemon-reload; }
 fi
 systemctl mask nftables.service
 systemctl is-active nftables.service   # tem de responder "inactive"; senão, pare aqui: iniciar o filtro o pararia do jeito normal
