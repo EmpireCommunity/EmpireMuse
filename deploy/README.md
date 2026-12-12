@@ -2,7 +2,7 @@
 
 Qual arquivo usar para cada tipo de implantação. Os guias em [`docs/guides/`](../docs/guides/) trazem o passo a passo.
 
-> **Filtro de saída (host-run):** [`egress-filter/`](egress-filter/README.md) traz as regras nftables que impedem o bot e o Lavalink de alcançar destinos internos (S-33). Fase 1: só o repositório e a prova em CI; a instalação em produção tem passos e rollback no README dele.
+> **Filtro de saída (opcional):** [`egress-filter/`](egress-filter/README.md) traz as regras nftables que impedem o bot e o Lavalink de alcançar destinos internos (S-33), uma versão para o bot direto no host ([`README.md`](egress-filter/README.md)) e outra para o bot em container ([`COMPOSE.md`](egress-filter/COMPOSE.md)). Os composes trazem os blocos dela comentados. Cada uma tem passos de instalação e rollback.
 
 ## Qual arquivo usar
 

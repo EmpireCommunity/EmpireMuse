@@ -7,12 +7,10 @@ qualquer cliente (Python e Java) e para TCP e UDP. Redirecionamento e re-resolu�
 conta. Não depende de proxy: só a fonte `http` do Lavalink respeita `httpConfig`; YouTube, SoundCloud, Vimeo, Bandcamp e Twitch o ignoram.
 A decisão e as alternativas descartadas estão no [ADR-0007](../../docs/adr/0007-filtro-de-saida-nftables.md).
 
-> **Escopo: só o host-run** (bot como unit systemd no host, o modo de produção atual). O **modo compose (container), o mais comum entre quem
-> hospeda sozinho, NÃO é coberto por esta pasta.** Não há equivalente simples em `DOCKER-USER`: o tráfego do container para o próprio host entra
-> pelo hook `INPUT`, não por `FORWARD`, e o backend nftables do Docker nem tem `DOCKER-USER`. O desenho real do modo compose (ganchos `forward` e
-> `input` numa tabela nossa) está no backlog e terá o mesmo teste. Quem roda em container segue só com a checagem do bot.
+> **Este documento é o do modo host** (bot como unit systemd). Para o bot **em container**, o modo mais comum entre quem hospeda sozinho, o filtro é outro
+> conjunto de regras, com instalação própria: [`COMPOSE.md`](COMPOSE.md). Os dois são independentes e podem conviver no mesmo host.
 
-Esta pasta é a **fase 1: só o repositório e a prova em CI**. Instalar no host é mudança de produção e precisa do OK do dono.
+Estas regras estão na **fase 1: só o repositório e a prova em CI**. Instalar no host é mudança de produção e precisa do OK do dono.
 
 ## Arquivos
 
@@ -23,7 +21,8 @@ Esta pasta é a **fase 1: só o repositório e a prova em CI**. Instalar no host
 | `empiremuse-egress-filter.service` | Carrega e mantém a tabela antes do bot; `reload` troca as regras de forma atômica; `Conflicts=nftables.service`. |
 | `check-egress-filter.py` | **Valida** uma tabela nova em *mundo fechado* (só as expressões permitidas por classe de regra) e (com `--env`) o env do bot, e grava o retrato aprovado; também **compara** a tabela viva com o retrato (o vigia). Usado no `ExecStartPre` do bot, na unit do filtro (instalação e reload) e no vigia. |
 | `empiremuse-egress-check.service` e `.timer` | O vigia: a cada minuto exige da tabela viva a **igualdade com o retrato** que a unit do filtro gravou depois de validá-la (contadores e os elementos dinâmicos de `seen4`/`seen6` não contam) **e** que ela passe de novo na validação em mundo fechado no modo que recusa; depois de **2 falhas consecutivas** (1 a 2 minutos), `empiremuse-egress-alert.service` registra o alerta e para o bot. |
-| `test/` | A prova: `run-tests.bash` (netns descartáveis) e `mutation-tests.bash` (cada mutante das regras tem de ser pego). |
+| `test/` | A prova: `run-tests.bash` (netns descartáveis) e `mutation-tests.bash` (cada mutante das regras tem de ser pego). Os `*compose*` são do modo compose. |
+| `*egress-compose*` e `COMPOSE.md` | O filtro do bot em container. |
 
 ## Regras (resumo)
 
@@ -67,7 +66,7 @@ o socket do updater (Unix, fora do filtro). O bot **não** disca para a rede `17
 
 - **Mongo local** (`127.0.0.1:27017` ou o `MONGO_LOCAL_PORT`): não vem liberado. Acrescente `127.0.0.1 . 27017` em `extra_loopback_tcp` (acima).
 - **DNS:** só `127.0.0.53:53` (systemd-resolved) é liberado entre os destinos locais. Com outro resolvedor local (`127.0.0.1:53`, dnsmasq, unbound), o bot não resolve nomes. Resolvedores públicos (ex.: `8.8.8.8:53`) **não** são bloqueados por este filtro (ele nega só destinos internos e locais; bloquear DNS público seria uma decisão de política à parte); o `check-egress-filter.py` **avisa** quando o `resolv.conf` não aponta para `127.0.0.53`. Para liberar o seu resolvedor é preciso uma regra exata **e** a classe dela no `check-egress-filter.py` com teste (veja "Como acrescentar uma porta": só `allow_loopback_tcp` se estende sem código); sem isso o check reprova a regra e o bot não sobe.
-- **Modo compose:** não coberto (ver o aviso no topo).
+- **Bot em container:** use o [`COMPOSE.md`](COMPOSE.md).
 
 ## Instalação no host (produção: só com o OK explícito do dono)
 
@@ -117,7 +116,9 @@ Rodar localmente: como root, `JAVA_BIN=... JAVA_CLASSES=... deploy/egress-filter
 
 - Filtra por IP e porta de destino, não por nome nem por conteúdo.
 - Vale para o bot inteiro (também protege o bot, que não precisa de destino interno além do listado).
-- Só o host-run; o modo compose volta com ganchos próprios (backlog).
+- Só o bot que roda direto no host; em container, o [`COMPOSE.md`](COMPOSE.md).
 - O uid do bot roda sem `CAP_NET_ADMIN` nem `CAP_NET_RAW` e com `NoNewPrivileges` (unit `empiremuse-host`): não cria túnel nem socket raw para contornar. Mantenha assim.
+- **Ao escrever a unit do bot**, acrescente `RestrictNamespaces=yes` (o bot não usa namespaces) e dê a ele um **uid que nenhum outro serviço ou container do host use**: a regra vale para o uid, então
+  quem o compartilha fica sob o mesmo filtro. No modo compose o seccomp padrão do Docker e o MAC por rede cumprem esses dois papéis.
 - **Como o vigia decide:** na instalação e em cada `reload`, a unit do filtro valida a tabela nova (mundo fechado) e só então grava o **retrato normalizado** (sem handles, valores de counter nem os elementos dinâmicos de `seen4`/`seen6`) em um diretório de runtime do root (0700). O vigia, a cada minuto, exige **a igualdade da tabela viva com esse retrato E a validação em mundo fechado no modo que recusa** (`--enforce`) e age depois de **2 falhas consecutivas** (1 a 2 minutos): qualquer diferença, tabela fora da validação, modo observação ou retrato ausente é falha. Por isso **trocar as regras só por `systemctl reload`**: um `nft -f` manual altera a tabela sem atualizar o retrato e o vigia vai parar o bot. Um `reload` cuja validação falha deixa a **tabela nova ativa** e o retrato antigo: o reload falha e, se nada for corrigido, o vigia para o bot em 1 a 2 minutos (falha fechada). O vigia não vê deriva de configuração (isso é do check do início do bot) e não substitui o `Requires=`. **Para voltar ao modo observação, desligue o timer antes** (`systemctl disable --now empiremuse-egress-check.timer`): o vigia exige o modo que recusa e pararia o bot. Faça o `reload` para `deny_observe` e religue o timer só depois de enforçar de novo. Com o passo 4 aplicado, o `ExecStartPre --enforce` do bot também reprova o modo observação: **o bot em execução continua rodando, mas não reinicia** enquanto o modo que recusa não voltar (fail-closed, o esperado); ou retire as propriedades do bot, como no rollback, durante a observação.
 - As portas que o check espera seguem a lógica do bot (`config_loader.resolve_port`): web = `PORT`, senão `SERVER_PORT` (Pterodactyl), senão 6000; Lavalink local = `SERVER_PORT`, senão 8090. `SERVER_PORT` tem os dois papéis: com `PORT` definido ela é só a porta do Lavalink.

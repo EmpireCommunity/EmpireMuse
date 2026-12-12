@@ -21,6 +21,17 @@ services:
     memswap_limit: ${EMPIREMUSE_MEM_LIMIT:-1024m}
     volumes:
       - empiremuse-data:/data
+      # Filtro de saída (opcional, deploy/egress-filter/COMPOSE.md): a trava. Descomente as 6 linhas só no passo "Enforçar".
+      # - type: bind
+      #   source: /run/empiremuse-egress-compose/trava.json
+      #   target: /run/empiremuse-egress/trava.json
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
+    # Filtro de saída (opcional, deploy/egress-filter/COMPOSE.md): descomente o mac_address de CADA rede, um diferente por rede.
+    networks:
+      default:
+        # mac_address: "02:45:4d:00:00:01"
     ports:
       - "${EMPIREMUSE_PORT:-127.0.0.1:6000}:6000"
     read_only: true

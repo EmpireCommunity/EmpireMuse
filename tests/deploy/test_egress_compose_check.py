@@ -1,0 +1,351 @@
+"""Regras puras do check do filtro de saída em container (``deploy/egress-filter/check-egress-compose.py``).
+
+Nada aqui chama nft, Docker nem systemd: as tabelas de verdade são provadas em ``deploy/egress-filter/test/run-compose-tests.bash`` e o Docker de
+verdade no workflow ``egress-filter.yml``.
+"""
+
+import copy
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+pytestmark = pytest.mark.critical
+
+SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "egress-filter" / "check-egress-compose.py"
+MAC_DEFAULT = "02:45:4d:00:00:01"
+MAC_PROXY = "02:45:4d:00:00:02"
+MAC_MONGO = "02:45:4d:00:00:03"
+LOCK = "/run/empiremuse-egress-compose/trava.json"
+
+
+def load_check() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("check_egress_compose", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    sys.modules[spec.name] = module  # o dataclasses procura o módulo aqui
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
+
+
+check = load_check()
+APPROVED = check.Approved(True, frozenset({MAC_DEFAULT, MAC_PROXY}), frozenset({MAC_MONGO}), (), ())
+
+
+def bot(**host_config) -> dict:
+    return {
+        "Id": "b" * 64,
+        "State": {"Running": True},
+        "Config": {
+            "User": "10001:10001",
+            "Labels": {
+                "com.docker.compose.project": "empiremuse",
+                "com.docker.compose.service": "bot",
+                "com.docker.compose.version": "2.24.0",
+            },
+        },
+        "HostConfig": {
+            "CapDrop": ["ALL"],
+            "CapAdd": None,
+            "Privileged": False,
+            "NetworkMode": "empiremuse_default",
+            "SecurityOpt": ["no-new-privileges:true"],
+            **host_config,
+        },
+        "Mounts": [
+            {"Type": "volume", "Source": "/var/lib/docker/volumes/dados/_data", "Destination": "/data", "RW": True},
+            {"Type": "bind", "Source": LOCK, "Destination": check.LOCK_TARGET, "RW": False},
+        ],
+        "NetworkSettings": {
+            "Networks": {"empiremuse_default": {"MacAddress": MAC_DEFAULT}, "proxy": {"MacAddress": MAC_PROXY}}
+        },
+    }
+
+
+def networks() -> dict:
+    return {
+        "empiremuse_default": {
+            "Driver": "bridge",
+            "Containers": {"b" * 64: {"MacAddress": MAC_DEFAULT}, "m" * 64: {"MacAddress": MAC_MONGO}},
+        },
+        "proxy": {
+            "Driver": "bridge",
+            "Containers": {"b" * 64: {"MacAddress": MAC_PROXY}, "t" * 64: {"MacAddress": "9a:77:1c:2c:aa:5e"}},
+        },
+    }
+
+
+def problems(container: dict, nets: dict | None = None, lock: str | None = LOCK) -> list[str]:
+    return check.container_problems(container, nets or networks(), APPROVED, uid=10001, lock=lock)
+
+
+def test_the_expected_container_has_no_problem():
+    assert problems(bot()) == []
+
+
+@pytest.mark.parametrize(
+    ("host_config", "text"),
+    [
+        ({"CapDrop": ["NET_RAW"]}, "cap_drop"),
+        ({"CapAdd": ["NET_ADMIN"]}, "cap_add"),
+        ({"Privileged": True}, "privileged"),
+        ({"NetworkMode": "host"}, "network_mode host"),
+        ({"NetworkMode": "container:abc"}, "network_mode container"),
+        ({"SecurityOpt": ["seccomp=unconfined"]}, "seccomp"),
+    ],
+)
+def test_a_weakened_container_is_refused(host_config, text):
+    assert any(text in problem for problem in problems(bot(**host_config)))
+
+
+@pytest.mark.parametrize("source", ["/var/run/docker.sock", "/run/docker.sock", "/run", "/"])
+def test_a_mount_that_reaches_the_docker_socket_is_refused(source):
+    container = bot()
+    container["Mounts"].append({"Type": "bind", "Source": source, "Destination": "/x", "RW": False})
+
+    assert problems(container) == ["o container monta o socket do Docker"]
+
+
+def test_another_user_is_refused():
+    container = bot()
+    container["Config"]["User"] = ""
+
+    assert any("usuário" in problem for problem in problems(container))
+
+
+def test_a_network_without_the_fixed_mac_is_refused():
+    container = bot()
+    container["NetworkSettings"]["Networks"]["bot-panel"] = {"MacAddress": "9a:77:1c:2c:aa:5e"}
+
+    found = problems(container, {**networks(), "bot-panel": {"Driver": "bridge", "Containers": {}}})
+
+    assert len(found) == 1 and "bot-panel" in found[0]
+
+
+def test_the_same_mac_in_two_networks_or_in_another_container_is_refused():
+    repeated = bot()
+    repeated["NetworkSettings"]["Networks"]["proxy"]["MacAddress"] = MAC_DEFAULT
+    nets = networks()
+    nets["proxy"]["Containers"]["t" * 64]["MacAddress"] = MAC_PROXY
+
+    assert any("se repete" in problem for problem in problems(repeated))
+    assert any("outro container" in problem for problem in problems(bot(), nets))
+
+
+def test_a_network_that_is_not_a_bridge_is_refused():
+    nets = networks()
+    nets["proxy"]["Driver"] = "macvlan"
+
+    assert problems(bot(), nets) == ["a rede proxy não é do tipo bridge"]
+
+
+@pytest.mark.parametrize("version", ["2.23.3", "", None])
+def test_a_compose_that_does_not_send_the_mac_is_refused(version):
+    container = bot()
+    container["Config"]["Labels"]["com.docker.compose.version"] = version
+
+    assert any("Compose" in problem for problem in problems(container))
+
+
+def test_the_lock_is_required_only_outside_the_observation():
+    container = bot()
+    del container["Mounts"][1]
+
+    assert problems(container, lock=None) == []
+    assert any("não está montada" in problem for problem in problems(container))
+
+
+def test_a_writable_lock_is_refused():
+    container = bot()
+    container["Mounts"][1]["RW"] = True
+
+    assert any("somente leitura" in problem for problem in problems(container))
+
+
+@pytest.mark.parametrize(
+    ("engine", "info", "text"),
+    [
+        ("25.0.2", {}, "Engine"),
+        ("", {}, "Engine"),
+        ("29.0.0", {"SecurityOptions": ["name=seccomp,profile=builtin", "name=rootless"]}, "rootless"),
+        ("29.0.0", {"SecurityOptions": []}, "seccomp"),
+        ("29.0.0", {"LiveRestoreEnabled": True}, "live-restore"),
+        ("29.0.0", {"OperatingSystem": "Docker Desktop"}, "Desktop"),
+    ],
+)
+def test_a_docker_that_cannot_hold_the_filter_is_refused(engine, info, text):
+    base = {"SecurityOptions": ["name=apparmor", "name=seccomp,profile=builtin"], "LiveRestoreEnabled": False}
+
+    assert check.host_problems("25.0.3", base) == []
+    assert any(text in problem for problem in check.host_problems(engine, {**base, **info}))
+
+
+# --------------------------------------------------------------------------- vigia, trava e parada, com um Docker de mentira
+
+
+class FakeDocker:
+    def __init__(self, containers=(), *, active=True, stops=True, broken=False):
+        self.containers = {container["Id"]: container for container in containers}
+        self.is_active = active
+        self.stops = stops
+        self.broken = broken
+        self.calls: list[str] = []
+
+    def active(self):
+        return self.is_active
+
+    def running_bots(self):
+        self.calls.append("ps")
+        if self.broken:
+            raise check.DaemonError("docker ps não respondeu")
+        return list(self.containers)
+
+    def container(self, identifier):
+        return self.containers.get(identifier)
+
+    def networks(self, names):
+        return {name: networks()[name] for name in names}
+
+    def host_problems(self):
+        return []
+
+    def is_mongo(self, identifier):
+        return identifier == "m" * 64
+
+    def stop(self, identifier):
+        self.calls.append(f"stop {identifier[0]}")
+        if self.stops:
+            del self.containers[identifier]
+        return self.stops
+
+
+@pytest.fixture
+def context(tmp_path, monkeypatch):
+    """Tabelas íntegras por padrão; os testes trocam o que precisam."""
+    monkeypatch.setattr(check, "read_tables", lambda _nft: {family: {"nftables": []} for family in check.FAMILIES})
+    monkeypatch.setattr(check, "validate", lambda _documents: APPROVED)
+    monkeypatch.setattr(check.host, "_compare_snapshot", lambda *_: None)
+    check.write_lock(str(tmp_path / check.LOCK_NAME), APPROVED.bot_macs)
+
+    def build(docker: FakeDocker) -> object:
+        return check.Context(docker, "nft-que-nao-existe", str(tmp_path), 10001)
+
+    return build
+
+
+def with_lock(container: dict, context_: object) -> dict:
+    container = copy.deepcopy(container)
+    container["Mounts"][1]["Source"] = context_.lock
+    return container
+
+
+def watch(context_, tmp_path) -> int:
+    return check.command_watch(context_, state=str(tmp_path / "falhas"), limit=2)
+
+
+def test_the_lock_is_readable_by_the_bot_and_lists_the_macs(context):
+    lock = Path(context(FakeDocker()).lock)
+
+    assert lock.stat().st_mode & 0o777 == 0o444
+    assert json.loads(lock.read_text()) == {"version": 1, "macs": [MAC_DEFAULT, MAC_PROXY]}
+
+
+def test_the_watch_acts_on_the_first_identity_failure(context, tmp_path):
+    docker = FakeDocker()
+    ctx = context(docker)
+    good = with_lock(bot(), ctx)
+    docker.containers = {good["Id"]: good}
+    assert watch(ctx, tmp_path) == 0
+
+    good["NetworkSettings"]["Networks"]["proxy"]["MacAddress"] = "9a:77:1c:2c:aa:5e"
+    assert watch(ctx, tmp_path) == 1
+
+
+def test_the_watch_waits_for_the_second_daemon_failure_and_ignores_an_absent_bot(context, tmp_path):
+    ctx = context(FakeDocker(broken=True))
+    assert [watch(ctx, tmp_path), watch(ctx, tmp_path)] == [0, 1]
+
+    assert watch(context(FakeDocker()), tmp_path) == 0  # no meio de um /update não há container rodando
+    assert watch(ctx, tmp_path) == 0  # a contagem recomeçou
+
+
+def test_the_watch_does_not_ask_a_stopped_docker(context, tmp_path):
+    docker = FakeDocker(active=False, broken=True)
+
+    assert watch(context(docker), tmp_path) == 0
+    assert docker.calls == []
+
+
+def test_the_watch_counts_table_failures(context, tmp_path, monkeypatch):
+    def altered(*_):
+        raise check.CheckError("a tabela em uso difere do retrato aprovado")
+
+    ctx = context(FakeDocker())
+    monkeypatch.setattr(check.host, "_compare_snapshot", altered)
+
+    assert [watch(ctx, tmp_path), watch(ctx, tmp_path)] == [0, 1]
+
+
+def test_stop_bot_withdraws_the_lock_stops_every_bot_and_tells_the_recovery(context, capsys):
+    unlocked = bot()
+    unlocked["Mounts"] = []
+    docker = FakeDocker([unlocked])
+    ctx = context(docker)
+
+    assert check.command_stop_bot(ctx) == 0
+
+    assert not Path(ctx.lock).exists()
+    assert docker.containers == {}
+    assert check.RECOVERY in capsys.readouterr().err
+
+
+def test_retire_keeps_the_tables_while_the_bot_is_not_confirmed_stopped(context, monkeypatch):
+    removed: list[str] = []
+    monkeypatch.setattr(check, "_run", lambda command, *_args, **_kwargs: removed.append(command[0]))
+
+    for docker in (FakeDocker([bot()], stops=False), FakeDocker(broken=True)):
+        ctx = context(docker)
+        assert check.command_retire(ctx) == 1
+        assert not Path(ctx.lock).exists()
+    assert removed == []
+
+
+def test_retire_does_not_stop_a_bot_that_does_not_mount_the_lock(context, monkeypatch):
+    unlocked = bot()
+    unlocked["Mounts"] = []
+    docker = FakeDocker([unlocked])
+    result = type("Result", (), {"returncode": 0})()
+    monkeypatch.setattr(check, "_run", lambda *_args, **_kwargs: result)
+
+    assert check.command_retire(context(docker)) == 0
+    assert list(docker.containers) == [unlocked["Id"]]
+
+
+def test_publish_at_boot_does_not_talk_to_docker(context, monkeypatch):
+    monkeypatch.setattr(check.host, "_write_snapshot", lambda *_: None)
+    docker = FakeDocker(active=False, broken=True)
+    monkeypatch.setattr(docker, "active", lambda: pytest.fail("a unit roda antes do docker.service"))
+    ctx = context(docker)
+    Path(ctx.lock).unlink()
+
+    assert check.command_publish(ctx) == 0
+    assert Path(ctx.lock).exists()
+
+
+def test_publish_that_fails_withdraws_the_lock_and_stops_the_locked_bot(context, monkeypatch):
+    def refused(_documents):
+        raise check.CheckError("as regras não são as esperadas")
+
+    monkeypatch.setattr(check, "validate", refused)
+    docker = FakeDocker([bot()])
+    ctx = context(docker)
+
+    assert check.command_publish(ctx) == 1
+    assert not Path(ctx.lock).exists()
+    assert docker.containers == {}

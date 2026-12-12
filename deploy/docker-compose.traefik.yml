@@ -7,9 +7,11 @@
 services:
   bot:
     ports: !reset []
+    # Filtro de saída (opcional, deploy/egress-filter/COMPOSE.md): descomente o mac_address de CADA rede, um diferente por rede.
     networks:
-      - proxy
-      - default
+      proxy:
+        # mac_address: "02:45:4d:00:00:02"
+      default:
     labels:
       - traefik.enable=true
       - traefik.docker.network=proxy

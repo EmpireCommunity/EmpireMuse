@@ -1,0 +1,27 @@
+# Vigia do filtro de saída do modo compose, a cada minuto. Confere as tabelas (iguais ao retrato aprovado e válidas no modo que recusa) e o container do
+# bot (MAC de cada rede, trava montada, capabilities). Identidade errada: age na hora. Tabela alterada ou Docker sem resposta: na 2a falha seguida.
+# Container ausente ou parado não é falha (é o que acontece no meio de um /update). Agir = OnFailure=, que para o bot.
+[Unit]
+Description=Confere o filtro de saída do EmpireMuse em container
+OnFailure=empiremuse-egress-compose-alert.service
+
+[Service]
+Type=oneshot
+Environment=EGRESS_BOT_ARGS=
+EnvironmentFile=-/etc/empiremuse/egress-compose/check.env
+RuntimeDirectory=empiremuse-egress-compose-watch
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/check-egress-compose.py watch --state /run/empiremuse-egress-compose-watch/falhas $EGRESS_BOT_ARGS
+TimeoutStartSec=120
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native

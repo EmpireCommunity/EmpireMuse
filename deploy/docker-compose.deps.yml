@@ -41,6 +41,10 @@ services:
       - "127.0.0.1:${MONGO_LOCAL_PORT:-27017}:27017"
     volumes:
       - empiremuse-mongo:/data/db
+    # Filtro de saída (opcional, deploy/egress-filter/COMPOSE.md): o MAC que mongo_macs libera para o bot em container.
+    networks:
+      default:
+        # mac_address: "02:45:4d:00:00:03"
     logging:
       driver: json-file
       options:

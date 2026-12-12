@@ -1,0 +1,14 @@
+# Variáveis do filtro de saída do bot em container (copie para /etc/empiremuse/egress-compose/egress-compose-vars.nft e ajuste). Ver COMPOSE.md.
+# MACs fixos do bot, UM por rede dele, iguais aos `mac_address` do bloco opt-in do compose. Use endereços locais unicast (02:...) e fora do
+# prefixo 02:42, que é o do próprio Docker. Um MAC de rede que você não usa pode ficar na lista.
+define bot_macs = { 02:45:4d:00:00:01, 02:45:4d:00:00:02 }
+# MAC fixo do Mongo do docker-compose.deps.yml: libera só TCP 27017 nele. 00:00:00:00:00:00 é um marcador (nenhuma exceção).
+define mongo_macs = { 00:00:00:00:00:00 }
+# Resolvedor DNS em endereço privado (ex.: o roteador, 192.168.1.1), consultado pelo container: libera só a porta 53 nele, TCP e UDP.
+# Só é preciso quando o resolv.conf do container mostra o servidor SEM host(...). 0.0.0.0 é um marcador (nenhuma exceção).
+define dns_servers4 = { 0.0.0.0 }
+# Ponte por onde o HOST sai para a internet (ex.: br0 ou vmbr0, comum em hosts de virtualização). "nenhuma" é um marcador: toda saída por ponte
+# é negada. Nunca ponha aqui uma ponte do Docker (docker0, br-...).
+define uplink_bridges = { "nenhuma" }
+# Veredito das negações: deny_observe (MODO OBSERVAÇÃO: só conta e registra; a trava não é criada) ou deny_enforce (recusa).
+define deny_chain = deny_observe

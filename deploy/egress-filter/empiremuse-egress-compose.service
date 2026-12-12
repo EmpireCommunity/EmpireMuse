@@ -1,0 +1,50 @@
+# Filtro de saída do bot EM CONTAINER: carrega as tabelas empiremuse_egress_compose (inet e bridge) antes do Docker e publica a trava que o container do
+# bot monta. Instalação, recuperação e rollback: COMPOSE.md. Independente da unit do modo host (empiremuse-egress-filter).
+# Para trocar regras ou variáveis use `systemctl reload empiremuse-egress-compose`: `stop` e `restart` retiram a trava e PARAM o bot que a monta, e nada o
+# religa sozinho.
+[Unit]
+Description=Filtro de saída do EmpireMuse em container (nftables, tabelas empiremuse_egress_compose)
+Documentation=file:///etc/empiremuse/egress-compose/COMPOSE.md
+# Só ordem, nunca Requires= nos dois sentidos: uma falha aqui não pode derrubar os outros serviços do Docker (o bot é que não sobe, sem a trava).
+Before=docker.service
+# O nftables.service do Debian começa com `flush ruleset` e apagaria estas tabelas e as do Docker.
+Conflicts=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Opcional, para outro projeto do Compose, serviço ou uid: EGRESS_BOT_ARGS=--project nome --service bot --uid 10001
+Environment=EGRESS_BOT_ARGS=
+EnvironmentFile=-/etc/empiremuse/egress-compose/check.env
+# Pasta da trava (0444, o container a lê) e do retrato das tabelas aprovadas (0600, só o vigia). Some quando a unit para.
+RuntimeDirectory=empiremuse-egress-compose
+RuntimeDirectoryMode=0755
+ExecStartPre=/usr/sbin/nft -c -I /etc/empiremuse/egress-compose -f /etc/empiremuse/egress-compose/empiremuse-egress-compose.nft
+ExecStart=/usr/sbin/nft -I /etc/empiremuse/egress-compose -f /etc/empiremuse/egress-compose/empiremuse-egress-compose.nft
+# Valida as tabelas vivas e, só no modo que recusa, publica a trava. Enquanto a validação passa, não fala com o Docker: ele ainda não subiu no boot.
+ExecStartPost=/usr/bin/python3 -I /usr/local/sbin/check-egress-compose.py publish $EGRESS_BOT_ARGS
+# Um erro de sintaxe para na primeira linha, com as tabelas antigas e a trava intactas. Se a validação reprovar, o bot que monta a trava é parado.
+ExecReload=/usr/sbin/nft -c -I /etc/empiremuse/egress-compose -f /etc/empiremuse/egress-compose/empiremuse-egress-compose.nft
+ExecReload=/usr/sbin/nft -I /etc/empiremuse/egress-compose -f /etc/empiremuse/egress-compose/empiremuse-egress-compose.nft
+ExecReload=/usr/bin/python3 -I /usr/local/sbin/check-egress-compose.py publish $EGRESS_BOT_ARGS
+# Também roda depois de um início que falhou. Ordem: apaga a trava, para o bot que a monta e só então remove as tabelas.
+ExecStopPost=/usr/bin/python3 -I /usr/local/sbin/check-egress-compose.py retire $EGRESS_BOT_ARGS
+TimeoutStartSec=180
+TimeoutStopSec=180
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
