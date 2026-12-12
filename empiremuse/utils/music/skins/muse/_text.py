@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 from typing import Any, Callable, NamedTuple, Optional
 
 from empiremuse.rules.jukebox_panel import last_action_of
@@ -34,12 +35,18 @@ ROW_TIME_WIDTH = 14  # "em 25 segundos"
 ROW_MIN_TITLE = 24
 ROW_ARTIST_MAX = 24
 ROW_NAME_MAX = 14
+ROW_PART_MIN = 4  # menos que isto do artista ou de quem pediu não diz nada: a parte sai da linha
+ROW_NUMBER_WIDTH = 3  # "01 "
+ROW_SEPARATOR_WIDTH = 3  # " · "
 ICY_MAX = 120
 COUNTRY_MAX = 8
 MINI_QUEUE_ITEMS = 3
 STATIC_QUEUE_ITEMS = 8
 TEXT_BAR_CELLS = 12
 BAR_FULL, BAR_HEAD, BAR_EMPTY = "▰", "●", "▱"  # os emojis pb_* da spec ainda não existem no kit (desvio, ver relatório)
+
+_ESCAPED = re.compile(r"\\(.)")
+_VISIBLE_UNIT = re.compile(r"\\.|.", re.DOTALL)  # um caractere que aparece, com a barra do escape dele
 
 Tr = Callable[..., str]
 
@@ -284,31 +291,55 @@ def queue_items(player: Any) -> tuple[str, list[Any]]:
 
 
 def _visible(text: str) -> int:
-    return len(text.replace("\\", ""))
+    """Quantos caracteres aparecem: a barra do escape não conta, a barra do próprio texto (``\\\\``) conta uma vez."""
+    return len(_ESCAPED.sub(r"\1", text))
+
+
+def _clip(text: str, limit: int) -> str:
+    """Corta um texto já escapado em ``limit`` caracteres visíveis, sem deixar uma barra solta no corte."""
+    if _visible(text) <= limit:
+        return text
+    return "".join(_VISIBLE_UNIT.findall(text)[: max(limit - 1, 0)]).rstrip(" ") + "…"
+
+
+def _share_row(artist: str, who: str, room: int) -> tuple[str, str]:
+    """O artista e quem pediu em ``room`` caracteres visíveis, com os separadores. Quem é curto cede a sobra ao outro; quando
+    nem ``ROW_PART_MIN`` cabe para cada um, o artista sai antes de quem pediu."""
+    if artist and who:
+        free = room - 2 * ROW_SEPARATOR_WIDTH
+        half = free // 2
+        if half >= ROW_PART_MIN:
+            artist = _clip(artist, max(half, free - _visible(who)))
+            return artist, _clip(who, max(half, free - _visible(artist)))
+        artist = ""
+    free = room - ROW_SEPARATOR_WIDTH
+    if free < ROW_PART_MIN:
+        return "", ""
+    return _clip(artist, free), _clip(who, free)
 
 
 def queue_row(
     player: Any, n: int, track: Any, start: Optional[float], *, width: int, min_title: int = ROW_MIN_TITLE
 ) -> str:
     """Uma linha da fila em ``width`` caracteres visíveis: o artista sai quando o título já começa com ele ("Dua Lipa -
-    Levitating") e o título é cortado para o que sobra; o horário relativo fica na mesma linha."""
+    Levitating"); o artista e quem pediu são cortados para o título ter ``min_title`` (ou inteiro, se for menor) e o título
+    fica com o que sobra. A duração e o horário relativo nunca são cortados."""
     length = "🔴" if track.is_stream else clock(track.duration)
-    tail = []
     artist = external_text(track.authors_string, ROW_ARTIST_MAX)
     plain_title = external_text(track.single_title, TITLE_MAX, markdown=False).casefold()
     plain_artist = external_text(track.authors_string, TITLE_MAX, markdown=False).casefold()
-    if artist and not (plain_artist and plain_title.startswith(plain_artist)):
-        tail.append(artist)
-    tail.append(length)
-    if not by_bot(player, track) and (who := member_name(player, track.requester)):
-        tail.append(who if _visible(who) <= ROW_NAME_MAX else who[: ROW_NAME_MAX - 1].rstrip("\\") + "…")
+    if plain_artist and plain_title.startswith(plain_artist):
+        artist = ""
+    who = "" if by_bot(player, track) else _clip(member_name(player, track.requester), ROW_NAME_MAX)
+    room = width - ROW_NUMBER_WIDTH - ROW_SEPARATOR_WIDTH - len(length)
     if start is not None:
-        tail.append("x" * ROW_TIME_WIDTH)  # só a largura: o ``<t:R>`` entra abaixo
-    room = max(min_title, width - 3 - sum(_visible(part) + 3 for part in tail))
-    title = external_text(track.single_title, room) or "—"
-    if start is not None:
-        tail[-1] = relative(start)
-    return f"`{n:02d}` " + " · ".join([f"**{title}**", *tail])
+        room -= ROW_SEPARATOR_WIDTH + ROW_TIME_WIDTH
+    title = title_md(track)
+    artist, who = _share_row(artist, who, room - min(min_title, _visible(title)))
+    room -= sum(ROW_SEPARATOR_WIDTH + _visible(part) for part in (artist, who) if part)
+    title = _clip(title, room)  # a mesma conta da reserva: o escape do markdown não gasta espaço
+    when = relative(start) if start is not None else ""
+    return f"`{n:02d}` " + " · ".join(part for part in (f"**{title}**", artist, length, who, when) if part)
 
 
 def queue_block(player: Any, ctx: Context, tr: Tr, *, limit: int) -> list[str]:
