@@ -12,6 +12,9 @@ on:
       - "empiremuse/egress_lock.py"
       - "empiremuse/updater/proxy.py"
       - ".github/workflows/egress-filter.yml"
+  # Semanal: pega mudança do runner (nftables, kernel, Docker) sem esperar um PR. Segunda, 07:17 UTC.
+  schedule:
+    - cron: "17 7 * * 1"
   workflow_dispatch:
 
 permissions:

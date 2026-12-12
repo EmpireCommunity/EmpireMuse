@@ -111,7 +111,7 @@ Roda **só dentro de namespaces de rede criados pelo script** (nenhuma regra toc
 IPv4 mapeado, IPv6, o IP local do host (o caso `fib local`), UDP, broadcast e multicast (com servidor e rota, para que o envio de fato chegue sem o filtro). **Todo caso negado roda também sem o filtro, exigindo "permitido"**,
 então nenhum caso passa vazio. Controles: outro uid não é afetado; **NDP** (`ping -6` a um vizinho com o cache limpo, como root e como outro uid, com o filtro carregado); a resposta a uma conexão que chega passa;
 recusa imediata (sem espera de timeout); o check estrutural contra tabelas alteradas (`accept` extra, exceção alargada, conjunto de um elemento, negação para outra cadeia, despacho por `!=`); a deriva do relay nos dois sentidos; o modo observação.
-`mutation-tests.bash` aplica 12 mutações às regras e exige que o harness pegue cada uma. Versões de nftables em que a prova passa: 1.0.9, 1.1.3 e 1.1.6.
+`mutation-tests.bash` aplica 12 mutações às regras e exige que o harness pegue cada uma. Versões de nftables em que a prova passa: 1.0.9, 1.1.3 e 1.1.6. O workflow roda em todo PR que toca o filtro e uma vez por semana.
 Rodar localmente: como root, `JAVA_BIN=... JAVA_CLASSES=... deploy/egress-filter/test/run-tests.bash` (veja o cabeçalho do script).
 
 ## Limites
