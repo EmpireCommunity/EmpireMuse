@@ -471,6 +471,13 @@ def test_a_short_title_with_markdown_characters_is_never_clipped(tr, title):
 
 
 @pytest.mark.regression
+def test_a_long_title_with_markdown_characters_is_clipped_by_visible_characters(tr):
+    clipped = muse_jukebox.tx._clip(r"Halo \(Live\) Halo \(Live\) Halo \(Live\)", 16)
+
+    assert clipped == r"Halo \(Live\) Hal…"  # 11 + espaço + 3 + reticências = 16 visíveis, nenhuma barra solta
+
+
+@pytest.mark.regression
 def test_a_private_call_has_no_timeline_and_the_idle_options_carry_no_track_title(tr):
     from empiremuse.utils.others import PlayerControls
 

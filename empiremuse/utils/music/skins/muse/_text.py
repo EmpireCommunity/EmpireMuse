@@ -46,6 +46,7 @@ TEXT_BAR_CELLS = 12
 BAR_FULL, BAR_HEAD, BAR_EMPTY = "▰", "●", "▱"  # os emojis pb_* da spec ainda não existem no kit (desvio, ver relatório)
 
 _ESCAPED = re.compile(r"\\(.)")
+_VISIBLE_UNIT = re.compile(r"\\.|.", re.DOTALL)  # um caractere que aparece, com a barra do escape dele
 
 Tr = Callable[..., str]
 
@@ -296,7 +297,9 @@ def _visible(text: str) -> int:
 
 def _clip(text: str, limit: int) -> str:
     """Corta um texto já escapado em ``limit`` caracteres visíveis, sem deixar uma barra solta no corte."""
-    return text if _visible(text) <= limit else text[: limit - 1].rstrip("\\ ") + "…"
+    if _visible(text) <= limit:
+        return text
+    return "".join(_VISIBLE_UNIT.findall(text)[: max(limit - 1, 0)]).rstrip(" ") + "…"
 
 
 def _share_row(artist: str, who: str, room: int) -> tuple[str, str]:
