@@ -21,6 +21,7 @@ from empiremuse.panel.oauth import (
     parse_user,
 )
 from empiremuse.panel.sessions import LoginAttempt
+from empiremuse.rules.client_ip import login_limit_key
 
 logger = logging.getLogger(__name__)
 
@@ -73,9 +74,9 @@ class AuthHandler(PanelHandler):
         self.set_header("Cache-Control", "no-store")
 
     def rate_limited(self) -> bool:
-        """Aplica o limite por IP; responde 429 e devolve True quando excedido."""
+        """Aplica o limite por IP (``login_limit_key``); responde 429 e devolve True quando excedido."""
         limiter = self.application.settings["rate_limiter"]
-        if limiter.allow(f"{self.rate_scope}:{self.request.remote_ip}"):
+        if limiter.allow(f"{self.rate_scope}:{login_limit_key(self.request.remote_ip, self.request.headers)}"):
             return False
         self.set_header("Retry-After", "60")
         self.render_error(429, *_MSG_RATE)

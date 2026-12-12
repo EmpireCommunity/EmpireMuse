@@ -164,3 +164,17 @@ def resolve_client_ip(
     if not peer_is_trusted(canonical, networks):
         return canonical
     return client_ip_from_headers(headers, True, fallback) or canonical
+
+
+def login_limit_key(remote_ip: str | None, headers: Mapping[str, str]) -> str:
+    """A chave do limite de tentativas do login para este pedido: o IP do visitante, ou um dos dois baldes fixos do loopback.
+
+    O loopback não identifica uma pessoa, então tem um balde para quem navega (``Sec-Fetch-Mode: navigate``) ou vem de um proxy e
+    outro para o resto: um não gasta o do outro. Os baldes são fixos (não um por endereço de ``127.0.0.0/8``), então o total é limitado.
+    """
+    canonical = peer_address(remote_ip)
+    if canonical is None or not ipaddress.ip_address(canonical).is_loopback:
+        return str(remote_ip)
+    navigates = (_header(headers, "Sec-Fetch-Mode") or "").strip().lower() == "navigate"
+    proxied = any(_header(headers, name) is not None for name in _PROXY_IP_HEADERS)
+    return "loopback" if navigates or proxied else "loopback-direct"

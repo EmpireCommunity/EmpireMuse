@@ -49,6 +49,8 @@ LAVALINK_LOGS_SUBDIR = ".logs/lavalink"
 NO_REQUEST_PAYLOAD_LOG_ARG = "-Dlogging.request.includePayload=false"
 # A query string leva o que foi pedido ao nó: sai da linha de cada requisição pelo mesmo caminho.
 NO_REQUEST_QUERY_LOG_ARG = "-Dlogging.request.includeQueryString=false"
+# Este logger repete em INFO o identificador de cada carregamento; as falhas seguem em ERROR.
+NO_LOADED_ID_LOG_ARG = "-Dlogging.level.lavalink.server.player.AudioLoaderRestHandler=WARN"
 PLUGINS_OVERRIDE_RELATIVE = ".lavalink/plugins-override.yml"
 PLUGINS_OVERRIDE_CONTENT = "lavalink:\n  plugins: []\n"  # constante: sem hash, é regravada se divergir
 
@@ -705,7 +707,7 @@ def _java_command(
     """Linha de comando do Java como lista: o caminho do Java (mesmo com espaços) é sempre UM argumento.
 
     Toda opção da JVM vem antes de ``-jar Lavalink.jar``, nesta ordem: processadores, -Xmx, -Xms, GC, flags de acesso, tmpdir,
-    logging, log das requisições (sem corpo nem query string) e override.
+    logging, log das requisições (sem corpo, query string nem o INFO de cada carregamento) e override.
     """
     args = [java_cmd]
 
@@ -737,7 +739,7 @@ def _java_command(
 
     # URI (e não o caminho cru): o Spring separa os locais por vírgula e o espaço quebraria o caminho
     override_arg = f"-Dspring.config.additional-location={Path(_ensure_plugins_override()).as_uri()}"
-    request_log_args = [NO_REQUEST_PAYLOAD_LOG_ARG, NO_REQUEST_QUERY_LOG_ARG]
+    request_log_args = [NO_REQUEST_PAYLOAD_LOG_ARG, NO_REQUEST_QUERY_LOG_ARG, NO_LOADED_ID_LOG_ARG]
     return [*args, *_logging_args(home), *request_log_args, override_arg, "-jar", "Lavalink.jar"]
 
 
