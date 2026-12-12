@@ -27,6 +27,10 @@ n_ok=0
 skipped=0
 PHASE=prep # prep: erro de topologia ou carga sai com 2; filter: falha de asserção sai com 1 (só o 1 conta como mutante morto)
 trap 'kill $(jobs -p) 2> /dev/null; rm -rf "$WORK"' EXIT
+# Sem systemd neste namespace: o check recebe um systemctl que responde "Docker parado". A montagem só existe aqui dentro.
+printf '#!/bin/sh\necho LoadState=loaded\necho ActiveState=inactive\n' > "$WORK/systemctl"
+chmod 755 "$WORK/systemctl"
+mount --bind "$WORK/systemctl" "$(readlink -f "$(command -v systemctl)")" || exit 2
 
 BOT_DEFAULT=02:45:4d:00:00:01
 BOT_PROXY=02:45:4d:00:00:02
@@ -144,7 +148,12 @@ load() { # load CADEIA_DE_VEREDITO [MONGO] [DNS] [UPLINK]   carrega as regras co
         "$HERE/../egress-compose-vars.nft.example" > "$WORK/etc/egress-compose-vars.nft"
     nft -I "$WORK/etc" -f "${LOAD_FILE:-$RULES}" || { echo "ERRO ao carregar as regras (preparação)"; exit 2; }
 }
-check() { python3 -I "$CHECK" "$@" --directory "$RUNTIME" --docker /bin/false; } # sem systemd neste namespace o Docker conta como inativo
+check() { python3 -I "$CHECK" "$@" --directory "$RUNTIME" --docker /bin/false; }
+refuses() { # refuses RÓTULO MOTIVO   o publish tem de reprovar, e por este motivo
+    local out
+    if out="$(check publish 2>&1)"; then result "check reprova: $1" deny OK; return; fi
+    if printf '%s' "$out" | grep -qF -- "$2"; then result "check reprova: $1" deny BLOCKED; else result "check reprova: $1 (motivo: ${out:0:160})" allow FALHA; fi
+}
 
 ALLOW=(
     "internet v4|bot tcp 192.0.2.10 443"
@@ -271,8 +280,8 @@ falsehood "retire remove a tabela bridge" nft list table bridge empiremuse_egres
 truth "retire não mexe em outra tabela" nft list table ip teste_dnat
 truth "retire de novo não falha" check retire
 
-altered() { # altered RÓTULO 'texto antigo' 'texto novo'   o check tem de reprovar a tabela alterada
-    python3 - "$RULES" "$WORK/alterado.nft" "$2" "$3" << 'PY' || { echo "ERRO de preparação: alteração inválida ($1)"; exit 2; }
+altered() { # altered RÓTULO MOTIVO 'texto antigo' 'texto novo'   o check tem de reprovar a tabela alterada, por este motivo
+    python3 - "$RULES" "$WORK/alterado.nft" "$3" "$4" << 'PY' || { echo "ERRO de preparação: alteração inválida ($1)"; exit 2; }
 import sys
 
 src, dst, old, new = sys.argv[1:5]
@@ -282,35 +291,38 @@ if old not in text:
 open(dst, "w", encoding="utf-8").write(text.replace(old, new, 1))
 PY
     LOAD_FILE="$WORK/alterado.nft" load deny_enforce
-    falsehood "check reprova: $1" check publish
+    refuses "$1" "$2"
 }
 if [ -n "${RULES_FILE:-}" ]; then
     echo "-- alterações do check: PULADAS com RULES_FILE (as regras já são um mutante)"
 else
-    altered "accept extra" '        ip daddr @dns4' $'        ip daddr 10.9.9.9 accept\n        ip daddr @dns4'
-    altered "regra faltando" '        counter jump $deny_chain' ''
-    altered "negação para a outra cadeia" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr @deny4 counter jump deny_observe'
-    altered "negação estreitada" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr @deny4 tcp dport 80 counter jump $deny_chain'
-    altered "negação com limite" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr @deny4 limit rate 1/second counter jump $deny_chain'
-    altered "exceção do mongo sem a porta" 'ether daddr @mongo_mac tcp dport 27017 accept' 'ether daddr @mongo_mac accept'
-    altered "despacho pelo MAC de destino" 'ether saddr @bot_mac jump bot_forward' 'ether daddr @bot_mac jump bot_forward'
-    altered "SYN sem máscara" 'tcp flags & (syn | ack) == syn counter' 'tcp flags syn counter'
-    altered "prioridade trocada" 'hook input priority filter - 10' 'hook input priority 300'
-    altered "política trocada" 'hook forward priority filter; policy accept' 'hook forward priority filter; policy drop'
-    altered "tabela dormant" 'table bridge empiremuse_egress_compose {' $'table bridge empiremuse_egress_compose {\n    flags dormant'
-    altered "faixa removida" '192.168.0.0/16, 198.18.0.0/15' '198.18.0.0/15'
-    altered "MACs do bot com validade" $'        type ether_addr\n        elements = $bot_macs' $'        type ether_addr\n        timeout 1h\n        elements = $bot_macs'
-    altered "MACs do bot diferentes entre as tabelas" 'elements = $bot_macs' 'elements = { 02:45:4d:00:00:09 }'
-    altered "cadeia a mais" '    chain forward {' $'    chain outra {\n    }\n    chain forward {'
-    altered "observação na ponte e recusa no inet" $'    chain deny_enforce {\n        drop' $'    chain deny_enforce {\n        accept'
-    variable() { # variable RÓTULO MONGO DNS UPLINK   o check tem de reprovar a variável
-        load deny_enforce "$2" "$3" "$4"
-        falsehood "check reprova: $1" check publish
+    altered "accept extra" "(bot_forward)" '        ip daddr @dns4' $'        ip daddr 10.9.9.9 accept\n        ip daddr @dns4'
+    altered "regra faltando" "(bot_input)" '        counter jump $deny_chain' ''
+    altered "negação para a outra cadeia" "(bot_forward)" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr @deny4 counter jump deny_observe'
+    altered "negação estreitada" "(bot_forward)" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr @deny4 tcp dport 80 counter jump $deny_chain'
+    altered "negação com limite" "(bot_forward)" 'ip daddr @deny4 counter jump $deny_chain' 'ip daddr @deny4 limit rate 1/second counter jump $deny_chain'
+    altered "exceção do mongo sem a porta" "(bot_forward)" 'ether daddr @mongo_mac tcp dport 27017 accept' 'ether daddr @mongo_mac accept'
+    altered "despacho pelo MAC de destino" "tabela inet não são exatamente as esperadas (forward)" 'ether saddr @bot_mac jump bot_forward' 'ether daddr @bot_mac jump bot_forward'
+    altered "SYN sem máscara" "(bot_neighbor)" 'tcp flags & (syn | ack) == syn counter' 'tcp flags syn counter'
+    altered "prioridade trocada" "a cadeia inet input não tem o gancho, a prioridade" 'hook input priority filter - 10' 'hook input priority 300'
+    altered "política trocada" "a cadeia bridge forward não tem o gancho, a prioridade" 'hook forward priority filter; policy accept' 'hook forward priority filter; policy drop'
+    altered "tabela dormant" "a tabela bridge tem flags" 'table bridge empiremuse_egress_compose {' $'table bridge empiremuse_egress_compose {\n    flags dormant'
+    altered "faixa removida" "deny4 não cobre 192.168.0.0/16" '192.168.0.0/16, 198.18.0.0/15' '198.18.0.0/15'
+    altered "MACs do bot com validade" "o conjunto inet bot_mac não tem o tipo" $'        type ether_addr\n        elements = $bot_macs' $'        type ether_addr\n        timeout 1h\n        elements = $bot_macs'
+    altered "MACs do bot diferentes entre as tabelas" "bot_mac difere entre as tabelas" 'elements = $bot_macs' 'elements = { 02:45:4d:00:00:09 }'
+    altered "cadeia a mais" "as cadeias da tabela inet" '    chain forward {' $'    chain outra {\n    }\n    chain forward {'
+    altered "cadeia que recusa trocada na ponte" "(deny_enforce)" $'    chain deny_enforce {\n        drop' $'    chain deny_enforce {\n        accept'
+    syn='        tcp flags & (syn | ack) == syn counter jump '
+    rest=$'\n        meta l4proto tcp accept\n        limit rate 30/minute burst 30 packets log prefix "empiremuse-egress-compose vizinho: " level info\n        counter jump '
+    altered "observação na ponte e recusa no inet" "estão em modos diferentes" "$syn\$deny_chain$rest\$deny_chain" "${syn}deny_observe${rest}deny_observe"
+    variable() { # variable RÓTULO MOTIVO MONGO DNS UPLINK   o check tem de reprovar a variável, por este motivo
+        load deny_enforce "$3" "$4" "$5"
+        refuses "$1" "$2"
     }
-    variable "MAC do mongo no prefixo do Docker" 02:42:ac:11:00:02 "" ""
-    variable "MAC do mongo igual ao do bot" "$BOT_DEFAULT" "" ""
-    variable "ponte do Docker como uplink" "" "" br-0123456789ab
-    variable "docker0 como uplink" "" "" docker0
+    variable "MAC do mongo no prefixo do Docker" "fora do prefixo 02:42" 02:42:ac:11:00:02 "" ""
+    variable "MAC do mongo igual ao do bot" "aparece como bot e como mongo" "$BOT_DEFAULT" "" ""
+    variable "ponte do Docker como uplink" "uma ponte do Docker (br-0123456789ab)" "" "" br-0123456789ab
+    variable "docker0 como uplink" "uma ponte do Docker (docker0)" "" "" docker0
 fi
 
 echo

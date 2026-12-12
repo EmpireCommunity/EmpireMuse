@@ -213,7 +213,7 @@ def _element_range(element: Any) -> tuple[int, int] | None:
     return None
 
 
-def _check_cover(sets: dict[str, dict[str, Any]], name: str, required: Sequence[str]) -> None:
+def check_cover(sets: dict[str, dict[str, Any]], name: str, required: Sequence[str]) -> None:
     if name not in sets or not sets[name].get("elem"):
         raise CheckError(f"o conjunto {name} está vazio ou ausente")
     ranges = [r for r in (_element_range(e) for e in sets[name]["elem"]) if r is not None]
@@ -546,7 +546,7 @@ def normalize(document: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
-def _write_snapshot(path: str, document: dict[str, Any]) -> None:
+def write_snapshot(path: str, document: dict[str, Any]) -> None:
     payload = json.dumps({"version": SNAPSHOT_VERSION, "table": normalize(document)}, sort_keys=True)
     temp = f"{path}.tmp"
     descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -556,7 +556,7 @@ def _write_snapshot(path: str, document: dict[str, Any]) -> None:
     os.replace(temp, path)
 
 
-def _compare_snapshot(document: dict[str, Any], path: str) -> None:
+def compare_snapshot(document: dict[str, Any], path: str) -> None:
     """A tabela viva, normalizada, tem de ser IGUAL ao retrato aprovado; retrato ausente, adulterado ou de outro dono é falha."""
     try:
         info = os.stat(path)
@@ -583,8 +583,8 @@ def _validate_table(
     _check_chains(chains)
     _check_output(rules, uid)
     _check_deny_chains(rules)
-    _check_cover(sets, "deny4", REQUIRED_DENY4)
-    _check_cover(sets, "deny6", REQUIRED_DENY6)
+    check_cover(sets, "deny4", REQUIRED_DENY4)
+    check_cover(sets, "deny6", REQUIRED_DENY6)
     target, ports = _check_bot_out(rules, sets)
     if env:
         _check_env(*env, ports)
@@ -594,7 +594,7 @@ def _validate_table(
     return mode, ports
 
 
-def _record_failures(path: str, *, failed: bool, limit: int) -> int:
+def record_failures(path: str, *, failed: bool, limit: int) -> int:
     """Falhas CONSECUTIVAS do vigia, no arquivo de estado (no diretório de runtime da unit, gravado de forma atômica); sucesso zera.
 
     Se o estado não puder ser gravado, o vigia AGE (devolve o limite): sem contador não há como esperar a segunda falha.
@@ -624,7 +624,7 @@ def _failure_exit(args: argparse.Namespace, error: Exception) -> int:
     sys.stderr.write(f"filtro de saída: {error}\n")
     if not args.state:
         return 1
-    count = _record_failures(args.state, failed=True, limit=args.failures_to_fail)
+    count = record_failures(args.state, failed=True, limit=args.failures_to_fail)
     if count < args.failures_to_fail:
         sys.stderr.write(
             f"filtro de saída: falha {count} de {args.failures_to_fail}; aguardando a confirmação antes de agir\n"
@@ -669,13 +669,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.compare_snapshot:
         try:
             document = _nft_document(args.nft)
-            _compare_snapshot(document, args.compare_snapshot)
+            compare_snapshot(document, args.compare_snapshot)
             if args.enforce:
                 # O vigia exige AS DUAS coisas: igualdade com o retrato E a validação em mundo fechado da tabela viva no modo que recusa. Só a igualdade
                 # aprovaria um reload para o modo observação (o retrato seria regravado) enquanto o bot roda sem filtro.
                 _validate_table(document, args.uid, enforce=True, env=None)
             if args.state:
-                _record_failures(args.state, failed=False, limit=args.failures_to_fail)
+                record_failures(args.state, failed=False, limit=args.failures_to_fail)
         except _CHECK_ERRORS as error:
             return _failure_exit(args, error)
         sys.stdout.write("filtro de saída igual ao retrato aprovado\n")
@@ -687,9 +687,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             document, args.uid, enforce=args.enforce, env=(args.env, args.runtime_dir) if args.env else None
         )
         if args.write_snapshot:
-            _write_snapshot(args.write_snapshot, document)
+            write_snapshot(args.write_snapshot, document)
         if args.state:
-            _record_failures(args.state, failed=False, limit=args.failures_to_fail)
+            record_failures(args.state, failed=False, limit=args.failures_to_fail)
     except _CHECK_ERRORS as error:
         return _failure_exit(args, error)
     _warn_resolv(args.resolv)

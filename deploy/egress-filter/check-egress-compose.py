@@ -55,7 +55,8 @@ SNAPSHOT_NAME = "retrato.json"
 LOCK_VERSION = 1
 LOCK_TARGET = "/run/empiremuse-egress/trava.json"  # o mesmo caminho de empiremuse/egress_lock.py
 DOCKER_UNIT = "docker.service"
-RECOVERY = "systemctl reload-or-restart empiremuse-egress-compose && docker start empiremuse"
+ENGINES = ("docker", "containerd", "podman")
+RECOVERY = "systemctl reload-or-restart empiremuse-egress-compose && docker start {container}"
 
 MIN_ENGINE = (25, 0, 3)  # antes dela o MAC por rede não existe ou se perde no restart do container
 MIN_COMPOSE = (2, 24, 0)  # o primeiro que envia o mac_address por rede
@@ -65,6 +66,7 @@ NO_DNS = "0.0.0.0"  # noqa: S104 (marcador de "nenhuma exceção", não um bind)
 NO_UPLINK = "nenhuma"
 _MAC = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
 _DOCKER_BRIDGE = re.compile(r"docker\d*|br-[0-9a-f]{12}|docker_gwbridge")
+_ENGINE_SOCKET = re.compile(rf"/(?:{'|'.join(ENGINES)})\.sock(?:\.[a-z]+)?$")
 _VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 
 _ESTABLISHED = "ct state == established; accept"
@@ -72,6 +74,7 @@ _RELATED = "ct state == related; meta l4proto == icmp,ipv6-icmp; accept"
 _ND = "icmpv6 type == nd-neighbor-advert,nd-neighbor-solicit; accept"
 _DB_ACCEPT = "ether daddr == @mongo_mac; tcp dport == 27017; accept"
 _DNS = "ip daddr == @dns4; meta l4proto == tcp,udp; th dport == 53; accept"
+_ALLOWED = (_ESTABLISHED, _RELATED, _ND)
 _SYN = "tcp flags & ack,syn == syn"
 _BRIDGE_OUT = "meta oifkind == bridge; meta oifname != @uplink"
 _DISPATCH = "ether saddr == @bot_mac; jump "
@@ -82,9 +85,7 @@ EXPECTED_RULES: dict[str, dict[str, tuple[str, ...]]] = {
         "forward": (f"{_DISPATCH}bot_forward",),
         "input": (f"{_DISPATCH}bot_input",),
         "bot_forward": (
-            _ESTABLISHED,
-            _RELATED,
-            _ND,
+            *_ALLOWED,
             _DB_ACCEPT,
             _DNS,
             "ip daddr . th dport != @seen4; ip daddr == @deny4; limit; log; add @seen4",
@@ -95,9 +96,7 @@ EXPECTED_RULES: dict[str, dict[str, tuple[str, ...]]] = {
             f"{_BRIDGE_OUT}; counter; jump DENY",
         ),
         "bot_input": (
-            _ESTABLISHED,
-            _RELATED,
-            _ND,
+            *_ALLOWED,
             _DNS,
             "ip daddr . th dport != @seen4; limit; log; add @seen4",
             "ip6 daddr . th dport != @seen6; limit; log; add @seen6",
@@ -131,10 +130,7 @@ BASE_CHAINS: dict[str, dict[str, tuple[str, str, int, str]]] = {
 _PLAIN: frozenset[str] = frozenset()
 _INTERVAL = frozenset({"interval"})
 _DYNAMIC = frozenset({"dynamic", "timeout"})
-_SEEN_SETS = {
-    "seen4": ("ipv4_addr . inet_service", _DYNAMIC),
-    "seen6": ("ipv6_addr . inet_service", _DYNAMIC),
-}
+_SEEN_SETS = {"seen4": ("ipv4_addr . inet_service", _DYNAMIC), "seen6": ("ipv6_addr . inet_service", _DYNAMIC)}
 _MAC_SETS = {"bot_mac": ("ether_addr", _PLAIN), "mongo_mac": ("ether_addr", _PLAIN)}
 EXPECTED_SETS: dict[str, dict[str, tuple[str, frozenset[str]]]] = {
     "inet": {
@@ -349,8 +345,8 @@ def validate(documents: Mapping[str, Mapping[str, Any]]) -> Approved:
         tables[family] = sets
     if len(modes) != 1:
         raise CheckError("as tabelas inet e bridge estão em modos diferentes (recusa e observação)")
-    host._check_cover(tables["inet"], "deny4", host.REQUIRED_DENY4)
-    host._check_cover(tables["inet"], "deny6", host.REQUIRED_DENY6)
+    host.check_cover(tables["inet"], "deny4", host.REQUIRED_DENY4)
+    host.check_cover(tables["inet"], "deny6", host.REQUIRED_DENY6)
     bot, mongo, dns, uplink = _check_values(tables)
     return Approved("deny_enforce" in modes, bot, mongo, tuple(dns), tuple(uplink))
 
@@ -385,12 +381,13 @@ def host_problems(engine: str, info: Mapping[str, Any]) -> list[str]:
     return problems
 
 
-def _reaches_docker_socket(source: str) -> bool:
-    """A montagem é o socket do Docker ou uma pasta do host que o contém."""
+def _reaches_engine_socket(source: str) -> bool:
+    """A montagem é o socket do Docker, do containerd ou do Podman, ou uma pasta do host que o contém."""
     if not source.startswith("/"):
         return False
     real = os.path.realpath(source)
-    return bool(re.search(r"docker\.sock$", real)) or "/run/docker/".startswith(real.rstrip("/") + "/")
+    inside = any(f"/run/{engine}/".startswith(real.rstrip("/") + "/") for engine in ENGINES)
+    return inside or bool(_ENGINE_SOCKET.search(real))
 
 
 def _hardening_problems(container: Mapping[str, Any], uid: int) -> list[str]:
@@ -410,8 +407,8 @@ def _hardening_problems(container: Mapping[str, Any], uid: int) -> list[str]:
     for option in settings.get("SecurityOpt") or []:
         if str(option).startswith("seccomp") and str(option) not in ("seccomp=builtin", "seccomp:builtin"):
             problems.append("o container troca ou desliga o perfil seccomp padrão")
-    if any(_reaches_docker_socket(str(mount.get("Source") or "")) for mount in container.get("Mounts") or []):
-        problems.append("o container monta o socket do Docker")
+    if any(_reaches_engine_socket(str(mount.get("Source") or "")) for mount in container.get("Mounts") or []):
+        problems.append("o container monta o socket do Docker, do containerd ou do Podman")
     return problems
 
 
@@ -500,10 +497,16 @@ class Docker:
         self._service = service
 
     def active(self) -> bool:
+        """False só com o Docker parado de forma limpa (antes do boot dele, no desligamento): aí não há container."""
         try:
-            return _run(["systemctl", "is-active", "--quiet", DOCKER_UNIT], self.QUERY_TIMEOUT).returncode == 0
+            result = _run(["systemctl", "show", "-p", "LoadState,ActiveState", DOCKER_UNIT], self.QUERY_TIMEOUT)
         except _RUN_ERRORS as error:
             raise DaemonError(f"systemctl não respondeu ({type(error).__name__})") from error
+        state = dict(line.partition("=")[::2] for line in result.stdout.splitlines())
+        active = {"active": True, "reloading": True, "inactive": False}.get(state.get("ActiveState", ""))
+        if result.returncode != 0 or state.get("LoadState") != "loaded" or active is None:
+            raise DaemonError(f"{DOCKER_UNIT} está em {state.get('ActiveState') or 'estado desconhecido'}")
+        return active
 
     def _call(self, *args: str, timeout: float = QUERY_TIMEOUT) -> str:
         try:
@@ -573,7 +576,8 @@ def check_identity(docker: Docker, approved: Approved, *, uid: int, lock: str | 
     checked = 0
     for identifier in docker.running_bots():
         container = docker.container(identifier)
-        if container is None:
+        # Entre dois reinícios o Docker mantém Running e apaga os MACs. Não há processo no ar, e a próxima subida confere a trava de novo.
+        if container is None or container["State"].get("Restarting"):
             continue
         try:
             networks = docker.networks(container["NetworkSettings"].get("Networks") or {})
@@ -603,6 +607,11 @@ class Context:
     nft: str
     directory: str
     uid: int
+    container: str = "empiremuse"
+
+    @property
+    def recovery(self) -> str:
+        return RECOVERY.format(container=self.container)
 
     @property
     def lock(self) -> str:
@@ -662,7 +671,7 @@ def withdraw_lock(context: Context, *, every_bot: bool) -> bool:
         _say(f"não foi possível apagar a trava ({type(error).__name__})", critical=True)
     try:
         if not context.docker.active():
-            return True  # sem o Docker não há container no ar (o live-restore é reprovado na conferência de identidade)
+            return True  # Docker parado de forma limpa: não há container (o live-restore é reprovado na identidade)
         stopped = True
         for identifier in context.docker.running_bots():
             container = context.docker.container(identifier)
@@ -698,11 +707,11 @@ def command_publish(context: Context) -> int:
     try:
         documents = read_tables(context.nft)
         approved = validate(documents)
-        host._write_snapshot(context.snapshot, _joined(documents))
+        host.write_snapshot(context.snapshot, _joined(documents))
         if approved.enforcing:
             write_lock(context.lock, approved.bot_macs)
     except _TABLE_ERRORS as error:
-        _say(f"{error}; a trava não foi publicada. Corrija e rode: {RECOVERY}", critical=True)
+        _say(f"{error}; a trava não foi publicada. Corrija e rode: {context.recovery}", critical=True)
         command_retire(context)
         return 1
     if not approved.enforcing and not withdraw_lock(context, every_bot=False):
@@ -737,18 +746,18 @@ def command_watch(context: Context, *, state: str, limit: int) -> int:
     """0 = nada a fazer; 1 = o bot tem de ser parado (o OnFailure= da unit chama o alerta)."""
     try:
         documents = read_tables(context.nft)
-        host._compare_snapshot(_joined(documents), context.snapshot)
+        host.compare_snapshot(_joined(documents), context.snapshot)
         approved = validate(documents)
         if not approved.enforcing:
             raise CheckError("modo observação ativo com o vigia ligado")
         if context.docker.active():
             check_identity(context.docker, approved, uid=context.uid, lock=context.lock, required=False)
-        host._record_failures(state, failed=False, limit=limit)
+        host.record_failures(state, failed=False, limit=limit)
     except IdentityError as error:
         _say(f"o container do bot não é o que o filtro reconhece: {error}")
         return 1
     except (*_TABLE_ERRORS, DaemonError) as error:
-        count = host._record_failures(state, failed=True, limit=limit)
+        count = host.record_failures(state, failed=True, limit=limit)
         _say(f"{error} (falha {count} de {limit})")
         return 1 if count >= limit else 0
     sys.stdout.write("filtro de saída (compose) íntegro\n")
@@ -757,37 +766,33 @@ def command_watch(context: Context, *, state: str, limit: int) -> int:
 
 def command_stop_bot(context: Context) -> int:
     stopped = withdraw_lock(context, every_bot=True)
-    _say(f"proteção ausente; o bot não volta sozinho. Corrija a causa e rode: {RECOVERY}", critical=True)
+    _say(f"proteção ausente; o bot não volta sozinho. Corrija a causa e rode: {context.recovery}", critical=True)
     return 0 if stopped else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("command", choices=("publish", "identity", "watch", "stop-bot", "retire"))
-    parser.add_argument(
-        "--require-lock", action="store_true", help="identity: exige a trava montada e o modo que recusa"
-    )
+    parser.add_argument("--require-lock", action="store_true", help="identity: exige a trava e o modo que recusa")
     parser.add_argument("--state", help="watch: arquivo com a contagem de falhas consecutivas")
     parser.add_argument("--failures-to-fail", type=int, default=2, help="watch: falhas de tabela ou daemon até agir")
     parser.add_argument("--project", default="empiremuse", help="projeto do Compose do bot")
     parser.add_argument("--service", default="bot", help="serviço do bot no Compose")
+    parser.add_argument("--container", default="empiremuse", help="nome do container, no comando de recuperação")
     parser.add_argument("--uid", type=int, default=10001, help="uid do bot no container")
     parser.add_argument("--directory", default=RUNTIME_DIR, help="pasta da trava e do retrato")
     parser.add_argument("--nft", default="nft", help="caminho do nft")
     parser.add_argument("--docker", default="docker", help="caminho do docker")
     args = parser.parse_args(argv)
-    context = Context(Docker(args.docker, args.project, args.service), args.nft, args.directory, args.uid)
-    if args.command == "publish":
-        return command_publish(context)
+    docker = Docker(args.docker, args.project, args.service)
+    context = Context(docker, args.nft, args.directory, args.uid, args.container)
     if args.command == "identity":
         return command_identity(context, require_lock=args.require_lock)
     if args.command == "watch":
         if not args.state:
             parser.error("watch precisa de --state")
         return command_watch(context, state=args.state, limit=args.failures_to_fail)
-    if args.command == "stop-bot":
-        return command_stop_bot(context)
-    return command_retire(context)
+    return {"publish": command_publish, "stop-bot": command_stop_bot, "retire": command_retire}[args.command](context)
 
 
 if __name__ == "__main__":

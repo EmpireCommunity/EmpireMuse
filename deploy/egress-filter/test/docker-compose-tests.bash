@@ -93,10 +93,14 @@ cp "$REPO/empiremuse/egress_lock.py" "$WORK/imagem/empiremuse/"
 cp "$HERE/server.py" "$HERE/client.py" "$WORK/imagem/"
 cat > "$WORK/imagem/bot.py" << 'PY'
 import http.server
+import os
+import sys
 
 from empiremuse import egress_lock
 
 egress_lock.enforce()
+if os.path.exists("/data/cair"):
+    sys.exit("queda simulada depois da checagem de subida")
 http.server.ThreadingHTTPServer(("", 6000), http.server.BaseHTTPRequestHandler).serve_forever()
 PY
 cat > "$WORK/imagem/Dockerfile" << 'DOCKERFILE'
@@ -162,11 +166,13 @@ must systemctl daemon-reload
 # O comando de recuperação é lido do próprio script e tem de ser o mesmo do COMPOSE.md: o teste roda o que o alerta manda rodar.
 RECOVERY="$(sed -n 's/^RECOVERY = "\(.*\)"$/\1/p' "$SBIN/check-egress-compose.py")"
 must test -n "$RECOVERY"
+RECOVERY="${RECOVERY/"{container}"/$BOT}"
 must grep -qF "$RECOVERY" "$SRC/COMPOSE.md"
 recover() { sh -c "$RECOVERY"; }
 
 HOST_IP="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
 address() { docker inspect -f "{{(index .NetworkSettings.Networks \"$2\").$3}}" "$1"; } # address CONTAINER REDE CAMPO
+from_host() { python3 -c 'import socket, sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), 3)' "$1" "$2"; }
 from_bot() { docker exec "$BOT" python /app/client.py tcp "$1" "$2" 2> /dev/null | grep -qx OK; }
 open_from_bot() { docker exec "$BOT" python -c "import socket; socket.create_connection(('$1', $2), 5)"; }
 destinations() { # os destinos internos, relidos a cada vez: os IPs mudam quando o daemon reinicia
@@ -182,6 +188,8 @@ traffic_is_filtered() { # traffic_is_filtered MOMENTO
     while IFS='|' read -r label address port; do
         # Um endereço vazio também daria "negado": a preparação errada não pode passar por prova.
         if [ -z "$address" ]; then bad "$1: $label sem endereço"; continue; fi
+        # O host não é filtrado: se ele também não conectasse, o destino estaria fora do ar e a recusa não provaria nada.
+        yes "$1: $label está no ar" until_ok 30 from_host "$address" "$port"
         no "$1: $label é negado" from_bot "$address" "$port"
     done < <(destinations)
     bot_address="$(address "$BOT" proxy IPAddress)"
@@ -295,6 +303,31 @@ yes "o motivo está no log do container" refusal_logged
 cp -p "$WORK/compose.bom" "$COMPOSE"
 must compose up -d --wait bot
 yes "com o mac_address de volta, o bot sobe" check identity --require-lock
+
+echo "== 6b. bot em laço de reinício: o vigia não age, mas a parada alcança o bot"
+DATA_VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$BOT")"
+must test -n "$DATA_VOLUME"
+in_data() { docker run --rm --network none -u 0 -v "$DATA_VOLUME:/data" "$IMAGE:2.3.0" "$@"; }
+network_state() { docker inspect -f '{{.State.Running}} {{.State.Restarting}} {{range .NetworkSettings.Networks}}[{{.MacAddress}}]{{end}}' "$BOT"; }
+is_restarting() { [ "$(docker inspect -f '{{.State.Restarting}}' "$BOT" 2> /dev/null)" = true ]; }
+must in_data touch /data/cair
+must docker restart "$BOT"
+yes "o bot entra em laço de reinício" until_ok 60 is_restarting
+loop_end=$((SECONDS + 45))
+while [ "$SECONDS" -lt "$loop_end" ]; do
+    network_state >> "$WORK/estados-laco"
+    check watch --state "$WORK/falhas-laco" --failures-to-fail 1 >> "$WORK/vigia-laco" 2>&1 || echo REPROVOU >> "$WORK/vigia-laco"
+done
+# Controle: o estado que interessa (entre dois reinícios, sem MAC) apareceu mesmo durante o laço.
+yes "o vigia rodou com o bot entre dois reinícios, sem MAC" grep -qxF 'true true [][]' "$WORK/estados-laco"
+no "o vigia não reprovou nenhuma vez durante o laço" grep -m3 -B2 REPROVOU "$WORK/vigia-laco"
+yes "a trava continua publicada" test -f "$LOCK"
+yes "a parada também alcança o bot em laço" check stop-bot
+yes "o bot em laço ficou parado" is_stopped "$BOT"
+must in_data unlink /data/cair
+yes "o comando de recuperação religa o bot depois do laço" recover
+yes "o bot volta depois do laço" until_ok 60 is_healthy "$BOT"
+yes "identity aprova depois do laço" check identity --require-lock
 
 # ---------- 7. boot ----------
 echo "== 7. ordem de boot"

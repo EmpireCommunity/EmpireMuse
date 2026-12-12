@@ -5,8 +5,10 @@ verdade no workflow ``egress-filter.yml``.
 """
 
 import copy
+import dataclasses
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -104,12 +106,23 @@ def test_a_weakened_container_is_refused(host_config, text):
     assert any(text in problem for problem in problems(bot(**host_config)))
 
 
-@pytest.mark.parametrize("source", ["/var/run/docker.sock", "/run/docker.sock", "/run", "/"])
-def test_a_mount_that_reaches_the_docker_socket_is_refused(source):
+@pytest.mark.parametrize(
+    "source",
+    [
+        "/var/run/docker.sock",
+        "/run/docker.sock",
+        "/run",
+        "/",
+        "/run/containerd",
+        "/run/containerd/containerd.sock.ttrpc",
+        "/run/podman/podman.sock",
+    ],
+)
+def test_a_mount_that_reaches_the_socket_of_a_container_engine_is_refused(source):
     container = bot()
     container["Mounts"].append({"Type": "bind", "Source": source, "Destination": "/x", "RW": False})
 
-    assert problems(container) == ["o container monta o socket do Docker"]
+    assert problems(container) == ["o container monta o socket do Docker, do containerd ou do Podman"]
 
 
 def test_another_user_is_refused():
@@ -230,7 +243,7 @@ def context(tmp_path, monkeypatch):
     """Tabelas íntegras por padrão; os testes trocam o que precisam."""
     monkeypatch.setattr(check, "read_tables", lambda _nft: {family: {"nftables": []} for family in check.FAMILIES})
     monkeypatch.setattr(check, "validate", lambda _documents: APPROVED)
-    monkeypatch.setattr(check.host, "_compare_snapshot", lambda *_: None)
+    monkeypatch.setattr(check.host, "compare_snapshot", lambda *_: None)
     check.write_lock(str(tmp_path / check.LOCK_NAME), APPROVED.bot_macs)
 
     def build(docker: FakeDocker) -> object:
@@ -287,7 +300,7 @@ def test_the_watch_counts_table_failures(context, tmp_path, monkeypatch):
         raise check.CheckError("a tabela em uso difere do retrato aprovado")
 
     ctx = context(FakeDocker())
-    monkeypatch.setattr(check.host, "_compare_snapshot", altered)
+    monkeypatch.setattr(check.host, "compare_snapshot", altered)
 
     assert [watch(ctx, tmp_path), watch(ctx, tmp_path)] == [0, 1]
 
@@ -302,7 +315,15 @@ def test_stop_bot_withdraws_the_lock_stops_every_bot_and_tells_the_recovery(cont
 
     assert not Path(ctx.lock).exists()
     assert docker.containers == {}
-    assert check.RECOVERY in capsys.readouterr().err
+    assert "&& docker start empiremuse\n" in capsys.readouterr().err
+
+
+def test_the_recovery_command_uses_the_configured_container(context, capsys):
+    ctx = dataclasses.replace(context(FakeDocker()), container="meu-bot")
+
+    check.command_stop_bot(ctx)
+
+    assert "&& docker start meu-bot\n" in capsys.readouterr().err
 
 
 def test_retire_keeps_the_tables_while_the_bot_is_not_confirmed_stopped(context, monkeypatch):
@@ -328,7 +349,7 @@ def test_retire_does_not_stop_a_bot_that_does_not_mount_the_lock(context, monkey
 
 
 def test_publish_at_boot_does_not_talk_to_docker(context, monkeypatch):
-    monkeypatch.setattr(check.host, "_write_snapshot", lambda *_: None)
+    monkeypatch.setattr(check.host, "write_snapshot", lambda *_: None)
     docker = FakeDocker(active=False, broken=True)
     monkeypatch.setattr(docker, "active", lambda: pytest.fail("a unit roda antes do docker.service"))
     ctx = context(docker)
@@ -349,3 +370,93 @@ def test_publish_that_fails_withdraws_the_lock_and_stops_the_locked_bot(context,
     assert check.command_publish(ctx) == 1
     assert not Path(ctx.lock).exists()
     assert docker.containers == {}
+
+
+# --------------------------------------------------------------------------- a classe Docker de verdade, com as respostas dos comandos
+
+
+class FakeCommands:
+    """Responde no lugar de systemctl e docker, como o check os chama."""
+
+    def __init__(self, container: dict | None = None, *, unit: str = "LoadState=loaded\nActiveState=active\n"):
+        self.container = container
+        self.unit = unit
+
+    def __call__(self, command, _timeout, **_options):
+        tool, *args = command
+        if tool == "systemctl":
+            output = self.unit
+        elif args[0] == "ps":
+            output = self.container["Id"] if self.container["State"]["Running"] else ""
+        elif args[:2] == ["container", "inspect"]:
+            output = json.dumps([self.container])
+        elif args[:2] == ["network", "inspect"]:
+            output = json.dumps([{"Name": name, **networks()[name]} for name in args[2:]])
+        elif args[0] == "stop":
+            self.container["State"] = {"Running": False, "Restarting": False}
+            output = ""
+        else:
+            raise AssertionError(command)
+        return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
+
+
+@pytest.mark.regression
+def test_a_bot_between_two_restarts_is_not_judged_but_is_still_stopped(context, tmp_path, monkeypatch):
+    ctx = context(check.Docker("docker", "empiremuse", "bot"))
+    restarting = with_lock(bot(), ctx)
+    restarting["State"] = {"Running": True, "Restarting": True}
+    for endpoint in restarting["NetworkSettings"]["Networks"].values():
+        endpoint["MacAddress"] = ""
+    monkeypatch.setattr(check, "_run", FakeCommands(restarting))
+
+    assert watch(ctx, tmp_path) == 0
+    assert Path(ctx.lock).exists()
+
+    assert check.command_stop_bot(ctx) == 0
+    assert restarting["State"]["Running"] is False
+    assert not Path(ctx.lock).exists()
+
+
+@pytest.mark.parametrize(("state", "active"), [("active", True), ("reloading", True), ("inactive", False)])
+def test_the_docker_unit_state_that_is_certain(monkeypatch, state, active):
+    monkeypatch.setattr(check, "_run", FakeCommands(unit=f"LoadState=loaded\nActiveState={state}\n"))
+
+    assert check.Docker("docker", "empiremuse", "bot").active() is active
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "LoadState=loaded\nActiveState=failed\n",
+        "LoadState=loaded\nActiveState=activating\n",
+        "LoadState=loaded\nActiveState=deactivating\n",
+        "LoadState=loaded\nActiveState=outro\n",
+        "LoadState=not-found\nActiveState=inactive\n",
+        "",
+    ],
+)
+def test_any_other_docker_unit_state_keeps_the_tables_and_counts_as_a_failure(context, tmp_path, monkeypatch, unit):
+    commands = FakeCommands(unit=unit)  # um nft chamado aqui levantaria AssertionError
+    monkeypatch.setattr(check, "_run", commands)
+    ctx = context(check.Docker("docker", "empiremuse", "bot"))
+
+    with pytest.raises(check.DaemonError):
+        ctx.docker.active()
+    assert [watch(ctx, tmp_path), watch(ctx, tmp_path)] == [0, 1]
+    assert check.command_retire(ctx) == 1
+
+
+def test_a_clean_stop_of_docker_lets_the_tables_go(context, monkeypatch):
+    commands = FakeCommands(unit="LoadState=loaded\nActiveState=inactive\n")
+    called: list[str] = []
+
+    def run(command, timeout, **options):
+        called.append(command[0])
+        if command[0] == "nft-que-nao-existe":
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        return commands(command, timeout, **options)
+
+    monkeypatch.setattr(check, "_run", run)
+
+    assert check.command_retire(context(check.Docker("docker", "empiremuse", "bot"))) == 0
+    assert called == ["systemctl", "nft-que-nao-existe"]
