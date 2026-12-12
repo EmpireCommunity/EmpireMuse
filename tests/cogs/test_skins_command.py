@@ -621,6 +621,25 @@ class TestCommand:
 
     @pytest.mark.asyncio
     @pytest.mark.regression
+    async def test_a_network_drop_on_the_reply_still_reloads_the_players_and_the_radios(self, monkeypatch):
+        reloads, redraws = [], []
+
+        async def reload(self, *args, **kwargs):
+            reloads.append(args)
+
+        monkeypatch.setattr(MusicSettings, "_reload_player_skins", reload)
+        monkeypatch.setattr(music_settings, "redraw_radio_panels", lambda pool, guild_id, ids: redraws.append(guild_id))
+        bot = Bot({"global_skin": False})
+
+        with pytest.raises(ConnectionError):  # não é ``HTTPException``: segue para o tratador global
+            await run_skins(
+                monkeypatch, bot, change=lambda d: _replace(d, disc_motion=False), reply_error=ConnectionError("rede")
+            )
+
+        assert bot.global_writes and len(reloads) == 1 and redraws == [GUILD]
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
     async def test_a_failure_after_the_global_write_still_reconciles_the_players_with_what_was_saved(self, monkeypatch):
         calls = []
 

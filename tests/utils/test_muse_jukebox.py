@@ -433,6 +433,30 @@ def test_a_queue_row_fits_one_line_and_drops_the_artist_the_title_already_has(tr
 
 
 @pytest.mark.regression
+@pytest.mark.parametrize(
+    ("width", "min_title"),
+    [
+        (muse_jukebox.ROW_WIDTH, muse_jukebox.tx.ROW_MIN_TITLE),  # a C
+        (muse_jukebox.tx.EMBED_ROW_WIDTH, muse_jukebox.tx.EMBED_ROW_MIN_TITLE),  # a Jukebox Texto
+    ],
+)
+@pytest.mark.parametrize("duration", [209_000, 3_723_000, 36_123_000], ids=["3:29", "1:02:03", "10:02:03"])
+def test_a_long_artist_and_requester_are_clipped_so_the_row_still_fits(tr, width, min_title, duration):
+    tx = muse_jukebox.tx
+    player = _player(tr, static=True)
+    player.guild.get_member = lambda member_id: SimpleNamespace(display_name="Maria_Eduarda_Cavalcanti")
+    track = _track("Can't Stop the Feeling from DreamWorks Animation", duration=duration)
+    track.authors_string = "Orquestra Filarmônica de Viena"
+
+    row = tx.queue_row(player, 1, track, NOW + 25, width=width, min_title=min_title)
+
+    when = tx.relative(NOW + 25)
+    number, title, *rest = row.replace("\\", "").replace(when, "x" * tx.ROW_TIME_WIDTH).split("**")
+    assert len(number.replace("`", "")) + len(title) + sum(map(len, rest)) <= width
+    assert len(title) >= min_title - 1 and f" · {tx.clock(duration)} · Mar" in row and row.endswith(f" · {when}")
+
+
+@pytest.mark.regression
 def test_a_private_call_has_no_timeline_and_the_idle_options_carry_no_track_title(tr):
     from empiremuse.utils.others import PlayerControls
 

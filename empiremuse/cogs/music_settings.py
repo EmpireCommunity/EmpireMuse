@@ -1178,11 +1178,12 @@ class MusicSettings(commands.Cog):
         if skins.rejected:
             text += "\n\n⚠️ " + tr("skin.custom_rejected", count=skins.rejected)
 
-        await reply(text)
-
-        redraw_radio_panels(bot.pool, guild.id, self._radio_panels(plan, current.radios, saved_plan.radio_looks))
-        if self._touches_players(plan):
-            await self._reload_player_skins(bot, guild.id, global_data, skins, inter.author.mention, tr)
+        try:
+            await reply(text)
+        finally:  # uma queda de rede não é ``HTTPException`` e sobe: o que gravou chega aos players e às rádios mesmo assim
+            redraw_radio_panels(bot.pool, guild.id, self._radio_panels(plan, current.radios, saved_plan.radio_looks))
+            if self._touches_players(plan):
+                await self._reload_player_skins(bot, guild.id, global_data, skins, inter.author.mention, tr)
 
     def _touches_players(self, plan) -> bool:
         """Só a skin das rádios mudou: os players ficam como estão."""
