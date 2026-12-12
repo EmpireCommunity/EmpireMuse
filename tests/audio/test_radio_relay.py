@@ -4,6 +4,7 @@ estação conferida, por um token, um consumidor por vez. As estações ficam em
 import asyncio
 import socket
 from contextlib import asynccontextmanager
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -462,6 +463,20 @@ class TestEntrance:
             for _, w in [*held, (reader, writer)]:
                 w.close()
         assert data == b"" and MAX_SOCKETS == 64
+
+    @pytest.mark.asyncio
+    async def test_the_socket_cap_warns_once_a_minute_with_the_count(self, caplog):
+        clock = FakeClock()
+        writer = MagicMock()
+        r = RadioRelay(clock=clock, max_sockets=0)
+
+        for advance in (0, 0, 0, 61):
+            clock.now += advance
+            await r._handle(MagicMock(), writer)
+
+        lines = [rec.getMessage() for rec in caplog.records if "teto de sockets" in rec.getMessage()]
+        assert ["1 conexão" in lines[0], "3 conexão" in lines[1]] == [True, True] and len(lines) == 2
+        assert writer.close.call_count == 4
 
 
 class TestRateLimiter:

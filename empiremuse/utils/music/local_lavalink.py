@@ -4,6 +4,7 @@ import logging
 import os
 import platform
 import re
+import secrets
 import shutil
 import subprocess
 import tarfile
@@ -22,9 +23,7 @@ from empiremuse.logs import register_secret
 from empiremuse.logs.boot import BootReport
 from empiremuse.utils import branding
 
-# Senha fixa do nó LOCAL (a do application.yml do repositório); registrada no redator para nunca sair em log.
-LOCAL_LAVALINK_PASSWORD = "youshallnotpass"
-register_secret(LOCAL_LAVALINK_PASSWORD)
+LOCAL_PASSWORD_BYTES = 32
 
 logger = logging.getLogger(__name__)
 # O stderr do Java (Spring, JVM) passa por este logger linha a linha: redator e saneamento do pacote ``logs`` valem para ele.
@@ -48,8 +47,20 @@ LAVALINK_LOGS_SUBDIR = ".logs/lavalink"
 # O application.yml do Lavalink (SHA-256 fixo) liga o log do corpo das requisições, e com isso tokens (YouTube OAuth, sessão de
 # voz do Discord) iriam em texto puro para o spring.log. Propriedade de sistema tem precedência sobre o YAML e sobre o override.
 NO_REQUEST_PAYLOAD_LOG_ARG = "-Dlogging.request.includePayload=false"
+# A query string leva o que foi pedido ao nó: sai da linha de cada requisição pelo mesmo caminho.
+NO_REQUEST_QUERY_LOG_ARG = "-Dlogging.request.includeQueryString=false"
+# Este logger repete em INFO o identificador de cada carregamento; as falhas seguem em ERROR.
+NO_LOADED_ID_LOG_ARG = "-Dlogging.level.lavalink.server.player.AudioLoaderRestHandler=WARN"
 PLUGINS_OVERRIDE_RELATIVE = ".lavalink/plugins-override.yml"
 PLUGINS_OVERRIDE_CONTENT = "lavalink:\n  plugins: []\n"  # constante: sem hash, é regravada se divergir
+
+
+def new_local_password() -> str:
+    """Uma senha aleatória para o nó LOCAL, já no redator do log. O ``BotPool`` guarda UMA por processo, só em memória: o nó, a
+    subida do Java e todo reinício dele usam a mesma."""
+    password = secrets.token_urlsafe(LOCAL_PASSWORD_BYTES)
+    register_secret(password)
+    return password
 
 
 class LavalinkDownloadError(Exception):
@@ -375,10 +386,14 @@ CHILD_ENV_ALLOWLIST_WINDOWS = frozenset(
 # O Lavalink local só atende o próprio bot: o endereço é forçado, nunca herdado (o ambiente do bot pode expô-lo em 0.0.0.0).
 LAVALINK_ENV_SERVER_ADDRESS = "SERVER_ADDRESS"
 LAVALINK_LOCAL_ADDRESS = "127.0.0.1"
+# O Spring lê esta variável como ``lavalink.server.password``, acima do application.yml (que tem SHA-256 fixo e não muda).
+LAVALINK_ENV_PASSWORD = "LAVALINK_SERVER_PASSWORD"
 
 
-def lavalink_child_env(refresh_token: Optional[str], environ: Mapping[str, str] = os.environ) -> Dict[str, str]:
-    """Ambiente do processo do Lavalink: só a allowlist (nomes sem distinguir caixa no Windows) e, com token, o OAuth.
+def lavalink_child_env(
+    refresh_token: Optional[str], environ: Mapping[str, str] = os.environ, *, password: Optional[str] = None
+) -> Dict[str, str]:
+    """Ambiente do processo do Lavalink: só a allowlist (nomes sem distinguir caixa no Windows), a senha do nó e, com token, o OAuth.
 
     Função pura: devolve um dict novo, não altera ``environ`` e nunca registra o ambiente nem o token. Sem token, as
     variáveis ``PLUGINS_YOUTUBE_OAUTH_*`` não existem no resultado, mesmo que estejam no ambiente do bot.
@@ -394,6 +409,8 @@ def lavalink_child_env(refresh_token: Optional[str], environ: Mapping[str, str] 
             child_env[name] = value
 
     child_env[LAVALINK_ENV_SERVER_ADDRESS] = LAVALINK_LOCAL_ADDRESS
+    if password:
+        child_env[LAVALINK_ENV_PASSWORD] = password
 
     token = (refresh_token or "").strip()
     if token:
@@ -690,7 +707,7 @@ def _java_command(
     """Linha de comando do Java como lista: o caminho do Java (mesmo com espaços) é sempre UM argumento.
 
     Toda opção da JVM vem antes de ``-jar Lavalink.jar``, nesta ordem: processadores, -Xmx, -Xms, GC, flags de acesso, tmpdir,
-    logging, payload e override.
+    logging, log das requisições (sem corpo, query string nem o INFO de cada carregamento) e override.
     """
     args = [java_cmd]
 
@@ -722,7 +739,8 @@ def _java_command(
 
     # URI (e não o caminho cru): o Spring separa os locais por vírgula e o espaço quebraria o caminho
     override_arg = f"-Dspring.config.additional-location={Path(_ensure_plugins_override()).as_uri()}"
-    return [*args, *_logging_args(home), NO_REQUEST_PAYLOAD_LOG_ARG, override_arg, "-jar", "Lavalink.jar"]
+    request_log_args = [NO_REQUEST_PAYLOAD_LOG_ARG, NO_REQUEST_QUERY_LOG_ARG, NO_LOADED_ID_LOG_ARG]
+    return [*args, *_logging_args(home), *request_log_args, override_arg, "-jar", "Lavalink.jar"]
 
 
 def run_lavalink(
@@ -737,9 +755,13 @@ def run_lavalink(
     lavalink_java_path: str = "",
     lavalink_home: str = "",
     lavalink_offline: bool = False,
+    lavalink_password: Optional[str] = None,
     report: Optional[BootReport] = None,
 ):
-    """Sobe o Lavalink local; com um ``report`` as etapas Java e Lavalink saem como linhas de subida, sem ele ficam em DEBUG."""
+    """Sobe o Lavalink local; com um ``report`` as etapas Java e Lavalink saem como linhas de subida, sem ele ficam em DEBUG.
+
+    ``lavalink_password`` vai ao Java só pelo ambiente. Sem ela, uma senha nova: nunca a do application.yml, que é pública.
+    """
     arch, osname = platform.architecture()
     jdk_platform = f"{platform.system()}-{arch}-{osname}"
 
@@ -787,7 +809,7 @@ def run_lavalink(
         text=True,
         encoding="utf-8",
         errors="replace",
-        env=lavalink_child_env(youtube_oauth_refresh_token),
+        env=lavalink_child_env(youtube_oauth_refresh_token, password=lavalink_password or new_local_password()),
         cwd=home,
     )
 

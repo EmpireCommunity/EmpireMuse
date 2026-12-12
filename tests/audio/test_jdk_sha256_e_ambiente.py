@@ -424,3 +424,16 @@ class TestPopenAlwaysGetsTheAllowlistedEnv:
         args, kwargs = lavalink_start[0]
         assert not any(FAKE_TOKEN in a for a in args)
         assert FAKE_TOKEN not in repr({k: v for k, v in kwargs.items() if k != "env"})
+
+    @pytest.mark.regression
+    @pytest.mark.parametrize("password", ["senha-sorteada-do-no", None])
+    def test_the_node_password_goes_only_through_the_environment(self, lavalink_start, tmp_path, monkeypatch, password):
+        """Nunca na linha de comando nem em arquivo; a do ambiente do bot não passa e, sem senha, vai uma nova (nunca a do YAML)."""
+        monkeypatch.setenv("LAVALINK_SERVER_PASSWORD", "senha-do-ambiente-do-bot")
+        ll.run_lavalink(lavalink_password=password)
+
+        args, kwargs = lavalink_start[0]
+        sent = kwargs["env"]["LAVALINK_SERVER_PASSWORD"]
+        assert sent == password if password else len(sent) >= 43
+        assert sent != "senha-do-ambiente-do-bot" and not any(sent in arg for arg in args)
+        assert not any(sent.encode() in f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())

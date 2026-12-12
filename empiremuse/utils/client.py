@@ -36,8 +36,8 @@ import empiremuse.wavelink as wavelink
 from empiremuse.serialization.cache import PLAYLIST_MAX_BYTES
 from empiremuse import paths
 from empiremuse.config_loader import load_config, resolve_port
-from empiremuse.rules.lavalink import is_loopback_host, node_rest_uri
-from empiremuse.rules.relay_port import local_lavalink_ports
+from empiremuse.rules.lavalink import is_embedded_node, is_loopback_host, node_rest_uri
+from empiremuse.rules.relay_port import in_port_range, local_lavalink_ports, parse_port_range
 from empiremuse.health import (
     HEALTH_FILE_ENV,
     HEARTBEAT_INTERVAL,
@@ -91,7 +91,7 @@ from empiremuse.utils.music.lastfm_tools import LastFM
 from empiremuse.utils.music.json_cache import load_json_cache, save_json_cache
 from empiremuse.utils.music.legacy_notice import log_ignored_legacy_data
 from empiremuse.utils.music.lavalink_server_list import validated_server_list
-from empiremuse.utils.music.local_lavalink import LOCAL_LAVALINK_PASSWORD, run_lavalink, watch_lavalink_process
+from empiremuse.utils.music.local_lavalink import new_local_password, run_lavalink, watch_lavalink_process
 from empiremuse.utils.music.models import (
     music_mode,
     LavalinkPlayer,
@@ -128,6 +128,17 @@ async def close_radios(manager: Any, timeout: float = RADIO_CLOSE_TIMEOUT) -> No
         logger.warning("Rádios não encerraram em %.0f s; o pool fecha assim mesmo", timeout)
     except Exception:
         logger.warning("Falha ao encerrar as rádios", exc_info=True)
+
+
+LOCAL_PORT_RANGE_FILE = Path("/proc/sys/net/ipv4/ip_local_port_range")
+
+
+def _local_port_range() -> Optional[tuple[int, int]]:
+    """A faixa de portas que o kernel sorteia; ``None`` sem ``/proc`` (fora do Linux, sandbox) ou ilegível: é só para um aviso."""
+    try:
+        return parse_port_range(LOCAL_PORT_RANGE_FILE.read_text(encoding="ascii"))
+    except OSError, ValueError:
+        return None
 
 
 def _playlist_cache_file():
@@ -269,6 +280,8 @@ class BotPool:
         self.spotify: Optional[SpotifyClient] = None
         self.spotify_token_task: Optional[asyncio.Task] = None
         self.deezer = DeezerClient(self.playlist_cache)
+        # Uma por processo: vale para o nó LOCAL, a subida do Java e todo reinício dele.
+        self.local_lavalink_password = new_local_password()
         self.lavalink_instance: Optional[subprocess.Popen] = None
         self.lavalink_watcher: Optional[threading.Thread] = None
         self.lavalink_exit_future: Optional[asyncio.Future] = None
@@ -562,7 +575,7 @@ class BotPool:
         return frozenset(bot.reveal() for bot in self._token_load.bots)
 
     def secret_values(self) -> frozenset[str]:
-        return collect_secret_values(self.config, os.environ) | self.token_secrets()
+        return collect_secret_values(self.config, os.environ) | self.token_secrets() | {self.local_lavalink_password}
 
     @property
     def database(self) -> Union[LocalDatabase, MongoDatabase]:
@@ -630,6 +643,7 @@ class BotPool:
                     lavalink_java_path=self.config["LAVALINK_JAVA_PATH"],
                     lavalink_home=self.config["LAVALINK_HOME"],
                     lavalink_offline=self.config["LAVALINK_OFFLINE"],
+                    lavalink_password=self.local_lavalink_password,
                     report=BootReport(),
                 ),
             )
@@ -896,12 +910,13 @@ class BotPool:
 
     def node_check(self, lavalink_servers: dict, start_local=True):
         self.nodes_expected = bool(start_local or lavalink_servers)
+        embedded_port = os.environ.get("SERVER_PORT") or 8090
 
         if start_local and "LOCAL" not in lavalink_servers:
             localnode = {
                 "host": "127.0.0.1",
-                "port": os.environ.get("SERVER_PORT") or 8090,
-                "password": LOCAL_LAVALINK_PASSWORD,
+                "port": embedded_port,
+                "password": self.local_lavalink_password,
                 "identifier": "LOCAL",
                 "retries": 120,
                 "prefer_youtube_native_playback": self.config["PREFER_YOUTUBE_NATIVE_PLAYBACK"],
@@ -912,6 +927,8 @@ class BotPool:
             self.loop.create_task(self.check_node(localnode))
 
         for data in lavalink_servers.values():
+            if start_local and is_embedded_node(data, embedded_port):  # a lista descreve o Java que o bot sobe
+                data = {**data, "password": self.local_lavalink_password}
             self.loop.create_task(self.check_node(data))
 
     def process_track_cls(self, data: list, playlists: dict = None):
@@ -1152,6 +1169,14 @@ class BotPool:
                 "Relay das rádios", "fail", f"RADIO_RELAY_PORT ({relay.fixed_port}) é a porta de um Lavalink local"
             )
             return False
+        local_range = _local_port_range()
+        if local_range is not None and in_port_range(relay.fixed_port, local_range):
+            boot.step(
+                "Relay das rádios",
+                "warn",
+                f"RADIO_RELAY_PORT ({relay.fixed_port}) está na faixa de portas que o sistema sorteia "
+                f"({local_range[0]}-{local_range[1]}); outro programa pode ocupá-la antes do bot. Prefira uma fora dela.",
+            )
         try:
             port = self.loop.run_until_complete(relay.start())
         except RelayStartError as error:

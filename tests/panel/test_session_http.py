@@ -2,6 +2,7 @@
 
 import re
 
+from empiremuse.panel.ratelimit import DEFAULT_LIMIT
 from tests.panel.helpers import XSRF_META_RE, https_config, local_config
 from tests.panel.test_login_flow import LoginBase
 import pytest
@@ -129,6 +130,42 @@ class RateLimitTest(LoginBase):
         assert first_429(statuses) is not None
         # outro endpoint do painel (página inicial) não é afetado pelo limite de login
         assert self.browser().get("/painel/").code == 200
+
+
+NAVIGATION = {"Sec-Fetch-Mode": "navigate"}
+
+
+class LoopbackRateLimitTest(LoginBase):
+    """O servidor de teste e o cliente estão no loopback: com e sem navegação são baldes separados."""
+
+    def exhaust_direct(self, path="/painel/login"):
+        browser = self.browser()
+        statuses = [browser.get(path).code for _ in range(40)]
+        assert statuses[-1] == 429
+        return statuses
+
+    @pytest.mark.regression
+    def test_direct_loopback_requests_never_spend_the_visitors_bucket(self):
+        self.exhaust_direct()
+        visitor = self.browser()
+        statuses = [visitor.get("/painel/login", headers=NAVIGATION).code for _ in range(DEFAULT_LIMIT)]
+        assert statuses == [302] * DEFAULT_LIMIT, "o balde de quem navega tem de estar inteiro"
+
+    @pytest.mark.regression
+    def test_the_total_of_loopback_attempts_stays_bounded(self):
+        accepted = self.exhaust_direct().count(302)
+        visitor = self.browser()
+        accepted += [visitor.get("/painel/login", headers=NAVIGATION).code for _ in range(40)].count(302)
+        assert accepted == 2 * DEFAULT_LIMIT
+
+    @pytest.mark.regression
+    def test_a_person_on_the_host_still_logs_in(self):
+        self.exhaust_direct()
+        self.exhaust_direct("/painel/callback?code=x&state=y")
+        person = self.browser(extra_headers=NAVIGATION)
+        _, params = self.start_login(person, advance=0)  # na mesma janela do limite
+        self.callback(person, params["state"])
+        assert "Olá, Tester Global" in self.index_html(person)
 
 
 class RateLimitTrustProxyTest(LoginBase):

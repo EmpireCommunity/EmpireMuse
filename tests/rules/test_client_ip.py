@@ -2,7 +2,11 @@
 
 import pytest
 
-from empiremuse.rules.client_ip import client_ip_from_headers, proxy_header_ignored_from_private_peer
+from empiremuse.rules.client_ip import (
+    client_ip_from_headers,
+    login_limit_key,
+    proxy_header_ignored_from_private_peer,
+)
 
 pytestmark = pytest.mark.regression
 
@@ -189,3 +193,20 @@ def test_aviso_so_para_par_privado_nao_confiavel_que_manda_cabecalho_de_proxy(pa
     redes = SO_A_REDE_X if par == "::1" else PADRAO
 
     assert proxy_header_ignored_from_private_peer(cabecalhos, par, redes) is avisa
+
+
+@pytest.mark.parametrize(
+    ("remote_ip", "headers", "key"),
+    [
+        ("203.0.113.7", {}, "203.0.113.7"),
+        ("unknown", {}, "unknown"),
+        ("127.0.0.1", {}, "loopback-direct"),
+        ("127.0.0.2", {}, "loopback-direct"),  # um balde só para todo o loopback
+        ("::ffff:127.0.0.1", {}, "loopback-direct"),
+        ("::1", {"Sec-Fetch-Mode": "no-cors"}, "loopback-direct"),
+        ("127.0.0.1", {"sec-fetch-mode": "navigate"}, "loopback"),
+        ("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}, "loopback"),
+    ],
+)
+def test_login_limit_key(remote_ip: str, headers: dict[str, str], key: str) -> None:
+    assert login_limit_key(remote_ip, headers) == key

@@ -100,6 +100,7 @@ def test_normalized_quoted_token_is_masked_in_shell_and_owner_command_log(monkey
     pool = client.BotPool.__new__(client.BotPool)
     pool.config = {"TOKEN": '"' + token() + '"'}
     pool._token_load = load_bot_tokens(pool.config)
+    pool.local_lavalink_password = SEGREDO
     cog, ctx = cog_e_contexto()
     cog.bot.pool = pool
     monkeypatch.setattr(legacy_cmds, "run_command", AsyncMock(return_value=token()))

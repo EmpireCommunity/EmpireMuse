@@ -34,7 +34,9 @@ def preview_player(player: Any) -> Any:
             return player
         return PrivateCallView(player)
     except Exception as error:  # noqa: BLE001 - sem saber se a call é privada, os dados de exemplo (falha fechada)
-        warn_rule_failed(error)  # o mesmo aviso limitado da regra: no máximo 1 por minuto, só o tipo do erro
+        warn_rule_failed(
+            error, player
+        )  # o mesmo aviso limitado da regra: no máximo 1 por minuto por servidor, só o tipo do erro
         return None
 
 
