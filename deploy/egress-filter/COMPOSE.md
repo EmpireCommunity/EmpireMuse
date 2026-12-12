@@ -79,7 +79,8 @@ Como root, com todos os comandos **na raiz do repositório**. Guarde uma cópia 
 
 ```sh
 mkdir -p /etc/empiremuse/egress-compose
-systemctl is-enabled nftables.service > /etc/empiremuse/egress-compose/nftables.service.estado-anterior
+# Registro único dos dois modos do filtro, gravado só na primeira vez: depois disso a resposta já seria "masked".
+[ -s /etc/empiremuse/nftables.service.estado-anterior ] || systemctl is-enabled nftables.service > /etc/empiremuse/nftables.service.estado-anterior
 if systemctl is-active --quiet nftables.service; then
     # A parada normal dele no Debian é `nft flush ruleset`, que apaga também as regras do Docker. Este ajuste temporário a troca por uma que não apaga nada.
     mkdir -p /run/systemd/system/nftables.service.d
@@ -186,8 +187,9 @@ rm -f /run/empiremuse-egress-compose-watch/falhas
 
 2. Comente a trava no compose (os `mac_address` podem ficar) e recrie o bot com o `docker compose … up -d` da instalação.
 3. `systemctl disable --now empiremuse-egress-compose`: remove só as duas tabelas.
-4. Se o `nftables.service.estado-anterior` era `enabled` ou `disabled`: `systemctl unmask nftables.service` e, se era `enabled`, `systemctl enable nftables.service`. Antes,
+4. Se o `/etc/empiremuse/nftables.service.estado-anterior` diz `enabled` ou `disabled`: `systemctl unmask nftables.service` e, se era `enabled`, `systemctl enable nftables.service`. Antes,
    confira se o `/etc/nftables.conf` começa com `flush ruleset`: ele apagaria as tabelas do Docker no próximo boot.
+   Por fim, apague o registro: `rm -f /etc/empiremuse/nftables.service.estado-anterior`.
 
 ## Limites
 

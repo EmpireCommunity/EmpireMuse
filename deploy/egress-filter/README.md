@@ -74,7 +74,7 @@ o socket do updater (Unix, fora do filtro). O bot **não** disca para a rede `17
 Proposta, a executar depois do merge da fase 1; cada passo com verificação e rollback. **O filtro só entra em um bot que já roda com `RADIO_RELAY_PORT` definida** (porta fixa do relay, mudança do bot) e o
 `relay_port` do filtro igual a ela: o `check-egress-filter.py --env … --runtime-dir …` confere os dois lados e reprova a deriva.
 
-1. **Preparar:** criar o diretório (`mkdir -p /etc/empiremuse/egress`), registrar o estado atual com `systemctl is-enabled nftables.service > /etc/empiremuse/egress/nftables.service.estado-anterior` (o rollback o restaura) e então
+1. **Preparar:** criar o diretório (`mkdir -p /etc/empiremuse/egress`), registrar o estado atual com `[ -s /etc/empiremuse/nftables.service.estado-anterior ] || systemctl is-enabled nftables.service > /etc/empiremuse/nftables.service.estado-anterior` (o rollback o restaura; o registro é um só para os dois modos do filtro e não é regravado, porque depois a resposta já seria `masked`) e então
    parar e mascarar o `nftables.service` com o bloco abaixo (o `/etc/nftables.conf` do Debian começa com `flush ruleset` e apagaria as tabelas do Docker e esta; a unit do filtro também tem `Conflicts=nftables.service`, que o
    pararia do jeito normal); `systemctl is-active nftables.service` tem de responder `inactive` antes do passo 2 (se responder `failed`, ele não está rodando: use `systemctl reset-failed nftables.service` e confira de novo);
    conferir que `/etc/resolv.conf` aponta para `127.0.0.53`. Copiar `empiremuse-egress.nft`, `egress-vars.nft` (de `egress-vars.nft.example`, com `relay_port` = `RADIO_RELAY_PORT` do bot e `deny_chain = deny_observe`), este README
@@ -120,7 +120,7 @@ Proposta, a executar depois do merge da fase 1; cada passo com verificação e r
 2. Retirar as três propriedades da unit do bot (`restart.sh`) e reiniciá-lo.
 3. Só então `systemctl disable --now empiremuse-egress-filter` (remove a tabela `inet empiremuse_egress`; nada mais). Parar o filtro com o `Requires=` ainda no bot pararia o bot, e subir o bot com as propriedades antigas puxaria o filtro de volta.
 4. **O filtro do modo compose também está instalado neste servidor?** Os dois dividem a máscara do `nftables.service` e o `check-egress-filter.py`: pule este passo enquanto o outro estiver em uso e não apague o script.
-   Senão, restaurar o `nftables.service` **só se estava ativo antes** (`cat /etc/empiremuse/egress/nftables.service.estado-anterior`): `systemctl unmask nftables.service` e, se o estado anterior era `enabled`, `systemctl enable nftables.service`. Se já estava mascarado, deixe como está. (Num host em que o `/etc/nftables.conf` começa com `flush ruleset`, reabilitá-lo apagaria as tabelas do Docker no próximo boot: só reative com isso resolvido.)
+   Senão, restaurar o `nftables.service` **só se estava ativo antes** (`cat /etc/empiremuse/nftables.service.estado-anterior`): `systemctl unmask nftables.service` e, se o estado anterior era `enabled`, `systemctl enable nftables.service`. Se já estava mascarado, deixe como está. Por fim, apague o registro (`rm -f /etc/empiremuse/nftables.service.estado-anterior`). (Num host em que o `/etc/nftables.conf` começa com `flush ruleset`, reabilitá-lo apagaria as tabelas do Docker no próximo boot: só reative com isso resolvido.)
 5. Emergência (o filtro bloqueia algo essencial agora): `nft delete table inet empiremuse_egress` desfaz na hora (desative o timer antes, ou o vigia para o bot em 1 a 2 minutos).
 
 ## A prova (`test/`)
