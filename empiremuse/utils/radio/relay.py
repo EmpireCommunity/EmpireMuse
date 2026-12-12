@@ -188,6 +188,8 @@ class RadioRelay:
             PROBE_CONCURRENCY
         )  # o health check não toma a vaga de uma rádio que está partindo
         self._sockets = 0
+        self._full_refusals = 0  # recusas pelo teto desde o último aviso
+        self._full_logged_at: float | None = None
         self._server: asyncio.AbstractServer | None = None
         self._start_lock = asyncio.Lock()
         self.port = 0
@@ -271,9 +273,7 @@ class RadioRelay:
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if self._sockets >= self._max_sockets:
-            logger.warning(
-                "Relay das rádios no teto de sockets (%d): conexão recusada", self._max_sockets
-            )  # é o teto prático de rádios ao vivo por processo
+            self._log_full()
             writer.close()
             return
         self._sockets += 1
@@ -284,6 +284,19 @@ class RadioRelay:
         finally:
             self._sockets -= 1
             writer.close()
+
+    def _log_full(self) -> None:
+        """No máximo um aviso por minuto, com quantas conexões o teto (o limite prático de rádios ao vivo por processo) recusou."""
+        self._full_refusals += 1
+        now = self._clock()
+        if self._full_logged_at is not None and now - self._full_logged_at < REFUSAL_LOG_EVERY_S:
+            return
+        logger.warning(
+            "Relay das rádios no teto de sockets (%d): %d conexão(ões) recusada(s) desde o último aviso",
+            self._max_sockets,
+            self._full_refusals,
+        )
+        self._full_logged_at, self._full_refusals = now, 0
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:

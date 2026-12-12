@@ -62,7 +62,7 @@ def test_the_fail_closed_helper_hides_when_the_rule_raises(monkeypatch):
 @pytest.mark.regression
 def test_the_rule_failure_is_a_rate_limited_warning_without_call_or_track_data(monkeypatch, caplog):
     monkeypatch.setattr(jukebox_panel, "player_hides_details", _broken)
-    monkeypatch.setattr(jukebox_panel, "_rule_failed_logged_at", None)
+    monkeypatch.setattr(jukebox_panel, "_rule_failed_logged_at", {})
     now = [1000.0]
     monkeypatch.setattr(jukebox_panel, "time", SimpleNamespace(monotonic=lambda: now[0]))  # sem relógio real
     caplog.set_level(logging.DEBUG, logger=jukebox_panel.logger.name)
@@ -79,6 +79,22 @@ def test_the_rule_failure_is_a_rate_limited_warning_without_call_or_track_data(m
     now[0] += 1  # o minuto passou: avisa de novo
     jukebox_panel.player_hides_or_unknown(object())
     assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 2
+
+
+@pytest.mark.regression
+def test_the_rule_failure_warning_is_limited_per_guild_with_bounded_memory(monkeypatch, caplog):
+    monkeypatch.setattr(jukebox_panel, "player_hides_details", _broken)
+    monkeypatch.setattr(jukebox_panel, "_rule_failed_logged_at", {})
+    monkeypatch.setattr(jukebox_panel, "_RULE_FAILED_MAX_GUILDS", 2)
+    monkeypatch.setattr(jukebox_panel, "time", SimpleNamespace(monotonic=lambda: 1000.0))
+    caplog.set_level(logging.WARNING, logger=jukebox_panel.logger.name)
+
+    for guild_id in (101, 102, 101, 102, 103):  # a falha num servidor não cala a do outro; o 103 tira o mais antigo
+        jukebox_panel.player_hides_or_unknown(SimpleNamespace(guild=SimpleNamespace(id=guild_id)))
+
+    assert len(caplog.records) == 3
+    assert list(jukebox_panel._rule_failed_logged_at) == [102, 103]
+    assert not any(str(guild_id) in caplog.text for guild_id in (101, 102, 103))
 
 
 @pytest.mark.regression
@@ -112,7 +128,7 @@ def test_when_the_rule_raises_every_direct_caller_hides(monkeypatch, caplog):
     player.details_hidden_rendered = False
     assert PlayerLifecycleMixin._privacy_flipped(player) is True
     # A montagem do Jukebox V2 também lê a regra pelo helper que falha fechado (e que avisa no log).
-    monkeypatch.setattr(jukebox_panel, "_rule_failed_logged_at", None)
+    monkeypatch.setattr(jukebox_panel, "_rule_failed_logged_at", {})
     caplog.set_level(logging.WARNING, logger=jukebox_panel.logger.name)
     caplog.clear()
     assert np_v2._hides_details(player) is True

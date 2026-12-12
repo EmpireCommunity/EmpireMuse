@@ -23,6 +23,16 @@ class AppearanceReadTest(HttpBase):
         assert set(form.choices("skin")) == {"default", HOSTILE_SKIN}
         assert set(form.choices("static_skin")) == {"default", "green", "blue"}
 
+    def test_the_ambiguous_classics_say_their_family_and_still_submit_the_id(self):
+        browser = self.logged_in()
+        skins = self.world.bot1.player_skins
+        skins["default_progressbar"] = skins["default"]
+        _, form, _ = self.open_form(browser, 100, "aparencia", "skin")
+        labels = {option["value"]: option["label"].strip() for option in form.control("skin")["options"]}
+        assert labels["default"] == "default (Clássica)"
+        assert labels["default_progressbar"] == "default_progressbar (Clássica)"
+        assert labels["neon"] == "neon"
+
 
 # ============================================================================ Aparência: escrita no servidor
 

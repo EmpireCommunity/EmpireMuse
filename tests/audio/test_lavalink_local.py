@@ -66,6 +66,20 @@ class TestLogDoLavalinkSemCorpoDeRequisicao:
 
         assert "-Dlogging.request.includePayload=false" in linha_de_comando(home=home)
 
+    @pytest.mark.regression
+    @pytest.mark.parametrize(
+        "option",
+        [
+            "-Dlogging.request.includeQueryString=false",
+            "-Dlogging.level.lavalink.server.player.AudioLoaderRestHandler=WARN",
+        ],
+    )
+    def test_the_request_log_does_not_say_what_was_asked(self, runtime: Path, option: str) -> None:
+        """Opção da JVM: só vale antes do ``-jar``."""
+        command = linha_de_comando()
+
+        assert option in command[: command.index("-jar")]
+
 
 # ============================================================================ KI-24 — JAVA_HOME
 

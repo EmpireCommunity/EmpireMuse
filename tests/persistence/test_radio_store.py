@@ -269,6 +269,85 @@ class TestTheCapOfThreeIsAtomic:
         assert await world.store.get(rid) is None and await active(world) == 0
 
 
+class GatedSaves:
+    """Segura as gravações de uma tabela, antes ou depois de elas chegarem ao banco, até ``open``."""
+
+    def __init__(self, db, table, *, landed):
+        self.reached, self.open = asyncio.Event(), asyncio.Event()
+        save = db.save_doc_cas
+
+        async def gated(id_, doc, *, db_name, **kwargs):
+            if db_name != table:
+                return await save(id_, doc, db_name=db_name, **kwargs)
+            result = await save(id_, doc, db_name=db_name, **kwargs) if landed else None
+            self.reached.set()
+            await self.open.wait()
+            return result if landed else await save(id_, doc, db_name=db_name, **kwargs)
+
+        db.save_doc_cas = gated
+
+
+async def settle():
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+class TestADisableCutInTheMiddle:
+    """O prazo de quem desliga encerra só a espera: gravar ``enabled`` e devolver a vaga terminam juntos, uma vez só."""
+
+    async def cut_disable(self, world, table, landed):
+        await with_premium(world)
+        for bot in (1, 2):  # duas ligadas: uma vaga devolvida a mais apareceria
+            await world.store.create(make_radio(bot))
+            await world.store.set_enabled(radio_id(bot, GUILD), True)
+        gate = GatedSaves(world.db, table, landed=landed)
+        task = asyncio.create_task(world.store.set_enabled(radio_id(1, GUILD), False))
+        await gate.reached.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return gate
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    @pytest.mark.parametrize(("table", "landed"), [("radios", False), ("radios", True), ("premium", False)])
+    async def test_the_slot_still_comes_back_and_a_later_disable_does_not_return_it_again(self, world, table, landed):
+        gate = await self.cut_disable(world, table, landed)
+
+        gate.open.set()
+        await settle()
+        assert not (await world.store.get(radio_id(1, GUILD))).enabled and await active(world) == 1
+
+        await world.store.set_enabled(radio_id(1, GUILD), False)
+        assert await active(world) == 1 and not world.store._disabling
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    @pytest.mark.parametrize(("table", "landed"), [("radios", False), ("radios", True), ("premium", False)])
+    async def test_a_repeated_disable_while_the_first_is_in_flight_returns_one_slot(self, world, table, landed):
+        gate = await self.cut_disable(world, table, landed)
+
+        again = asyncio.create_task(world.store.set_enabled(radio_id(1, GUILD), False))
+        await settle()
+        gate.open.set()
+
+        assert not (await again).enabled
+        await settle()
+        assert await active(world) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    async def test_a_failure_after_the_cut_logs_only_its_type(self, world, caplog):
+        gate = await self.cut_disable(world, "premium", False)
+
+        world.db.fail = True
+        gate.open.set()
+        await settle()
+
+        assert "não concluído depois do corte (RadioUnavailable)" in caplog.text
+        assert "mongo fora" not in caplog.text and not world.store._disabling
+
+
 class TestRevocation:
     """R-1: apagar o premium e desligar TODAS as rádios do servidor, em todos os bots; o contador de outro servidor não se mexe."""
 

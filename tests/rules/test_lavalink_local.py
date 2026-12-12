@@ -53,3 +53,20 @@ def test_node_rest_uri(host, secure, expected):
     from empiremuse.rules.lavalink import node_rest_uri
 
     assert node_rest_uri(host, 8090, secure) == expected
+
+
+@pytest.mark.parametrize(
+    "host,port,embedded,expected",
+    [
+        ("127.0.0.1", "08090", 8090, True),
+        ("localhost", 8090, "08090", True),
+        ("127.0.0.1", "8091", 8090, False),
+        ("127.0.0.1", "+8090", 8090, False),  # fora de algarismos ASCII vale o texto, sem converter
+        ("127.0.0.1", "\u0668\u0660\u0669\u0660", 8090, False),
+        ("lavalink.example", "08090", 8090, False),
+    ],
+)
+def test_the_embedded_node_is_matched_by_port_number(host, port, embedded, expected):
+    from empiremuse.rules.lavalink import is_embedded_node
+
+    assert is_embedded_node({"host": host, "port": port}, embedded) is expected

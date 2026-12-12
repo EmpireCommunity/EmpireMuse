@@ -7,6 +7,7 @@ from collections import deque
 
 import pytest
 
+from empiremuse.utils.radio import runner as runner_module
 from empiremuse.utils.radio.runner import Allowed, Phase, ProcessLimits, RadioRunner
 from empiremuse.utils.radio.service import RadioState
 
@@ -224,6 +225,25 @@ class TestStart:
             await runner._shutdown(Allowed.NO_PREMIUM)
 
         assert runner.phase is Phase.OFF and ports.offs == [Allowed.NO_PREMIUM]
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    @pytest.mark.parametrize("way", ["stop", "shutdown"])
+    async def test_a_stream_that_never_closes_does_not_hold_the_halt(self, way, monkeypatch, caplog) -> None:
+        """Prazo zero no lugar do relógio: a espera pendurada é cortada na volta seguinte do loop."""
+        monkeypatch.setattr(runner_module, "STOP_STREAM_DEADLINE_S", 0)
+        runner, ports, states = make()
+        await runner.start()
+        ports.stop_stream = asyncio.Event().wait
+
+        task = asyncio.create_task(runner.stop() if way == "stop" else runner._shutdown(Allowed.NO_PREMIUM))
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+        assert task.done() and task.exception() is None
+        assert runner.phase is Phase.OFF and states[-1] is None and ports.stopped_for_good == 1
+        assert ports.offs == ([] if way == "stop" else [Allowed.NO_PREMIUM])
+        assert "Fluxo da rádio não fechou ao desligar (TimeoutError)" in caplog.text
 
 
 class TestReconnectNow:

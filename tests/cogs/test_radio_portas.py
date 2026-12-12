@@ -11,7 +11,8 @@ import disnake
 import pytest
 
 from empiremuse.rules.radio import check_radio, radio_id
-from empiremuse.utils.radio import RadioHub
+from empiremuse.utils.client import RADIO_CLOSE_TIMEOUT
+from empiremuse.utils.radio import RadioHub, discord_ports, runner as runner_module
 from empiremuse.utils.radio.discord_ports import DiscordRadioPorts
 from empiremuse.utils.radio.runner import Allowed
 from tests.persistence.test_radio_store import FakeDb
@@ -293,6 +294,64 @@ class TestTurnOff:
         assert not (await w.hub.store.get(radio.id)).enabled
         assert (await w.hub.premium.fresh(GUILD)).active == 0
         w.player.destroy.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    @pytest.mark.parametrize("cancelled", [False, True])
+    async def test_the_database_and_the_deactivate_hanging_together_do_not_hold_the_turn_off(
+        self, cancelled, monkeypatch
+    ):
+        """Prazo zero no lugar do relógio: cada espera pendurada é cortada na volta seguinte do loop."""
+        monkeypatch.setattr(discord_ports, "DEACTIVATE_DEADLINE_S", 0)
+        if not cancelled:
+            monkeypatch.setattr(discord_ports, "STORE_OFF_DEADLINE_S", 0)
+        w = build()
+        await grant(w)
+        await w.ports.connect()
+        in_store = asyncio.Event()
+
+        async def hang(*_args, **_kwargs):
+            in_store.set()
+            await asyncio.Event().wait()
+
+        w.hub.store.set_enabled = w.hub.manager.deactivate = hang
+
+        task = asyncio.create_task(w.ports.turn_off(Allowed.NO_PREMIUM))
+        await in_store.wait()
+        if cancelled:
+            task.cancel()
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+        assert task.done(), "uma etapa pendurada segurou o desligamento"
+        w.player.destroy.assert_awaited_once()
+        assert task.cancelled() is cancelled, "o prazo não toma o lugar do cancelamento"
+        assert cancelled or isinstance(task.exception(), TimeoutError)
+
+    @pytest.mark.asyncio
+    @pytest.mark.regression
+    @pytest.mark.parametrize("original", [asyncio.CancelledError, ConnectionError])
+    async def test_a_failing_deactivate_never_replaces_the_original_failure(self, original, caplog):
+        w = build()
+        await grant(w)
+        await w.ports.connect()
+        w.hub.store.set_enabled = AsyncMock(side_effect=original)
+        w.hub.manager.deactivate = AsyncMock(side_effect=RuntimeError("segredo-do-gerenciador"))
+
+        with pytest.raises(original):
+            await w.ports.turn_off(Allowed.NO_PREMIUM)
+
+        w.player.destroy.assert_awaited_once()
+        assert "não parou de todo ao desligar (RuntimeError)" in caplog.text
+        assert "segredo-do-gerenciador" not in caplog.text
+
+    def test_the_whole_shutdown_fits_in_what_the_pool_waits_for_the_radios(self):
+        total = (
+            runner_module.STOP_STREAM_DEADLINE_S
+            + discord_ports.STORE_OFF_DEADLINE_S
+            + discord_ports.DEACTIVATE_DEADLINE_S
+        )
+        assert total < RADIO_CLOSE_TIMEOUT
 
 
 class FakeMessage:

@@ -286,6 +286,7 @@ async def test_helper_log_uses_pool_secrets_including_normalized_tokens(runtime)
     pool = pool_com_config(bot, TOKEN='"' + token() + '"')
     pool._token_load = load_bot_tokens(pool.config)
     pool.token_secrets = lambda: BotPool.token_secrets(pool)
+    pool.local_lavalink_password = "senha-do-no-local"
     pool.secret_values = lambda: BotPool.secret_values(pool)
     cliente = ClienteFalso([estado(rodando=False, codigo=70)])
     cliente.linhas = ["empiremuse-updater: " + token()]

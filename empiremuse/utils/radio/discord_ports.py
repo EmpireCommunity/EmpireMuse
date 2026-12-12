@@ -42,6 +42,10 @@ PANEL_CLEANUP_LIMIT = 50  # mensagens do canal que se olham atrás de painéis a
 
 JOIN_WAIT_S = 8.0  # quanto o ``connect`` espera o Discord confirmar que o bot entrou na call
 JOIN_POLL_S = 0.5
+# Prazos das duas etapas do ``turn_off`` que esperam alguém. Com o ``STOP_STREAM_DEADLINE_S`` do runner a soma fica abaixo dos
+# 10 s que o pool espera ao fechar.
+STORE_OFF_DEADLINE_S = 4.0
+DEACTIVATE_DEADLINE_S = 2.0  # acima do ``STOP_STREAM_DEADLINE_S``: o ``deactivate`` para o fluxo de novo e ainda segue
 ARRIVAL_PURGE_LIMIT = 500  # mensagens do chat da call apagadas na chegada do setup (como a limpeza da Jukebox)
 
 
@@ -574,18 +578,32 @@ class DiscordRadioPorts:
         return self.pool.radio.control.paused_all
 
     async def turn_off(self, reason: Allowed) -> None:
-        """Perdeu o direito: a rádio vira DESLIGADA (a transição do contador é da store) e o bot sai da call."""
+        """Perdeu o direito: a rádio vira DESLIGADA (a transição do contador é da store) e o bot sai da call.
+
+        O banco e a parada da rádio têm um prazo cada, e o que não responde numa etapa não impede a seguinte. A saída da call não tem
+        prazo: o ``destroy`` do player só agenda o trabalho. O ``deactivate`` roda NESTA tarefa, porque ele poupa a tarefa atual e
+        cancelaria a partida se ela fosse outra."""
         hub = self.pool.radio
         try:
-            await hub.store.set_enabled(self.radio.id, False, updated_by="system")
+            async with asyncio.timeout(STORE_OFF_DEADLINE_S):
+                await hub.store.set_enabled(self.radio.id, False, updated_by="system")
         finally:
-            await hub.manager.deactivate(self.radio.id)
-            player = self._player()
-            if player is not None:
-                try:
-                    await player.destroy()
-                except Exception as error:  # noqa: BLE001
-                    logger.warning("Rádio sem sair da call (%s)", type(error).__name__)
+            try:
+                async with asyncio.timeout(DEACTIVATE_DEADLINE_S):
+                    await hub.manager.deactivate(self.radio.id)
+            except Exception as error:  # noqa: BLE001 - só o tipo, e só ao log: não toma o lugar de um cancelamento nem da falha do banco
+                logger.warning("Rádio não parou de todo ao desligar (%s)", type(error).__name__)
+            finally:
+                await self._leave_call()
+
+    async def _leave_call(self) -> None:
+        player = self._player()
+        if player is None:
+            return
+        try:
+            await player.destroy()
+        except Exception as error:  # noqa: BLE001
+            logger.warning("Rádio sem sair da call (%s)", type(error).__name__)
 
     def durations_ms(self) -> list[int]:
         return [int(getattr(t, "duration", 0) or 0) for t in self._tracks]

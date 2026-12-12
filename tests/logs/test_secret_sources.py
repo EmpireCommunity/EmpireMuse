@@ -186,12 +186,11 @@ class TestRefreshTokensDoMongo:
 
 class TestLavalinkLocal:
     @pytest.mark.asyncio
-    async def test_the_local_lavalink_password_is_registered_once_the_local_node_is_set_up(self, monkeypatch):
-        """A senha do nó ``LOCAL`` é fixa no código (``youshallnotpass``); o contrato manda registrá-la junto do Lavalink local.
-
-        Chama as duas pontas que conhecem a senha: a montagem do nó ``LOCAL`` (``node_check``) e a subida do Lavalink local
-        (``start_lavalink``, com o ``run_lavalink`` dublado); registrar em qualquer uma delas, ou ao importar o módulo, basta.
-        """
+    @pytest.mark.regression
+    async def test_the_node_and_every_restart_share_one_random_masked_password(self, monkeypatch):
+        """A senha do Lavalink local é sorteada por processo: o nó ``LOCAL``, um nó da lista que aponta para o Java do bot, a
+        subida e o reinício usam a mesma; um nó externo fica com a dele, e o redator do log cobre a sorteada."""
+        monkeypatch.delenv("SERVER_PORT", raising=False)
         pool = BotPool.__new__(BotPool)
         pool.config = {
             "PREFER_YOUTUBE_NATIVE_PLAYBACK": False,
@@ -213,10 +212,33 @@ class TestLavalinkLocal:
         pool.killing_state = False
         pool.lavalink_instance = None
         pool.stop_lavalink = MagicMock()
-        monkeypatch.setattr(client, "run_lavalink", MagicMock(return_value=MagicMock()))
+        pool.local_lavalink_password = client.new_local_password()
+        run = MagicMock(return_value=MagicMock())
+        monkeypatch.setattr(client, "run_lavalink", run)
+        listed = {"host": "127.0.0.1", "port": "8090", "password": "da-lista", "identifier": "MEU"}
+        external = {"host": "lava.example", "port": "8090", "password": "do-externo", "identifier": "FORA"}
 
-        pool.node_check({}, start_local=True)
+        pool.node_check({"MEU": listed, "FORA": external}, start_local=True)
         await pool.start_lavalink()
+        await pool.start_lavalink()  # o reinício
         await asyncio.sleep(0)
 
-        assert_mascarado("youshallnotpass")
+        password = pool.local_lavalink_password
+        nodes = {call.args[0]["identifier"]: call.args[0]["password"] for call in pool.check_node.call_args_list}
+        assert nodes == {"LOCAL": password, "MEU": password, "FORA": "do-externo"} and listed["password"] == "da-lista"
+        assert [call.kwargs["lavalink_password"] for call in run.call_args_list] == [password, password]
+        assert len(password) >= 43 and client.new_local_password() != password
+        assert_mascarado(password)
+
+    @pytest.mark.asyncio
+    async def test_a_listed_loopback_node_keeps_its_password_when_the_bot_starts_no_java(self, monkeypatch):
+        monkeypatch.delenv("SERVER_PORT", raising=False)
+        pool = BotPool.__new__(BotPool)
+        pool.loop, pool.check_node = asyncio.get_running_loop(), AsyncMock()
+        pool.local_lavalink_password = client.new_local_password()
+        node = {"host": "127.0.0.1", "port": "8090", "password": "da-lista", "identifier": "LOCAL"}
+
+        pool.node_check({"LOCAL": node}, start_local=False)
+        await asyncio.sleep(0)
+
+        assert pool.check_node.call_args.args[0]["password"] == "da-lista"

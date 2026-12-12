@@ -44,6 +44,7 @@ def test_register_normalized_tokens_before_token_diagnostics(monkeypatch):
     events = []
     pool = BotPool.__new__(BotPool)
     pool.config = {**DEFAULT_CONFIG, "TOKEN": '"' + token() + '"', "TOKEN_RADIO_" + token("z"): token("b")}
+    pool.local_lavalink_password = "senha-do-no-local"
     pool.boot_report = SimpleNamespace(flush_deferred=lambda: None, step=lambda *args: events.append(args))
     monkeypatch.setattr(client, "configure_logging", lambda *args: None)
     monkeypatch.setattr(client, "register_secret", lambda value: events.append(("registered", value)))
