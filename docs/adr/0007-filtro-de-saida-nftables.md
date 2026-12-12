@@ -41,5 +41,5 @@ Detalhes operacionais, inventário de portas e instalação: `deploy/egress-filt
 ## Consequências
 
 - Positivas: decide por IP na conexão para qualquer cliente; cobre redirecionamento e re-resolução de DNS; sem daemon novo; rollback é apagar uma tabela.
-- Negativas: filtra por IP e porta, não por nome; vale para o bot inteiro (que não precisa de destino interno além do listado); só o host-run (o modo compose usa ganchos diferentes e fica no backlog); a rádio ao vivo exige a porta fixa do relay (`RADIO_RELAY_PORT`) e o filtro acompanhando.
+- Negativas: filtra por IP e porta, não por nome; vale para o bot inteiro (que não precisa de destino interno além do listado); só o host-run (o modo compose usa ganchos diferentes: [ADR-0008](0008-filtro-de-saida-compose.md)); a rádio ao vivo exige a porta fixa do relay (`RADIO_RELAY_PORT`) e o filtro acompanhando.
 - Riscos operacionais: falha aberta se a tabela sumir (mitigada pela dependência na unit, pelo check no início do bot e pelo vigia, que age em 1 a 2 minutos); porta legítima esquecida (mitigada pela observação antes de enforçar).

@@ -161,6 +161,17 @@ services:
     volumes:
       - empiremuse-data:/data
       - updater-sock:/run/empiremuse-updater
+      # Filtro de saída (opcional, deploy/egress-filter/COMPOSE.md): a trava. Descomente as 6 linhas só no passo "Enforçar".
+      # - type: bind
+      #   source: /run/empiremuse-egress-compose/trava.json
+      #   target: /run/empiremuse-egress/trava.json
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
+    # Filtro de saída (opcional, deploy/egress-filter/COMPOSE.md): descomente o mac_address de CADA rede, um diferente por rede.
+    networks:
+      default:
+        # mac_address: "02:45:4d:00:00:01"
     # Painel e RPC só em 127.0.0.1 (nunca "6000:6000"): para expor, um proxy TLS na frente.
     ports:
       - "127.0.0.1:6000:6000"

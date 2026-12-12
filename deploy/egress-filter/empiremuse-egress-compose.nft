@@ -1,0 +1,167 @@
+#!/usr/sbin/nft -f
+# Filtro de saída do bot EM CONTAINER (modo compose). Nega, por destino na hora de conectar, tudo que é interno, do host ou de outro container.
+# Duas tabelas próprias, carregadas juntas (troca atômica); as regras do Docker não são tocadas, em nenhum dos dois backends dele.
+#   inet   ganchos forward (outra ponte e o resto do mundo) e input (o próprio host)
+#   bridge gancho forward: containers da MESMA ponte, que os ganchos inet não veem (salvo com br_netfilter ligado)
+# O bot é reconhecido pelo MAC fixo de cada rede dele (`ether saddr`), que vale para IPv4 e IPv6 e sobrevive à recriação do container. Só os
+# pacotes dele entram nas cadeias bot_*; todo o resto segue a policy accept. As regras não citam interfaces do Docker: valem antes de ele subir.
+# Uso: nft -I /etc/empiremuse/egress-compose -f empiremuse-egress-compose.nft   (lê egress-compose-vars.nft; ver COMPOSE.md)
+include "egress-compose-vars.nft"
+
+# Recria as tabelas de forma idempotente (a primeira linha de cada par a cria se não existir, para o delete não falhar).
+table inet empiremuse_egress_compose
+delete table inet empiremuse_egress_compose
+table bridge empiremuse_egress_compose
+delete table bridge empiremuse_egress_compose
+
+table inet empiremuse_egress_compose {
+    set bot_mac {
+        type ether_addr
+        elements = $bot_macs
+    }
+    set mongo_mac {
+        type ether_addr
+        elements = $mongo_macs
+    }
+    set dns4 {
+        type ipv4_addr
+        elements = $dns_servers4
+    }
+    set uplink {
+        type ifname
+        elements = $uplink_bridges
+    }
+    # As mesmas faixas do filtro do host (empiremuse-egress.nft). 192.0.2.0/24 e 2001:db8::/32 (documentação) ficam de fora de propósito: o
+    # teste os usa como "destino público".
+    set deny4 {
+        type ipv4_addr
+        flags interval
+        elements = {
+            0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,
+            192.0.0.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4
+        }
+    }
+    set deny6 {
+        type ipv6_addr
+        flags interval
+        elements = {
+            ::/96, ::ffff:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48, 100::/64,
+            2001::/32, 2002::/16, fc00::/7, fe80::/10, fec0::/10, ff00::/8
+        }
+    }
+    # Destinos já registrados no log (um registro por destino e hora).
+    set seen4 {
+        type ipv4_addr . inet_service
+        flags dynamic,timeout
+        timeout 1h
+        size 4096
+    }
+    set seen6 {
+        type ipv6_addr . inet_service
+        flags dynamic,timeout
+        timeout 1h
+        size 4096
+    }
+
+    chain deny_enforce {
+        meta l4proto tcp reject with tcp reset
+        reject with icmpx type admin-prohibited
+    }
+    chain deny_observe {
+        accept
+    }
+
+    # Pacotes do bot para fora da ponte dele: outra ponte do Docker, a rede local e a internet.
+    chain bot_forward {
+        ct state established accept
+        ct state related meta l4proto { icmp, ipv6-icmp } accept
+        # Com br_netfilter ligado, os quadros da mesma ponte também passam por aqui: o Neighbor Discovery e as exceções do Mongo e do DNS se repetem.
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+        ether daddr @mongo_mac tcp dport 27017 accept
+        ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept
+
+        ip daddr . th dport != @seen4 ip daddr @deny4 limit rate 30/minute burst 30 packets log prefix "empiremuse-egress-compose v4: " level info add @seen4 { ip daddr . th dport }
+        ip daddr @deny4 counter jump $deny_chain
+        ip6 daddr . th dport != @seen6 ip6 daddr @deny6 limit rate 30/minute burst 30 packets log prefix "empiremuse-egress-compose v6: " level info add @seen6 { ip6 daddr . th dport }
+        ip6 daddr @deny6 counter jump $deny_chain
+        # Outra ponte cujo endereço não é privado (sub-rede escolhida à mão, IPv6 global): nega pelo tipo da interface de saída.
+        meta oifkind "bridge" oifname != @uplink limit rate 30/minute burst 30 packets log prefix "empiremuse-egress-compose ponte: " level info
+        meta oifkind "bridge" oifname != @uplink counter jump $deny_chain
+    }
+
+    # Pacotes do bot para o PRÓPRIO host: gateways das pontes, IP público e toda porta que escuta em 0.0.0.0 ou ::. Nada é liberado.
+    chain bot_input {
+        ct state established accept
+        ct state related meta l4proto { icmp, ipv6-icmp } accept
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+        ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept
+
+        ip daddr . th dport != @seen4 limit rate 30/minute burst 30 packets log prefix "empiremuse-egress-compose host: " level info add @seen4 { ip daddr . th dport }
+        ip6 daddr . th dport != @seen6 limit rate 30/minute burst 30 packets log prefix "empiremuse-egress-compose host: " level info add @seen6 { ip6 daddr . th dport }
+        counter jump $deny_chain
+    }
+
+    chain forward {
+        type filter hook forward priority filter - 10; policy accept;
+        ether saddr @bot_mac jump bot_forward
+    }
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        ether saddr @bot_mac jump bot_input
+    }
+}
+
+table bridge empiremuse_egress_compose {
+    set bot_mac {
+        type ether_addr
+        elements = $bot_macs
+    }
+    set mongo_mac {
+        type ether_addr
+        elements = $mongo_macs
+    }
+    set dns4 {
+        type ipv4_addr
+        elements = $dns_servers4
+    }
+    set seen4 {
+        type ipv4_addr . inet_service
+        flags dynamic,timeout
+        timeout 1h
+        size 4096
+    }
+    set seen6 {
+        type ipv6_addr . inet_service
+        flags dynamic,timeout
+        timeout 1h
+        size 4096
+    }
+
+    # Na ponte só há `drop` (o `reject` não vale neste gancho): o cliente espera o timeout em vez de ver a recusa.
+    chain deny_enforce {
+        drop
+    }
+    chain deny_observe {
+        accept
+    }
+
+    # Pacotes do bot para um vizinho da mesma ponte. Sem conntrack de propósito: ligá-lo na ponte valeria para todas as pontes do host. Uma conexão
+    # nova é o SYN sem ACK; o resto do TCP são respostas a quem conectou no bot (Traefik, painel) e passa.
+    chain bot_neighbor {
+        ether type arp accept
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+        ether daddr @mongo_mac tcp dport 27017 accept
+        ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept
+        ip daddr . th dport != @seen4 tcp flags & (syn | ack) == syn limit rate 30/minute burst 30 packets log prefix "empiremuse-egress-compose vizinho: " level info add @seen4 { ip daddr . th dport }
+        ip6 daddr . th dport != @seen6 tcp flags & (syn | ack) == syn limit rate 30/minute burst 30 packets log prefix "empiremuse-egress-compose vizinho: " level info add @seen6 { ip6 daddr . th dport }
+        tcp flags & (syn | ack) == syn counter jump $deny_chain
+        meta l4proto tcp accept
+        limit rate 30/minute burst 30 packets log prefix "empiremuse-egress-compose vizinho: " level info
+        counter jump $deny_chain
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy accept;
+        ether saddr @bot_mac jump bot_neighbor
+    }
+}

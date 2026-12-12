@@ -1,13 +1,21 @@
 name: Filtro de saída (nftables)
 
-# Prova o filtro de saída de deploy/egress-filter em namespaces de rede descartáveis do runner (nada toca a rede do runner).
+# Prova os filtros de saída de deploy/egress-filter. Os jobs de netns não tocam a rede do runner; o job com Docker instala tudo no runner, que é
+# descartável.
 on:
   pull_request:
     branches:
       - main
     paths:
       - "deploy/egress-filter/**"
+      - "deploy/docker-compose*.yml"
+      - "empiremuse/__main__.py"
+      - "empiremuse/egress_lock.py"
+      - "empiremuse/updater/proxy.py"
       - ".github/workflows/egress-filter.yml"
+  # Semanal: pega mudança do runner (nftables, kernel, Docker) sem esperar um PR. Segunda, 07:17 UTC.
+  schedule:
+    - cron: "17 7 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -41,7 +49,9 @@ jobs:
           sudo unshare -n nft -c -I "$RUNNER_TEMP/etc" -f deploy/egress-filter/empiremuse-egress.nft
           bash -n deploy/egress-filter/test/run-tests.bash
           bash -n deploy/egress-filter/test/mutation-tests.bash
-          python3 -I -c "import ast; ast.parse(open('deploy/egress-filter/check-egress-filter.py').read())"
+          for script in check-egress-filter check-egress-env; do
+            python3 -I -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "deploy/egress-filter/$script.py"
+          done
 
       - name: Compilar o cliente Java (JDK do runner)
         run: |
@@ -56,3 +66,79 @@ jobs:
 
       - name: Teste de mutação (cada mutante das regras tem de ser pego pela prova)
         run: sudo env "PATH=$PATH" bash deploy/egress-filter/test/mutation-tests.bash
+
+  compose-netns:
+    name: Modo compose em netns
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar nftables
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nftables iputils-ping iproute2 util-linux
+          nft --version
+
+      - name: Validar a sintaxe das regras, dos scripts e das units
+        run: |
+          mkdir -p "$RUNNER_TEMP/etc"
+          cp deploy/egress-filter/egress-compose-vars.nft.example "$RUNNER_TEMP/etc/egress-compose-vars.nft"
+          sudo unshare -n nft -c -I "$RUNNER_TEMP/etc" -f deploy/egress-filter/empiremuse-egress-compose.nft
+          for script in run-compose-tests mutation-compose-tests docker-compose-tests; do
+            bash -n "deploy/egress-filter/test/$script.bash"
+          done
+          python3 -I -c "import ast; ast.parse(open('deploy/egress-filter/check-egress-compose.py').read())"
+
+      - name: Rodar a prova, com e sem br_netfilter
+        run: |
+          sudo modprobe br_netfilter
+          sudo env "PATH=$PATH" BR_NETFILTER=require bash deploy/egress-filter/test/run-compose-tests.bash
+
+      - name: Teste de mutação (cada mutante das regras tem de ser pego pela prova)
+        run: sudo env "PATH=$PATH" bash deploy/egress-filter/test/mutation-compose-tests.bash
+
+  compose-docker:
+    name: Modo compose com Docker (${{ matrix.backend }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [iptables, nftables]
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar nftables
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nftables iproute2 jq
+
+      # A opção firewall-backend só existe no Engine 29; o do runner pode ser mais antigo. Repositório apt oficial do Docker.
+      - name: Garantir o Docker Engine 29 ou mais novo
+        run: |
+          major="$(docker version -f '{{.Server.Version}}' | cut -d. -f1)"
+          if [ "$major" -lt 29 ]; then
+            sudo install -m 0755 -d /etc/apt/keyrings
+            curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$RUNNER_TEMP/docker.asc"
+            # A chave tem de ser a "Docker Release (CE deb)" da documentação do Docker, e só ela.
+            found="$(gpg --show-keys --with-colons "$RUNNER_TEMP/docker.asc" | awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }')"
+            if [ "$found" != 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 ]; then
+              echo "A chave do repositório apt do Docker não é a esperada." >&2
+              exit 1
+            fi
+            sudo install -m 0644 "$RUNNER_TEMP/docker.asc" /etc/apt/keyrings/docker.asc
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin
+          fi
+          docker version -f 'Engine {{.Server.Version}}'
+
+      - name: Instalar, recusar, atualizar, reiniciar e recuperar
+        run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true EGRESS_DOCKER_TEST=1 "BACKEND=${{ matrix.backend }}" bash deploy/egress-filter/test/docker-compose-tests.bash

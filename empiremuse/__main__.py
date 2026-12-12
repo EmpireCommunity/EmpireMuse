@@ -6,7 +6,7 @@ import time
 from platform import python_version
 from typing import Any
 
-from empiremuse import paths
+from empiremuse import egress_lock, paths
 from empiremuse.updater import boot_guard
 
 
@@ -119,6 +119,7 @@ def record_hardening(report, hardening: tuple[str, str]) -> None:
 
 
 def main():
+    egress_lock.enforce()  # antes de tudo: sem o filtro que a instalação exige, nada do bot roda nem usa a rede
     hardening = harden_process()
     install_log_hooks()
     report = new_boot_report()

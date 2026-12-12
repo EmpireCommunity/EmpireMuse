@@ -302,11 +302,13 @@ check "resposta do uid do bot a conexão que chega (ct established)" allow "$(in
 echo "== 2b. check-egress-filter.py"
 printf 'nameserver 127.0.0.53\n' > "$WORK/resolv.ok"
 printf 'nameserver 1.1.1.1\n' > "$WORK/resolv.bad"
-echo '{"PORT": "6000", "RADIO_RELAY_PORT": "8765", "TOKEN": "valor-que-nao-pode-sair"}' > "$WORK/env.ok.json"
-echo '{"PORT": "6000", "RADIO_RELAY_PORT": ""}' > "$WORK/env.norelay.json"
-echo '{"PORT": "6100", "RADIO_RELAY_PORT": "8765"}' > "$WORK/env.otherport.json"
-printf 'PORT=6000 # porta web\nexport RADIO_RELAY_PORT="8765"  # relay das rádios\nOUTRA_CHAVE=segredo-que-nao-pode-sair\n' > "$WORK/env.plain"
-printf 'PORT=6100 # outra porta web\nRADIO_RELAY_PORT=8765\n' > "$WORK/env.plain.otherport"
+HOME_DIR="$WORK/home" # o diretório de execução do bot: o --env sempre vem com ele
+mkdir -p "$HOME_DIR"
+echo '{"EMPIREMUSE_HOME": "'"$HOME_DIR"'", "PORT": "6000", "RADIO_RELAY_PORT": "8765", "TOKEN": "valor-que-nao-pode-sair"}' > "$WORK/env.ok.json"
+echo '{"EMPIREMUSE_HOME": "'"$HOME_DIR"'", "PORT": "6000", "RADIO_RELAY_PORT": ""}' > "$WORK/env.norelay.json"
+echo '{"EMPIREMUSE_HOME": "'"$HOME_DIR"'", "PORT": "6100", "RADIO_RELAY_PORT": "8765"}' > "$WORK/env.otherport.json"
+printf 'EMPIREMUSE_HOME=%s\nPORT=6000 # porta web\nexport RADIO_RELAY_PORT="8765"  # relay das rádios\nOUTRA_CHAVE=segredo-que-nao-pode-sair\n' "$HOME_DIR" > "$WORK/env.plain"
+printf 'EMPIREMUSE_HOME=%s\nPORT=6100 # outra porta web\nRADIO_RELAY_PORT=8765\n' "$HOME_DIR" > "$WORK/env.plain.otherport"
 expect_check() { # expect_check RÓTULO allow|deny ARGS...
     local label="$1" want="$2" out rc
     shift 2
@@ -317,11 +319,16 @@ expect_check() { # expect_check RÓTULO allow|deny ARGS...
     fi
     if [ "$rc" -eq 0 ]; then check "$label" "$want" OK; else check "$label" "$want" BLOCKED; fi
 }
-expect_check "check com a tabela, --enforce, env coerente" allow --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
-expect_check "check lê KEY=VALUE (aspas, export e comentário inline) sem executar o arquivo" allow --enforce --env "$WORK/env.plain" --resolv "$WORK/resolv.ok"
-expect_check "check não ignora PORT com comentário inline (usa 6100, não o padrão 6000)" deny --env "$WORK/env.plain.otherport" --resolv "$WORK/resolv.ok"
-expect_check "check reprova filtro com relay 8765 e bot sem RADIO_RELAY_PORT (deriva inversa)" deny --env "$WORK/env.norelay.json" --resolv "$WORK/resolv.ok"
-expect_check "check reprova porta web diferente do bot" deny --env "$WORK/env.otherport.json" --resolv "$WORK/resolv.ok"
+expect_check "check com a tabela, --enforce, env coerente" allow --enforce --env "$WORK/env.ok.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+expect_check "check lê KEY=VALUE (aspas, export e comentário inline) sem executar o arquivo" allow --enforce --env "$WORK/env.plain" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+expect_check "check não ignora PORT com comentário inline (usa 6100, não o padrão 6000)" deny --env "$WORK/env.plain.otherport" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+expect_check "check reprova filtro com relay 8765 e bot sem RADIO_RELAY_PORT (deriva inversa)" deny --env "$WORK/env.norelay.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+expect_check "check reprova porta web diferente do bot" deny --env "$WORK/env.otherport.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+# o bot também lê o .env do diretório de execução, e ele vence o ambiente (os demais casos estão em tests/deploy/test_egress_env_check.py)
+printf 'RADIO_RELAY_PORT=8766\nTOKEN=segredo-que-nao-pode-sair\n' > "$HOME_DIR/.env"
+expect_check "check reprova o .env do diretório de execução com outro relay" deny --env "$WORK/env.ok.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+rm -f "$HOME_DIR/.env"
+expect_check "check reprova --env sem --runtime-dir" deny --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
 if in_h python3 -I "$CHECK" --resolv "$WORK/resolv.bad" 2>&1 | grep -q "AVISO"; then
     check "check avisa que o resolv.conf não aponta para 127.0.0.53" allow OK
 else
@@ -329,7 +336,7 @@ else
 fi
 # deriva: relay no bot, filtro com relay_port = 0
 load_rules 0 deny_enforce
-expect_check "check reprova relay no bot sem relay no filtro" deny --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
+expect_check "check reprova relay no bot sem relay no filtro" deny --env "$WORK/env.ok.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
 check "relay 127.0.0.1:8765 sem exceção (relay_port = 0)" deny "$(py tcp 127.0.0.1 8765)"
 check "Lavalink continua permitido" allow "$(py tcp 127.0.0.1 8090)"
 # check contra tabelas ALTERADAS (erro de operação): todas têm de reprovar
@@ -357,7 +364,7 @@ PYEOF
         # sem --env: prova o ramo da própria validação (com --env a checagem cruzada de portas também mataria o mutante)
         expect_check "check reprova (sem --env): $1" deny --enforce --resolv "$WORK/resolv.ok"
     else
-        expect_check "check reprova: $1" deny --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
+        expect_check "check reprova: $1" deny --enforce --env "$WORK/env.ok.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
     fi
 }
 if [ -n "${RULES_FILE:-}" ]; then
@@ -408,13 +415,13 @@ cp "$WORK/env.ok.json" "$WORK/env.deoutro.json"
 chown "$OTHER_UID" "$WORK/env.deoutro.json"
 ln -s "$WORK/anc-aberto/sub/env.json" "$WORK/env.elo.json"
 ln -s "$WORK/env.ok.json" "$WORK/env.elo-seguro.json"
-expect_check "check aceita env do root em diretório do root" allow --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok"
-expect_check "check recusa env com escrita para outros" deny --env "$WORK/env.gravavel.json" --resolv "$WORK/resolv.ok"
-expect_check "check recusa env de outro dono" deny --env "$WORK/env.deoutro.json" --resolv "$WORK/resolv.ok"
-expect_check "check recusa env em diretório com escrita para o grupo" deny --env "$WORK/envdir-aberto/env.json" --resolv "$WORK/resolv.ok"
-expect_check "check recusa env cujo ANCESTRAL (não o pai) tem escrita para o grupo" deny --env "$WORK/anc-aberto/sub/env.json" --resolv "$WORK/resolv.ok"
-expect_check "check recusa env por link simbólico que leva a um caminho inseguro (realpath)" deny --env "$WORK/env.elo.json" --resolv "$WORK/resolv.ok"
-expect_check "check aceita env por link simbólico entre caminhos seguros (abre o realpath)" allow --enforce --env "$WORK/env.elo-seguro.json" --resolv "$WORK/resolv.ok"
+expect_check "check aceita env do root em diretório do root" allow --enforce --env "$WORK/env.ok.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+expect_check "check recusa env com escrita para outros" deny --env "$WORK/env.gravavel.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+expect_check "check recusa env de outro dono" deny --env "$WORK/env.deoutro.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+expect_check "check recusa env em diretório com escrita para o grupo" deny --env "$WORK/envdir-aberto/env.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+expect_check "check recusa env cujo ANCESTRAL (não o pai) tem escrita para o grupo" deny --env "$WORK/anc-aberto/sub/env.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+expect_check "check recusa env por link simbólico que leva a um caminho inseguro (realpath)" deny --env "$WORK/env.elo.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
+expect_check "check aceita env por link simbólico entre caminhos seguros (abre o realpath)" allow --enforce --env "$WORK/env.elo-seguro.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok"
 # As listas de cobertura do check têm de ser IGUAIS às do arquivo de regras (não podem divergir).
 cat > "$WORK/lista.py" <<'PYEOF'
 import importlib.util
@@ -443,7 +450,7 @@ if python3 "$WORK/lista.py" "$HERE/../empiremuse-egress.nft" "$CHECK"; then chec
 # O vigia: retrato gravado depois de uma validação aprovada; a tabela viva tem de ser IGUAL a ele.
 SNAP="$WORK/retrato.json"
 rm -f "$SNAP" "$WORK/estado"
-expect_check "check grava o retrato (validação aprovada, --write-snapshot)" allow --enforce --env "$WORK/env.ok.json" --resolv "$WORK/resolv.ok" --write-snapshot "$SNAP"
+expect_check "check grava o retrato (validação aprovada, --write-snapshot)" allow --enforce --env "$WORK/env.ok.json" --runtime-dir "$HOME_DIR" --resolv "$WORK/resolv.ok" --write-snapshot "$SNAP"
 if [ "$(stat -c '%a %U' "$SNAP")" = "600 root" ]; then check "retrato gravado como root 0600" allow OK; else check "retrato gravado como root 0600" allow FALHA; fi
 watch() { # roda o vigia (retrato, 2 falhas consecutivas) e imprime o código de saída
     in_h python3 -I "$CHECK" --compare-snapshot "$SNAP" --enforce --state "$WORK/estado" --failures-to-fail 2 > /dev/null 2>&1
@@ -507,34 +514,7 @@ rm -f "$WORK/estado"
 # se o estado não pode ser gravado, o vigia AGE (não fica cego)
 if [ "$(in_h python3 -I "$CHECK" --compare-snapshot "$SNAP" --state "$WORK/diretorio-inexistente/falhas" --failures-to-fail 2 > /dev/null 2>&1; echo $?)" = 1 ]; then check "vigia: sem poder gravar o estado, age na primeira falha" deny BLOCKED; else check "vigia: sem poder gravar o estado, age na primeira falha" deny OK; fi
 load_rules 8765 deny_enforce
-# referências entre variáveis no .env (como o python-dotenv), formato do retrato e reset do contador
-cat > "$WORK/refs.py" <<'PYEOF'
-import importlib.util
-import sys
-
-sys.dont_write_bytecode = True  # não deixa __pycache__ dentro do repositório
-spec = importlib.util.spec_from_file_location("check_egress", sys.argv[1])
-check = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(check)
-expand = check._expand_references
-assert expand({"PORT": "${SERVER_PORT}", "SERVER_PORT": "8090"})["PORT"] == "8090"
-assert expand({"RADIO_RELAY_PORT": "${PORT:-9}", "PORT": ""})["RADIO_RELAY_PORT"] == "9"
-assert expand({"PORT": "6000", "RADIO_RELAY_PORT": "${PORT:-9}"})["RADIO_RELAY_PORT"] == "6000"
-try:
-    expand({"PORT": "${OUTRA_VARIAVEL}"})
-except check.CheckError:
-    pass
-else:
-    sys.exit("referência a variável desconhecida deveria reprovar")
-try:
-    expand({"PORT": "${SERVER_PORT}", "SERVER_PORT": "${PORT}"})
-except check.CheckError:
-    sys.exit(0)
-sys.exit("referência circular deveria reprovar")
-PYEOF
-if python3 "$WORK/refs.py" "$CHECK"; then check "env: \${VAR} e \${VAR:-padrão} entre as três variáveis; referência desconhecida ou circular reprova" allow OK; else check "env: \${VAR} e \${VAR:-padrão} entre as três variáveis; referência desconhecida ou circular reprova" allow FALHA; fi
-printf 'PORT=6000\nSERVER_PORT=8090\nRADIO_RELAY_PORT=${OUTRA_VARIAVEL:-8765}\n' > "$WORK/env.ref.desconhecida"
-expect_check "check recusa env que referencia variável que ele não lê" deny --env "$WORK/env.ref.desconhecida" --resolv "$WORK/resolv.ok"
+# formato do retrato e reset do contador
 printf '[]' > "$WORK/retrato-lista.json"
 chmod 600 "$WORK/retrato-lista.json"
 out="$(in_h python3 -I "$CHECK" --compare-snapshot "$WORK/retrato-lista.json" 2>&1)"

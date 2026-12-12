@@ -1,0 +1,23 @@
+# Alerta do modo compose: apaga a trava, para o bot, confirma que ele parou e registra no journal (prioridade crítica) o comando de recuperação.
+# O motivo está no journal do vigia: journalctl -u empiremuse-egress-compose-check
+[Unit]
+Description=Alerta: container do EmpireMuse sem o filtro de saída
+
+[Service]
+Type=oneshot
+Environment=EGRESS_BOT_ARGS=
+EnvironmentFile=-/etc/empiremuse/egress-compose/check.env
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/check-egress-compose.py stop-bot $EGRESS_BOT_ARGS
+TimeoutStartSec=180
+ReadWritePaths=-/run/empiremuse-egress-compose
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native

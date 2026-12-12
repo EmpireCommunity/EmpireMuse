@@ -10,7 +10,7 @@ Documentation=file:///etc/empiremuse/egress/README.md
 Before=empiremuse-host.service
 DefaultDependencies=yes
 # O nftables.service do Debian começa o /etc/nftables.conf com `flush ruleset` e apagaria as tabelas do Docker e esta. Os dois não convivem:
-# mascare o nftables.service (`systemctl mask nftables.service`) e mantenha este Conflicts= como segunda barreira.
+# pare e mascare o nftables.service como no README.md (a parada normal dele também apaga tudo) e mantenha este Conflicts= como segunda barreira.
 Conflicts=nftables.service
 
 [Service]
@@ -22,6 +22,8 @@ EnvironmentFile=-/etc/empiremuse/egress/check.env
 # Diretório de runtime do filtro (root, 0700): guarda o RETRATO da tabela aprovada, que o vigia compara a cada minuto. Existe enquanto a unit está ativa.
 RuntimeDirectory=empiremuse-egress-filter
 RuntimeDirectoryMode=0700
+# Limite por comando, no início e no reload.
+TimeoutStartSec=60
 # Valida a sintaxe antes de trocar a tabela; a carga e a recarga são atômicas (um único `nft -f`, que apaga e recria a tabela na mesma transação).
 ExecStartPre=/usr/sbin/nft -c -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
 ExecStart=/usr/sbin/nft -I /etc/empiremuse/egress -f /etc/empiremuse/egress/empiremuse-egress.nft
@@ -36,7 +38,8 @@ ExecStartPost=/usr/bin/python3 -I /usr/local/sbin/check-egress-filter.py --uid $
 # a unit vai a failed, o systemd não roda o ExecStop e a tabela carregada pelo ExecStart ficaria; o ExecStopPost a remove (rollback correto também nesse caso).
 ExecStop=-/usr/sbin/nft delete table inet empiremuse_egress
 ExecStopPost=-/usr/sbin/nft delete table inet empiremuse_egress
-CapabilityBoundingSet=CAP_NET_ADMIN
+# CAP_DAC_READ_SEARCH só para LER o config.json e o .env do --runtime-dir, que são do uid do bot.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH
 AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=yes
 # Sandbox. SEM PrivateTmp e com ProtectHome=read-only de propósito: o check do ExecStartPost lê o --env do bot, que em produção fica em /var/tmp; um /var/tmp

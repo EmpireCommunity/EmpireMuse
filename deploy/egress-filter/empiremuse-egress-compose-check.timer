@@ -1,0 +1,11 @@
+# Roda o vigia do modo compose a cada minuto. Desligue-o ANTES de voltar ao modo observação ou de desinstalar (COMPOSE.md).
+[Unit]
+Description=Vigia periódico do filtro de saída do EmpireMuse em container
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

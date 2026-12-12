@@ -120,6 +120,7 @@ O arquivo `deploy/docker-compose.yml` aplica uma política rigorosa de seguranç
 - **Limites e Resiliência**: `mem_limit` e `memswap_limit` fixados em `1024m` (sem swap), `pids_limit: 256`, `stop_grace_period: 30s` e rotação de logs (`json-file` 10m x 3) no bot. O `mongo` do compose de deps tem os mesmos `1024m`, `pids_limit: 1024`, `no-new-privileges` e a mesma rotação de logs.
 - **Volumes Nomeados**: Os dados são isolados nos volumes `empiremuse-data` (para `/data` do bot) e `empiremuse-mongo` (para `/data/db` do MongoDB, no compose de deps).
 - **Identificação e Nomes Determinísticos**: O compose declara `name: empiremuse` e nomes de contêineres fixos (`container_name: empiremuse` para o bot e `container_name: empiremuse-mongo` para o MongoDB), padronizando a inspeção e comandos operacionais (`docker logs empiremuse`, `docker top empiremuse`) independentemente do diretório hospedeiro.
+- **Filtro de Saída (opcional)**: o bloco comentado de `mac_address` e da trava liga o filtro que impede o contêiner do bot de alcançar outros contêineres, o host e a rede local. Exige instalar as regras no host antes: [`deploy/egress-filter/COMPOSE.md`](../../deploy/egress-filter/COMPOSE.md).
 
 ### 3.5 Produção atrás do Traefik e da Cloudflare
 
