@@ -9,6 +9,7 @@ on:
     paths:
       - "deploy/egress-filter/**"
       - "deploy/docker-compose*.yml"
+      - "empiremuse/__main__.py"
       - "empiremuse/egress_lock.py"
       - "empiremuse/updater/proxy.py"
       - ".github/workflows/egress-filter.yml"
@@ -125,7 +126,14 @@ jobs:
           major="$(docker version -f '{{.Server.Version}}' | cut -d. -f1)"
           if [ "$major" -lt 29 ]; then
             sudo install -m 0755 -d /etc/apt/keyrings
-            sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+            curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$RUNNER_TEMP/docker.asc"
+            # A chave tem de ser a "Docker Release (CE deb)" da documentação do Docker, e só ela.
+            found="$(gpg --show-keys --with-colons "$RUNNER_TEMP/docker.asc" | awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }')"
+            if [ "$found" != 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 ]; then
+              echo "A chave do repositório apt do Docker não é a esperada." >&2
+              exit 1
+            fi
+            sudo install -m 0644 "$RUNNER_TEMP/docker.asc" /etc/apt/keyrings/docker.asc
             echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
             sudo apt-get update -qq
             sudo apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin

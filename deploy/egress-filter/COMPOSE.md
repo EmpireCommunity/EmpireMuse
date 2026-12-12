@@ -17,7 +17,8 @@ público, portas publicadas), a rede local, os metadados de nuvem e os equivalen
    O container a monta: sem o arquivo o Docker não o inicia, e o bot confere na subida se todas as interfaces ativas dele estão na lista (senão sai com o
    código 78 e o motivo no log).
 4. **Vigia**, a cada minuto: as tabelas têm de ser iguais às aprovadas e o container tem de ser o que o filtro reconhece. Container errado: para o bot na
-   hora. Tabela alterada ou Docker sem resposta: na segunda falha seguida. Container parado ou ausente (o meio de um `/update`) não é falha.
+   hora. Tabela alterada, ou Docker sem resposta ou fora do ar sem ter sido parado de forma limpa: na segunda falha seguida. Container parado, ausente (o meio de um
+   `/update`) ou entre dois reinícios não é falha.
 
 A regra que amarra tudo: **trava retirada, bot parado; só então as tabelas saem.**
 
@@ -60,11 +61,14 @@ Vazias por padrão. Aplique com `systemctl reload empiremuse-egress-compose`.
   endereço privado **sem** `host(...)`. Com `host(...)` é o Docker que consulta, fora do filtro. Use `define dns_servers4 = { 192.168.1.1 }`.
 - **Host que sai para a internet por uma ponte** (`br0`, `vmbr0`, comum em virtualização): `define uplink_bridges = { "br0" }`. Nunca uma ponte do Docker.
 
-Outro nome de projeto, serviço ou uid: crie `/etc/empiremuse/egress-compose/check.env` com `EGRESS_BOT_ARGS=--project nome --service bot --uid 10001`.
+Outro projeto, serviço, uid ou nome de container: crie `/etc/empiremuse/egress-compose/check.env` com
+`EGRESS_BOT_ARGS=--project nome --service bot --uid 10001 --container nome`. O comando de recuperação do alerta usa o nome do `--container`; nos exemplos abaixo ele é
+`empiremuse`.
 
 ## Instalar
 
-Como root, a partir da raiz do repositório. Guarde uma cópia do compose antes de editar.
+Como root, com todos os comandos **na raiz do repositório**. Guarde uma cópia do compose antes de editar. Os `docker compose` abaixo são os do compose base: troque o
+`-f deploy/docker-compose.yml --env-file .env` pelo que você já usa (todos os `-f`, na mesma ordem, ou nenhum, na pasta do projeto de um gerenciador de VPS).
 
 ### 1. Preparar
 
@@ -72,11 +76,10 @@ Como root, a partir da raiz do repositório. Guarde uma cópia do compose antes 
 mkdir -p /etc/empiremuse/egress-compose
 systemctl is-enabled nftables.service > /etc/empiremuse/egress-compose/nftables.service.estado-anterior
 systemctl mask nftables.service   # o /etc/nftables.conf do Debian apaga todas as tabelas, inclusive as do Docker
-cd deploy/egress-filter
-install -m 0644 empiremuse-egress-compose.nft COMPOSE.md /etc/empiremuse/egress-compose/
-install -m 0644 egress-compose-vars.nft.example /etc/empiremuse/egress-compose/egress-compose-vars.nft
-install -m 0755 check-egress-filter.py check-egress-compose.py /usr/local/sbin/
-install -m 0644 empiremuse-egress-compose*.service empiremuse-egress-compose-check.timer /etc/systemd/system/
+install -m 0644 deploy/egress-filter/empiremuse-egress-compose.nft deploy/egress-filter/COMPOSE.md /etc/empiremuse/egress-compose/
+install -m 0644 deploy/egress-filter/egress-compose-vars.nft.example /etc/empiremuse/egress-compose/egress-compose-vars.nft
+install -m 0755 deploy/egress-filter/check-egress-filter.py deploy/egress-filter/check-egress-compose.py /usr/local/sbin/
+install -m 0644 deploy/egress-filter/empiremuse-egress-compose*.service deploy/egress-filter/empiremuse-egress-compose-check.timer /etc/systemd/system/
 systemctl daemon-reload
 ```
 
@@ -86,7 +89,7 @@ O `.example` já vem em `deny_observe`: conta e registra, sem negar. Ajuste as e
 
 ```sh
 systemctl enable --now empiremuse-egress-compose
-docker compose up -d                                        # com os mesmos -f e --env-file de sempre
+docker compose -f deploy/docker-compose.yml --env-file .env up -d
 /usr/local/sbin/check-egress-compose.py identity            # tem de aprovar o container
 journalctl -k | grep empiremuse-egress-compose              # o que seria negado, uma vez por destino e hora
 ```
@@ -99,7 +102,7 @@ Arme antes um desfazer automático, para o caso de o filtro cortar algo essencia
 
 ```sh
 systemd-run --unit=egress-compose-undo --on-active=10m /usr/bin/systemctl stop empiremuse-egress-compose
-# em egress-compose-vars.nft: define deny_chain = deny_enforce
+sed -i 's/^define deny_chain = .*/define deny_chain = deny_enforce/' /etc/empiremuse/egress-compose/egress-compose-vars.nft
 systemctl reload empiremuse-egress-compose
 ```
 
@@ -113,7 +116,7 @@ systemctl is-active empiremuse-egress-compose && test -f /run/empiremuse-egress-
 Só então descomente as 6 linhas da **trava** em `volumes` e recrie o bot. A recriação também encerra as conexões abertas durante a observação.
 
 ```sh
-docker compose up -d
+docker compose -f deploy/docker-compose.yml --env-file .env up -d
 /usr/local/sbin/check-egress-compose.py identity --require-lock
 systemctl enable --now empiremuse-egress-compose-check.timer
 ```
@@ -152,8 +155,11 @@ docker logs --tail 20 empiremuse
 
 ## Rollback (nesta ordem)
 
+> **O modo host também está instalado neste servidor?** Os dois dividem a máscara do `nftables.service` e o `check-egress-filter.py`: pule o passo 4 enquanto o outro
+> estiver em uso, não apague o script e, ao atualizar, copie os scripts dos dois juntos.
+
 1. `systemctl disable --now empiremuse-egress-compose-check.timer` e `rm -f /run/empiremuse-egress-compose-watch/falhas`.
-2. Comente a trava no compose (os `mac_address` podem ficar) e `docker compose up -d`.
+2. Comente a trava no compose (os `mac_address` podem ficar) e recrie o bot com o `docker compose … up -d` da instalação.
 3. `systemctl disable --now empiremuse-egress-compose`: remove só as duas tabelas.
 4. Se o `nftables.service.estado-anterior` era `enabled` ou `disabled`: `systemctl unmask nftables.service` e, se era `enabled`, `systemctl enable nftables.service`. Antes,
    confira se o `/etc/nftables.conf` começa com `flush ruleset`: ele apagaria as tabelas do Docker no próximo boot.
@@ -173,5 +179,6 @@ docker logs --tail 20 empiremuse
   o módulo `br_netfilter` carregado, repete os casos com ele ligado e desligado (sem o módulo, avisa que pulou; `BR_NETFILTER=require` torna a falta um erro).
 - `mutation-compose-tests.bash`: cada alteração das regras tem de ser pega pela prova.
 - `docker-compose-tests.bash`: Docker de verdade, **só no runner do CI** (recusa qualquer outra máquina), com os backends `iptables` e `nftables`: instalação,
-  reinício do daemon, `/update` com o comando real do auxiliar, rede nova com o bot no ar, ordem de boot e recuperação.
+  reinício do daemon, `/update` com o comando real do auxiliar, rede nova com o bot no ar, laço de reinício, ordem de boot e recuperação. Antes de cada destino
+  negado, o host confirma que ele está no ar.
 - `tests/deploy/test_egress_compose_check.py` e `tests/runtime/test_egress_lock.py`: as regras puras do check e da checagem de subida.
