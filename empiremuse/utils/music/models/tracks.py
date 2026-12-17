@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import uuid
 from typing import Optional, List
-from urllib import parse
 from urllib.parse import quote, quote_plus
 
 
 import empiremuse.wavelink as wavelink
+from empiremuse.rules.node_links import YOUTUBE, read_node_link
 from empiremuse.utils.music.converters import fix_characters, md_link, md_code
 from empiremuse.utils.music.live_mark import is_live
 
@@ -245,11 +245,9 @@ class LavalinkPlaylist:
         encoded_name = kwargs.pop("encoded_name", "track")
 
         try:
-            if self.data["tracks"][0]["info"].get("sourceName") == "youtube":
-                try:
-                    self.url = f"https://www.youtube.com/playlist?list={parse.parse_qs(parse.urlparse(self.url).query)['list'][0]}"
-                except KeyError:
-                    pass
+            if self.data["tracks"][0]["info"].get("sourceName") == YOUTUBE:
+                if (link := read_node_link(self.url)) and link.source == YOUTUBE:
+                    self.url = link.playlist_url
         except IndexError, KeyError:
             pass
 
@@ -337,13 +335,12 @@ class LavalinkTrack(wavelink.Track):
 
         if self.info["sourceName"] == "youtube":
             self.info["artworkUrl"] = f"https://img.youtube.com/vi/{self.ytid}/mqdefault.jpg"
-            if "list=" not in self.uri:
-                try:
-                    self.info["uri"] = (
-                        f"{self.uri}&list={parse.parse_qs(parse.urlparse(self.playlist_url or self.album_url).query)['list'][0]}"
-                    )
-                except KeyError:
-                    pass
+            if (
+                "list=" not in self.uri
+                and (link := read_node_link(self.playlist_url or self.album_url))
+                and link.playlist
+            ):
+                self.info["uri"] = f"{self.uri}&list={link.playlist}"
 
         elif self.info["sourceName"] == "soundcloud":
             self.info["artworkUrl"] = (

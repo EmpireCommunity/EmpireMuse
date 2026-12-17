@@ -28,7 +28,6 @@ pytestmark = pytest.mark.critical
 
 FAVORITOS, INTEGRACOES = ViewMode.fav_manager, ViewMode.integrations_manager
 PERFIL_DEEZER = "https://www.deezer.com/br/profile/123456"
-PERFIL_SPOTIFY = "https://open.spotify.com/user/abc123"
 CANAL_YOUTUBE = "https://www.youtube.com/@canal"
 
 
@@ -98,7 +97,7 @@ class TestA2ControleNaDescricaoEnoStatus:
 class BotEspiao(ModalBot):
     """``ModalBot`` com Spotify, Deezer e yt-dlp falsos que registram cada consulta e com o balde do cooldown contado."""
 
-    def __init__(self, *, deezer=None, spotify=None, youtube=None, **kwargs):
+    def __init__(self, *, deezer=None, youtube=None, **kwargs):
         super().__init__(**kwargs)
         self.consultas, self.baldes = [], 0
         perfil_deezer = {
@@ -106,27 +105,17 @@ class BotEspiao(ModalBot):
             "link": "https://www.deezer.com/profile/123456",
             "picture": f"{URL_BASE}/ana.png",
         }
-        perfil_spotify = {
-            "display_name": "Ana",
-            "external_urls": {"spotify": PERFIL_SPOTIFY},
-            "images": [{"url": f"{URL_BASE}/ana.png"}],
-        }
         canal = {"title": "Canal", "original_url": f"{CANAL_YOUTUBE}/playlists", "entries": [1]}
 
         async def consulta_deezer(user_id):
             self.consultas.append(("deezer", user_id))
             return {**perfil_deezer, **(deezer or {})}
 
-        async def consulta_spotify(user_id):
-            self.consultas.append(("spotify", user_id))
-            return {**perfil_spotify, **(spotify or {})}
-
         def consulta_ytdl(base_url, download=False):
             self.consultas.append(("ytdl", base_url))
             return {**canal, **(youtube or {})}
 
         self.deezer = SimpleNamespace(get_user_info=consulta_deezer)
-        self.spotify = SimpleNamespace(get_user_info=consulta_spotify)
         self.pool = SimpleNamespace(
             ytdl=SimpleNamespace(extract_info=consulta_ytdl),
             erasure_tombstones=ErasureTombstones(),

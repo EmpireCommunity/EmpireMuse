@@ -431,17 +431,15 @@ class PlayEnqueueMixin:
 
             for t in tracks:
                 if t.playlist_name:
-                    try:
-                        tracks_playlists[t.playlist_url]["count"] += 1
-                    except KeyError:
-                        tracks_playlists[t.playlist_url] = {"name": t.playlist_name, "count": 1}
+                    key = (t.playlist_url, t.playlist_name)
+                    tracks_playlists[key] = tracks_playlists.get(key, 0) + 1
 
             if tracks_playlists:
                 embed_description += (
                     "\n### Playlists carregadas:\n"
                     + "\n".join(
-                        f"{md_link(info['name'], url)} `- {info['count']} música{'s'[: info['count'] ^ 1]}` "
-                        for url, info in tracks_playlists.items()
+                        f"{md_link(name, url)} `- {count} música{'s'[: count ^ 1]}` "
+                        for (url, name), count in tracks_playlists.items()
                     )
                     + "\n"
                 )
@@ -584,7 +582,7 @@ class PlayEnqueueMixin:
         try:
             embed.set_author(
                 name="⠂" + fix_characters(tracks.name, 35),
-                url=tracks.url,
+                url=tracks.url or None,
                 icon_url=music_source_image(tracks.tracks[0].info["sourceName"]),
             )
         except KeyError:

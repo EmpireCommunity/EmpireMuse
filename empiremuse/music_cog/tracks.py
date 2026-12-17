@@ -8,11 +8,11 @@ from urllib.parse import quote
 import disnake
 
 import empiremuse.wavelink as wavelink
+from empiremuse.rules.spotify_links import http_short_link, parse_link, short_link
 from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.utils.client import BotCore
 from empiremuse.utils.safe_error import safe_error
 from empiremuse.utils.url_guard import UnsafeUrl, ensure_public_url, log_refusal
-from empiremuse.utils.music.audio_sources.spotify import spotify_link_regex, spotify_regex_w_user
 from empiremuse.utils.music.errors import (
     GenericError,
 )
@@ -115,7 +115,7 @@ class TracksMixin:
 
         tracks = []
 
-        is_spotify_url = bool(spotify_regex_w_user.match(query) or spotify_link_regex.match(query))
+        is_spotify_url = bool(parse_link(query) or short_link(query))
 
         for n in nodes:
             if is_spotify_url and "spotify" not in n.info.get("sourceManagers", []):
@@ -219,6 +219,20 @@ class TracksMixin:
         mix=False,
     ):
         await ensure_link_is_public(self.bot, query, ctx)
+
+        if http_short_link(query):
+            raise GenericError(await guild_text(self.bot, getattr(ctx, "guild", None), "spotify.short_link.https"))
+
+        if (short := short_link(query)) and self.bot.pool.spotify:
+            # aberto antes de perguntar ao nó: assim a playlist tem sempre o próprio link
+            try:
+                query = (await self.bot.pool.spotify.open_short_link(short)).url
+            except GenericError:
+                if not any(
+                    n.is_available and n.available and "spotify" in n.info.get("sourceManagers", [])
+                    for n in (bot or self.bot).music.nodes.values()
+                ):
+                    raise
 
         exceptions = set()
 

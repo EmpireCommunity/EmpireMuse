@@ -597,8 +597,8 @@
             "rules": "required|integer"
         },
         {
-            "name": "Votos para pular faixa (Vote Skip)",
-            "description": "Quantidade necessária de votos de ouvintes para avançar para a próxima faixa.",
+            "name": "Teto de votos das rádios da Jukebox",
+            "description": "Máximo de votos exigidos nas votações de rádio da Jukebox. Não vale para pular música, que passa com metade da call.",
             "env_variable": "VOTE_SKIP_AMOUNT",
             "default_value": "3",
             "user_viewable": true,

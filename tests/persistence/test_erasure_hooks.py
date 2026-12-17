@@ -332,7 +332,10 @@ def _lifecycle(mundo, **bot):
     return mixin
 
 
-async def _registrar(mixin, mundo, *, user_data=None, user_read_at=None):
+FAIXA = {"name": "Faixa", "url": "https://x/f"}
+
+
+async def _registrar(mixin, mundo, *, user_data=None, user_read_at=None, reg_query=FAIXA):
     async def dados_globais(user_id, *, db_name):
         return await mundo.database.get_data(
             user_id, db_name=db_name, collection="global", default_model=global_db_models
@@ -351,13 +354,22 @@ async def _registrar(mixin, mundo, *, user_data=None, user_read_at=None):
         player=player,
         user_data=user_data,
         user_read_at=user_read_at,
-        reg_query={"name": "Faixa", "url": "https://x/f"},
+        reg_query=reg_query,
     )
 
 
 async def _ultimas(mundo):
     doc = await mundo.database.find_doc(ALVO, db_name="users", collection="global")
     return doc["last_tracks"] if doc else []
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sem_link", [{}, {"name": "Lista", "url": ""}])
+async def test_o_que_nao_tem_link_nao_entra_nas_recentes(mundo, sem_link):
+    await _registrar(_lifecycle(mundo), mundo)
+    await _registrar(_lifecycle(mundo), mundo, reg_query=sem_link)
+    assert await _ultimas(mundo) == [FAIXA]
 
 
 @pytest.mark.asyncio

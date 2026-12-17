@@ -143,7 +143,7 @@ class PlayerLifecycleMixin:
                 player.set_command_log(text=log_text, emoji=emoji)
             player.update = True
 
-        if reg_query is not None:
+        if reg_query and reg_query.get("url"):  # sem link não há o que tocar de novo
 
             def remember(doc: dict) -> None:
                 try:

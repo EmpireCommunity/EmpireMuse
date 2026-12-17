@@ -123,7 +123,7 @@ só os atributos de núcleo (`emoji`, `name`, `desc_prefix`, `providers_info`, �
 | `play_resolve.py` | `PlayResolveMixin` | etapas do `/play` que resolvem a busca: prefixos, perfis, links e serviço de busca |
 | `play_enqueue.py` | `PlayEnqueueMixin` | etapas do `/play` que montam a fila, respondem ao usuário e conectam |
 | `play_state.py` | — | `PlayState`: as variáveis que passam de uma etapa do `/play` para outra |
-| `skip.py` | `SkipMixin` | `skip`, `skipto`, `back`, `voteskip` |
+| `skip.py` | `SkipMixin` | `skip`, `skipto`, `back`, `voteskip` e a recontagem dos votos em `on_voice_state_update` e quando a música recomeça, em `on_wavelink_track_start` (regra pura em `rules/skip_vote.py`: metade de quem pode votar na call, sem teto) |
 | `playback_controls.py` | `PlaybackControlsMixin` | `volume`, `pause`, `resume`, `seek`, `loop`, `nightcore` |
 | `queue_edit.py` | `QueueEditMixin` | `remove`, `readd`, `rotate` |
 | `player_session.py` | `PlayerSessionMixin` | pedidos por thread, DJs, log de comandos, `stop`, salvar fila |
@@ -466,7 +466,7 @@ Outros arquivos locais: `.app_commands_sync_data/<id>.json` (hash e hora da últ
 |---|---|---|
 | **Lavalink** (v3/v4, NodeLink) | `empiremuse/wavelink/`, `empiremuse/music_cog/nodes.py` | Fonte de áudio única; lista pública opcional (`empiremuse/utils/music/remote_lavalink_serverlist.py`, padrão `data/lavalink_servers.ini`). `Lavalink.jar`, `application.yml` e plugins vêm do espelho [EmpireCommunity/EmpireMuse-LL-binaries](https://github.com/EmpireCommunity/EmpireMuse-LL-binaries) `0.0.5` (Lavalink oficial 4.2.2 e plugin Soundy para o SoundCloud; `application.yml` com cliente TV, OAuth opcional desligado por padrão e log do `YoutubeOauth2Handler` em WARN). |
 | **App de RPC (Rich Presence)** | `empiremuse/web_app.py`, `empiremuse/utils/music/models/player_state.py` | Aplicativo desktop [EmpireCommunity/EmpireMuse-RPC-app](https://github.com/EmpireCommunity/EmpireMuse-RPC-app) (origem: upstream, GPL-3.0); URLs em `empiremuse/utils/branding.py`. |
-| **Spotify** | `empiremuse/utils/music/audio_sources/spotify.py` | API oficial por *client credentials* (`SPOTIFY_CLIENT_ID/SECRET`); só metadados, o áudio vem de outra fonte. Veja `known-issues.md`. |
+| **Spotify** | `empiremuse/utils/music/audio_sources/spotify.py` | API oficial por *client credentials* (`SPOTIFY_CLIENT_ID/SECRET`); só metadados, o áudio vem de outra fonte. Veja `known-issues.md`. O perfil (`/user/…`) não usa a API: `audio_sources/spotify_profile.py` lê até 10 playlists da página pública, que pode mudar sem aviso. Os links são lidos só por `rules/spotify_links.py`. |
 | **Deezer** | `empiremuse/utils/music/audio_sources/deezer.py` | API pública sem credenciais; metadados. |
 | **Last.fm** | `empiremuse/utils/music/lastfm_tools.py`, `empiremuse/utils/music/lastfm_view.py`, `empiremuse/cogs/lastfm.py` | Scrobble e perfil; exige `LASTFM_KEY/SECRET`. |
 | **YouTube / SoundCloud (yt-dlp)** | `CustomYTDL` (`empiremuse/utils/music/models/helpers.py`), `BotPool.__init__` em `empiremuse/utils/client.py` | `allowed_extractors` restrito a YouTube/SoundCloud no pool; extração sem download. |

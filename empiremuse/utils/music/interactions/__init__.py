@@ -40,7 +40,6 @@ from empiremuse.utils.music.interactions.favorites_texts import (
     _profile_source as _profile_source,
     _profile_key as _profile_key,
     _profile_saved as _profile_saved,
-    _spotify_profile as _spotify_profile,
 )
 from empiremuse.utils.music.interactions.fav_modals import (
     FavModalImport as FavModalImport,

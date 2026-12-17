@@ -8,6 +8,7 @@ import copy
 import json
 from types import SimpleNamespace
 
+from empiremuse.rules.cover import DEFAULT_COVER_HOSTS
 from empiremuse.i18n import get_i18n
 from empiremuse.utils.erasure import ErasureTombstones
 from empiremuse.utils.user_locks import UserLocks
@@ -52,6 +53,7 @@ class ModalBot:
             "MAX_USER_INTEGRATIONS": integracoes,
             "USER_FAV_MAX_URL_LENGTH": url_max,
             "USER_FAV_MAX_NAME_LENGTH": nome_max,
+            "COVER_HOSTS": DEFAULT_COVER_HOSTS,
         }
         self.dono = dono
         self.retry_after = retry_after

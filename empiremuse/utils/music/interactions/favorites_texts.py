@@ -14,8 +14,8 @@ from empiremuse.rules.errors import (
     URL_TOO_LONG,
     RuleError,
 )
+from empiremuse.rules.spotify_links import parse_link
 from empiremuse.utils.music.audio_sources.deezer import deezer_regex
-from empiremuse.utils.music.audio_sources.spotify import spotify_regex_w_user
 from empiremuse.utils.music.converters import time_format
 
 from empiremuse.utils.music.interactions.common import (
@@ -95,7 +95,7 @@ def _wait_text(tr, retry_after: float) -> str:
 
 def _profile_source(url: str) -> Optional[str]:
     """De onde vem o perfil do link (``spotify``, ``deezer``, ``youtube`` ou ``soundcloud``), ou ``None`` se não é suportado."""
-    if spotify_regex_w_user.match(url):
+    if parse_link(url):
         return "spotify"
     if deezer_regex.match(url):
         return "deezer"
@@ -110,8 +110,8 @@ def _profile_key(url) -> Optional[tuple]:
     """Identifica o perfil de um link (fonte e id), para saber se duas URLs diferentes são do mesmo perfil."""
     if not isinstance(url, str):
         return None
-    if match := spotify_regex_w_user.match(url):
-        return "spotify", match.groups()[-1]
+    if link := parse_link(url):
+        return "spotify", link.id
     if match := deezer_regex.match(url):
         return "deezer", match.groups()[-1]
     if match := youtube_regex.search(url):
@@ -127,13 +127,3 @@ def _profile_saved(entries: dict, url: str) -> bool:
     return key is not None and any(
         _profile_key(entry.get("url") if isinstance(entry, dict) else entry) == key for entry in entries.values()
     )
-
-
-def _spotify_profile(result: dict, user_id: str, url: str) -> dict:
-    """Título, URL e avatar da resposta do Spotify; perfil sem nome, sem imagem ou sem link não quebra (N-4)."""
-    name = str(result.get("display_name") or "").strip() or user_id
-    profile = {"title": f"[SP]: {name[:90]}", "url": (result.get("external_urls") or {}).get("spotify") or url}
-    images = result.get("images") or []
-    if images and isinstance(images[-1], dict) and images[-1].get("url"):
-        profile["avatar"] = images[-1]["url"]
-    return profile

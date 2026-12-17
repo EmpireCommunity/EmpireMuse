@@ -13,6 +13,7 @@ import disnake
 import empiremuse.wavelink as wavelink
 from empiremuse.i18n.payload import fit_payload
 from empiremuse.logs.webhook import minimal_embed, minimal_report_text
+from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.rules.voice_status import DEFAULT_VOICE_TEMPLATE
 from empiremuse.utils.music import v2
 from empiremuse.utils.music.converters import time_format, md_link
@@ -78,7 +79,7 @@ class LavalinkPlayer(
         self.locked: bool = False
         self.is_previows_music: bool = False
         self.interaction_cooldown: bool = False
-        self.votes: set = set()
+        self.votes = SongVotes()  # a votação da música atual (``rules/skip_vote``)
         self.dj: set = set()
         # Modo rádio da Jukebox (T-434 J2a): só memória, nunca gravado. NUNCA ``radio_id`` (esse é o player da rádio 24 h, §0.1).
         self.radio_mode: Any = None  # ``jukebox_radio.RadioMode`` enquanto toca o ao vivo

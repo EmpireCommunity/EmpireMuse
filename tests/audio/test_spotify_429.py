@@ -20,7 +20,7 @@ from empiremuse.utils.music.audio_sources.spotify import SpotifyClient
 from empiremuse.utils.music.errors import GenericError
 
 TOKEN = "token-secreto-do-teste"
-PERFIL = {"display_name": "Ana"}
+FAIXA = {"name": "Ana"}
 
 
 class Relogio:
@@ -78,7 +78,7 @@ def api(monkeypatch, tmp_path):
     respostas, chamadas = [], []
     monkeypatch.setattr(spotify_module, "ClientSession", lambda *a, **k: SessaoFalsa(respostas, chamadas))
 
-    def responder(status=200, headers=None, corpo=PERFIL):
+    def responder(status=200, headers=None, corpo=FAIXA):
         respostas.append(RespostaFalsa(status, headers, corpo))
 
     cliente.chamadas, cliente.responder = chamadas, responder
@@ -88,7 +88,7 @@ def api(monkeypatch, tmp_path):
 async def provocar_429(cliente, retry_after=None):
     cliente.responder(429, {"Retry-After": retry_after} if retry_after is not None else {})
     with pytest.raises(GenericError):
-        await cliente.get_user_info("abc")
+        await cliente.get_track_info("abc")
 
 
 class TestPausaPeloRetryAfter:
@@ -101,7 +101,7 @@ class TestPausaPeloRetryAfter:
         for segundos in (0, 10, 19):
             cliente.clock.avancar(segundos)
             with pytest.raises(GenericError):
-                await cliente.get_user_info("abc")
+                await cliente.get_track_info("abc")
         assert len(cliente.chamadas) == feitas
         cliente.get_valid_access_token.assert_not_awaited()
         assert cliente.disabled is True
@@ -115,5 +115,5 @@ class TestLogDaPausa:
             await provocar_429(cliente, "30")
         registros = [r.getMessage() for r in caplog.records if "pausa" in r.getMessage().lower()]
         assert registros and "30" in registros[0]
-        assert TOKEN not in caplog.text and "api.spotify.com" not in caplog.text and "users/abc" not in caplog.text
+        assert TOKEN not in caplog.text and "api.spotify.com" not in caplog.text and "tracks/abc" not in caplog.text
         assert "segredo-de-teste" not in caplog.text and "id-de-teste" not in caplog.text

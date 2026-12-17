@@ -6,6 +6,7 @@ import asyncio
 
 import empiremuse.wavelink as wavelink
 from empiremuse.logs.context import guild_extra
+from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.rules.text import plain_snippet
 from empiremuse.utils.music.models.event_steps import _he_dispatch
 from empiremuse.utils.music.models.helpers import LAVALINK_LOG_LIMIT
@@ -135,7 +136,7 @@ class PlayerEventsMixin:
     async def track_end(self, ignore_track_loop=False):
         from empiremuse.utils.radio.jukebox_station import is_station_track
 
-        self.votes.clear()
+        self.votes = SongVotes()
 
         self.locked = True
 

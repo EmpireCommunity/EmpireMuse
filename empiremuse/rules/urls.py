@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Collection
 from typing import Any, NamedTuple, Optional
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from empiremuse.rules.errors import URL_INVALID, URL_TOO_LONG, RuleError
 from empiremuse.rules.limits import ITG_AVATAR_MAX
@@ -59,6 +60,30 @@ def clean_avatar(avatar) -> Optional[str]:
     if avatar is None or avatar == "":
         return ""
     return clean_url(avatar, ITG_AVATAR_MAX)
+
+
+# ---------------------------------------------------------------------- link de um site conhecido
+
+LINK_MAX = 2048
+_GLUED = "<>(),.;!*"  # a pontuação do texto em volta, que o ``URL_REG`` leva junto com o link
+_BAD_LINK_CHARS = re.compile(r"[\x00-\x20\x7f\\]")
+
+
+def split_link(raw: object, schemes: Collection[str], hosts: Collection[str]) -> Optional[SplitResult]:
+    """As partes do link (até o primeiro espaço, sem a pontuação colada no fim) se o esquema é um de ``schemes`` e a autoridade é
+    exatamente um de ``hosts``: sem porta nem usuário."""
+    if not isinstance(raw, str) or not (words := raw.split(None, 1)):
+        return None
+    link = words[0].rstrip(_GLUED)
+    if len(link) > LINK_MAX or _BAD_LINK_CHARS.search(link):
+        return None
+    try:
+        parts = urlsplit(link)
+    except ValueError:
+        return None
+    if parts.scheme not in schemes or not parts.netloc.isascii() or parts.netloc.lower() not in hosts:
+        return None
+    return parts
 
 
 # ---------------------------------------------------------------------- link que vai para o Lavalink (filtro de IP)

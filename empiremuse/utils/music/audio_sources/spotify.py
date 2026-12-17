@@ -14,13 +14,17 @@ from pathlib import Path
 from typing import Callable, Optional, TYPE_CHECKING, Union
 from urllib.parse import quote
 
-from aiohttp import ClientSession
+from aiohttp import ClientError, ClientSession
+from cachetools import TTLCache
 from rapidfuzz import fuzz
 
 from empiremuse import paths
+from empiremuse.rules.cover import HostRule
 from empiremuse.rules.ratelimit import retry_after_seconds
+from empiremuse.rules.spotify_links import MEDIA_KINDS, SHORT_HOST, SpotifyLink, parse_link, short_link
 from empiremuse.rules.title_match import title_matches
 from empiremuse.utils.music.converters import fix_characters, URL_REG, md_link
+from empiremuse.utils.music.cover_fetch import CoverError, CoverFetcher, cover_url
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.models import LavalinkTrack, LavalinkPlaylist
 from empiremuse.utils.music.track_encoder import encode_track
@@ -28,9 +32,6 @@ from empiremuse.utils.music.track_encoder import encode_track
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotCore
 
-spotify_regex = re.compile("https://open.spotify.com?.+(album|playlist|artist|track)/([a-zA-Z0-9]+)")
-spotify_link_regex = re.compile(r"(?i)https?:\/\/spotify\.link\/?(?P<id>[a-zA-Z0-9]+)")
-spotify_regex_w_user = re.compile("https://open.spotify.com?.+(album|playlist|artist|track|user)/([a-zA-Z0-9]+)")
 _NEXT_DATA_REGEX = re.compile(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.DOTALL)
 _PLAYLIST_ID_REGEX = re.compile(r"^[A-Za-z0-9]+$")
 
@@ -40,6 +41,13 @@ SPOTIFY_CACHE_MODE = 0o600
 logger = logging.getLogger(__name__)
 
 PLAYLIST_PAGE_SIZE = 100
+
+SHORT_LINKS_AT_ONCE = 3
+SHORT_LINK_WAIT_S = 10.0  # quanto um link curto espera a vez
+SHORT_LINKS_MAX, SHORT_LINKS_TTL_S = 500, 600
+
+# O que sai para as páginas públicas do Spotify: genérico e verdadeiro (nem navegador, nem nome do projeto, nem contato).
+PUBLIC_USER_AGENT = "python-aiohttp"
 
 
 def spotify_cache_path() -> Path:
@@ -95,6 +103,11 @@ class SpotifyClient:
         self.spotify_cache = {}
         self.clock: Callable[[], float] = time.monotonic  # injetável nos testes
         self._paused_until = 0.0
+        self.short_link_location = CoverFetcher(  # trocado nos testes
+            HostRule(False, frozenset({SHORT_HOST}), frozenset()), accept="text/html", user_agent=PUBLIC_USER_AGENT
+        ).location
+        self._short_links: TTLCache = TTLCache(maxsize=SHORT_LINKS_MAX, ttl=SHORT_LINKS_TTL_S)
+        self._short_links_gate = asyncio.Semaphore(SHORT_LINKS_AT_ONCE)
         self.type = "api"
         self.token_refresh = False
         self.playlist_extra_page_limit = playlist_extra_page_limit
@@ -274,12 +287,6 @@ class SpotifyClient:
 
         return result
 
-    async def get_user_info(self, user_id: str):
-        return await self.request(path=f"users/{user_id}")
-
-    async def get_user_playlists(self, user_id: str):
-        return await self.request(path=f"users/{user_id}/playlists")
-
     async def get_recommendations(self, seed_tracks: Union[list, str], limit=10):
         if isinstance(seed_tracks, str):
             track_ids = seed_tracks
@@ -350,16 +357,33 @@ class SpotifyClient:
                 "SPOTIFY_CLIENT_SECRET).**"
             ) from None
 
+    async def open_short_link(self, short: str) -> SpotifyLink:
+        """Para onde o link curto aponta: um pedido só, e o destino tem de ser uma mídia de ``open.spotify.com``."""
+        if (link := self._short_links.get(short)) is not None:
+            return link
+        try:
+            if (url := cover_url(short)) is not None:
+                async with asyncio.timeout(SHORT_LINK_WAIT_S):
+                    await self._short_links_gate.acquire()
+                try:
+                    link = parse_link(await self.short_link_location(url))
+                finally:
+                    self._short_links_gate.release()
+        except (CoverError, ClientError, OSError) as e:  # ``TimeoutError`` é um ``OSError``
+            logger.warning("Spotify: link curto não resolvido (%s).", getattr(e, "code", type(e).__name__))
+        if link is None or link.kind not in MEDIA_KINDS:
+            raise GenericError("**Falha ao obter resultado para o link informado...**")
+        self._short_links[short] = link
+        return link
+
     async def get_tracks(
         self, bot: BotCore, requester: int, query: str, search: bool = True, check_title: float = None
     ):
-        if spotify_link_regex.match(query):
-            async with bot.session.get(query, allow_redirects=False) as r:
-                if "location" not in r.headers:
-                    raise GenericError("**Falha ao obter resultado para o link informado...**")
-                query = str(r.headers["location"])
+        link = await self.open_short_link(short) if (short := short_link(query)) else parse_link(query)
+        if link is not None and link.kind not in MEDIA_KINDS:
+            link = None
 
-        if not (matches := spotify_regex.match(query)) and not self.disabled:
+        if link is None and not self.disabled:
             if URL_REG.match(query) or not search:
                 return
 
@@ -432,13 +456,14 @@ class SpotifyClient:
 
             return
 
-        if self.disabled:
+        if self.disabled or link is None:  # a pausa pode ter acabado desde a conferência acima
             if [n for n in bot.music.nodes.values() if "spotify" in n.info.get("sourceManagers", [])]:
                 return
 
             raise GenericError("**O suporte a links do spotify está temporariamente desativado.**")
 
-        url_type, url_id = matches.groups()
+        url_type, url_id = link
+        query = link.url
 
         if url_type == "track":
             result = await self.get_track_info(url_id)
@@ -550,10 +575,7 @@ class SpotifyClient:
             data["playlistInfo"]["name"] = result["name"]
             data["playlistInfo"]["is_album"] = True
 
-            for t in result["tracks"]["items"]:
-                t["album"] = result
-
-            tracks_data = result["tracks"]["items"]
+            tracks_data = [{**t, "album": result} for t in result["tracks"]["items"]]  # o que está no cache não muda
 
         elif url_type == "artist":
             cache_key = f"partial:spotify:{url_type}:{url_id}"

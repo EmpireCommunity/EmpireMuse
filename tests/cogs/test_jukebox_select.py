@@ -81,6 +81,20 @@ async def test_100_playlists_never_build_an_over_25_select_in_any_server_menu():
     assert req.fav_opts[-1]["option"].value == "> pin: Lista 24"
 
 
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_recent_songs_menu_ignores_an_entry_without_a_link_and_keeps_the_positions():
+    bot = MagicMock()
+    bot.app_emojis, bot.pool.emoji_data = {}, {}
+    recent = [{}, {"name": "Uma", "url": "https://example.org/a"}]
+    req = NS(
+        bot=bot, guild=NS(id=1), guild_data={}, inter=None, emoji=None, is_pin=None, user_data={"last_tracks": recent}
+    )
+    req.query = ">> [📑 Músicas recentes 📑] <<"
+    await PlayMenusMixin._play_fav_options(NS(bot=bot), req)
+    assert [(o["url"], o["option"].value) for o in req.fav_opts] == [("https://example.org/a", "> lst: 1")]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("custom_id", [GUILD_PIN, GUILD_PIN_PAGE])
 async def test_navigation_clamps_and_reloads_without_playing_or_editing_other_controls(custom_id):

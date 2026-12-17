@@ -28,7 +28,6 @@ from empiremuse.utils.branding import asset_url
 from empiremuse.utils.client import BotCore
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.audio_sources.deezer import deezer_regex
-from empiremuse.utils.music.audio_sources.spotify import spotify_link_regex, spotify_regex_w_user
 from empiremuse.utils.music.checks import (
     check_voice,
     has_player,

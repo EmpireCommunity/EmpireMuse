@@ -10,15 +10,17 @@ Em ordem, e qualquer falha é ``CoverError(code)`` com um código estável (nunc
    sem cookie, TLS conferido; sem redirecionamento (3xx = falha).
 5. Corpo sem compressão (``Accept-Encoding: identity``), contado em pedaços até 2 MiB; só status 200; 5 s no total.
 
-O mesmo núcleo serve o metadado do ícone de playlist (``utils/music/playlist_cover_source``): ``max_bytes``, ``accept`` e
-``content_types`` mudam por instância; o resto (hosts, IP fixado, sem redirect, sem proxy nem cookie, prazo) é o mesmo.
+O mesmo núcleo serve o metadado do ícone de playlist (``utils/music/playlist_cover_source``), o perfil público e o link curto do Spotify
+(``utils/music/audio_sources``): ``max_bytes``, ``accept``, ``content_types`` e ``user_agent`` mudam por instância; o resto (hosts, IP
+fixado, sem redirect, sem proxy nem cookie, prazo) é o mesmo. ``location`` lê só para onde um redirecionamento aponta, sem segui-lo.
 """
 
 from __future__ import annotations
 
 import asyncio
 import ipaddress
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from typing import Optional
 
 import aiohttp
@@ -45,11 +47,12 @@ IMAGE_ACCEPT = "image/jpeg,image/png,image/webp"
 
 
 class CoverError(Exception):
-    """Falha ao buscar ou decodificar a capa; ``code`` está em ``rules.cover.REASONS`` (nunca a URL nem texto de fora)."""
+    """Falha ao buscar ou decodificar a capa; ``code`` está em ``rules.cover.REASONS`` (nunca a URL nem texto de fora).
+    ``status`` e ``retry_after`` (cru) só existem quando o servidor respondeu com outro status."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, status: Optional[int] = None, retry_after: Optional[str] = None) -> None:
         super().__init__(code)
-        self.code = code
+        self.code, self.status, self.retry_after = code, status, retry_after
 
 
 def cover_url(raw: object) -> Optional[yarl.URL]:
@@ -95,8 +98,9 @@ class CoverFetcher:
         max_bytes: int = COVER_MAX_BYTES,
         accept: str = IMAGE_ACCEPT,
         content_types: Optional[frozenset[str]] = None,
+        user_agent: Optional[str] = None,
     ) -> None:
-        self._hosts = hosts
+        self._hosts, self._user_agent = hosts, user_agent
         self._max_bytes, self._accept, self._content_types = max_bytes, accept, content_types
         self._resolve, self._public, self._resolve_timeout = resolve, public, resolve_timeout
         self._scheme, self._port = scheme, port
@@ -110,6 +114,16 @@ class CoverFetcher:
             raise CoverError("address") from error
 
     async def __call__(self, url: yarl.URL) -> bytes:
+        async with self._response(url) as response:
+            return await _read_body(response, self._max_bytes, self._content_types)
+
+    async def location(self, url: yarl.URL) -> Optional[str]:
+        """O ``Location`` cru de um redirecionamento (texto de fora: quem chama confere), ou ``None``. O corpo não é lido."""
+        async with self._response(url) as response:
+            return response.headers.get("Location") if 300 <= response.status < 400 else None
+
+    @asynccontextmanager
+    async def _response(self, url: yarl.URL) -> AsyncIterator[aiohttp.ClientResponse]:
         host = url.raw_host or ""
         if not host or not host_allowed(self._hosts, host):
             raise CoverError("host")
@@ -121,7 +135,7 @@ class CoverFetcher:
             resolver=PinnedResolver(host, addresses), use_dns_cache=False, limit=1, force_close=True
         )
         headers = {
-            "User-Agent": f"EmpireMuse/{image_version() or 'dev'}",
+            "User-Agent": self._user_agent or f"EmpireMuse/{image_version() or 'dev'}",
             "Accept-Encoding": "identity",
             "Accept": self._accept,
         }
@@ -134,7 +148,7 @@ class CoverFetcher:
             timeout=aiohttp.ClientTimeout(total=COVER_TOTAL_TIMEOUT_S, connect=COVER_CONNECT_TIMEOUT_S),
         ) as session:
             async with session.get(target, allow_redirects=False) as response:
-                return await _read_body(response, self._max_bytes, self._content_types)
+                yield response
 
 
 def _media_type(response: aiohttp.ClientResponse) -> str:
@@ -149,7 +163,7 @@ async def _read_body(
     if 300 <= response.status < 400:
         raise CoverError("redirect")
     if response.status != 200:
-        raise CoverError("status")
+        raise CoverError("status", status=response.status, retry_after=response.headers.get("Retry-After"))
     if response.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
         raise CoverError("encoding")
     if content_types is not None and _media_type(response) not in content_types:

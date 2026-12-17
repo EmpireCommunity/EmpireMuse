@@ -163,6 +163,13 @@ def reidratar(infos: list):
     return BotPool.process_track_cls(SimpleNamespace(), copy.deepcopy(infos))[0]
 
 
+@pytest.mark.regression
+def test_playlists_sem_link_com_nomes_diferentes_continuam_separadas():
+    nomes = ["Uma", "Outra", "Uma"]
+    faixas = reidratar([faixa_info(n) | {"playlist": {"name": nome, "url": ""}} for n, nome in enumerate(nomes)])
+    assert [f.playlist_name for f in faixas] == nomes and faixas[0].playlist is faixas[2].playlist
+
+
 FONTES = [
     "youtube",
     "soundcloud",

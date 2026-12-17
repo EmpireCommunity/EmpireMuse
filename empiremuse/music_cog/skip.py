@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 
+from typing import Optional
+
 import disnake
 from disnake.ext import commands
 
@@ -7,6 +9,7 @@ from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.utils.music.live_mark import is_live
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
 from empiremuse.i18n import localized
+from empiremuse.rules.skip_vote import Action, Listener, SongVotes, cast, drop, eligible_voters, recount, reopen, tally
 from empiremuse.utils.music.checks import (
     check_voice,
     has_player,
@@ -20,6 +23,7 @@ from empiremuse.utils.music.checks import (
 from empiremuse.utils.music.converters import md_link
 from empiremuse.utils.music.errors import (
     GenericError,
+    NoSource,
 )
 from empiremuse.utils.music.models import (
     LavalinkPlayer,
@@ -30,11 +34,72 @@ from empiremuse.utils.others import (
     queue_track_index,
     pool_command,
 )
+from empiremuse.utils.radio.jukebox_radio import voter_ok
 
 # O corpo da classe usa estes nomes, então eles precisam existir neste módulo.
 from empiremuse.music_cog.shared import (
     case_sensitive_args,
 )
+
+
+def call_listeners(player: LavalinkPlayer) -> Optional[list[Listener]]:
+    """As pessoas na call, pelo cache do bot que toca; ``None`` se ele está fora de uma call (caiu e vai voltar)."""
+    channel = getattr(getattr(player.guild.me, "voice", None), "channel", None)
+    if channel is None:
+        return None
+    return [Listener(m.id, deafened=not voter_ok(m, player)) for m in channel.members if not m.bot]
+
+
+def leave_repeat(player: LavalinkPlayer, track_id: str) -> bool:
+    """A música votada não se repete mais (nem pela repetição do player, nem pelas voltas dela). ``False`` se ela já não é a atual."""
+    track = player.current
+    if track is None or track.unique_id != track_id or player.is_closing:
+        return False
+    if player.loop == "current":
+        player.loop = False
+    track.info["extra"]["track_loops"] = 0
+    return True
+
+
+async def skip_by_vote(player: LavalinkPlayer, track_id: str, approved: Optional[SongVotes] = None) -> None:
+    """A votação passou: o efeito do ``/skip``, só se a música votada ainda é a atual.
+
+    Com o player ocupado (a música está terminando ou vai recomeçar depois de uma falha) só a repetição sai agora; os votos ficam, e
+    ``skip_vote_on_start`` refaz a conta se a mesma música começar de novo. ``approved`` é a votação que passou; se ela mudou desde então
+    (alguém saiu, a música recomeçou), vale a contagem de agora."""
+    changed = approved is not None and player.votes is not approved
+    if player.votes.track_id == track_id:
+        player.votes = reopen(player.votes)
+    if changed:
+        await recheck_votes(player)
+        return
+    if not leave_repeat(player, track_id) or player.locked:
+        return
+
+    player.votes = SongVotes()
+    player.set_command_log(emoji="⏭️", text=player.tr("legacy.skip.vote_passed"))
+
+    await player.track_end(ignore_track_loop=True)
+    player.ignore_np_once = True
+    await player.process_next()
+
+
+async def recheck_votes(player: LavalinkPlayer) -> None:
+    """Refaz a conta com quem está na call agora e pula a música votada se os votos que ficaram já bastam. Sem música atual (o player se
+    recupera de uma falha) só tira os votos de quem saiu."""
+    if not player.votes.ballots:
+        return
+
+    listeners = call_listeners(player)
+    if listeners is None:
+        return
+
+    track_id = player.votes.track_id if player.current is None else player.current.unique_id
+    eligible = eligible_voters(listeners)
+    player.votes = recount(player.votes, track_id, eligible)
+
+    if player.current is not None and not player.locked and tally(player.votes, Action.SKIP, eligible).passed:
+        await skip_by_vote(player, track_id)
 
 
 class SkipMixin:
@@ -362,31 +427,59 @@ class SkipMixin:
     async def voteskip(self, inter: disnake.ApplicationCommandInteraction):
         try:
             bot = inter.music_bot
-            guild = inter.music_guild
         except AttributeError:
             bot = inter.bot
-            guild = inter.guild
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
+        track = player.current
+        if track is None:
+            raise NoSource()  # a música acabou entre a checagem e aqui
 
-        embed = disnake.Embed()
+        tr = player.tr  # o idioma do servidor já carregado: nada espera o banco antes da resposta
 
-        if inter.author.id in player.votes:
-            raise GenericError(await guild_text(bot, guild, "legacy.skip.already_voted"))
+        listeners = call_listeners(player)
+        if listeners is None:
+            raise GenericError(tr("legacy.skip.reconnecting"))
 
-        embed.colour = self.bot.get_color(guild.me)
+        eligible = eligible_voters(listeners)
+        result = cast(player.votes, track.unique_id, Action.SKIP, inter.author.id, eligible)
+        player.votes = result.votes
 
-        txt = [
-            f"votou para pular a música atual (votos: {len(player.votes) + 1}/{self.bot.config['VOTE_SKIP_AMOUNT']}).",
-            f"{inter.author.mention} votou para pular a música atual (votos: {len(player.votes) + 1}/{self.bot.config['VOTE_SKIP_AMOUNT']}).",
-        ]
+        if result.over:
+            raise GenericError(tr("legacy.skip.vote_passed"))
+        if not result.allowed:
+            raise GenericError(tr("jukebox.radio.vote.not_eligible"))
+        if result.repeated and not result.passed:
+            raise GenericError(tr("legacy.skip.already_voted"))
+        if result.passed:
+            leave_repeat(player, track.unique_id)  # já decidido: se a música acabar durante a resposta, ela não volta
 
-        if len(player.votes) < self.bot.config.get("VOTE_SKIP_AMOUNT", 3):
-            embed.description = txt
-            player.votes.add(inter.author.id)
+        try:
+            count = {"votes": result.given, "needed": result.needed}
+            txt = [
+                tr("legacy.skip.voted_log", **count),
+                tr("legacy.skip.voted", user=inter.author.mention, **count),
+            ]
             await self.interaction_message(inter, txt, emoji="✋")
+        finally:
+            if result.passed:  # o voto já contou: uma resposta que falhou não segura a música
+                await skip_by_vote(player, track.unique_id, result.votes)
+
+    @commands.Cog.listener("on_voice_state_update")
+    async def skip_vote_recount(self, member: disnake.Member, before: disnake.VoiceState, after: disnake.VoiceState):
+        """Entrar, sair, ensurdecer e voltar a ouvir mudam quem vota e quantos votos bastam."""
+        if (before.channel, before.deaf, before.self_deaf) == (after.channel, after.deaf, after.self_deaf):
             return
 
-        await self.interaction_message(inter, txt, emoji="✋")
-        await player.track_end()
-        await player.process_next()
+        player = self.bot.music.players.get(member.guild.id)
+        if player is None:
+            return
+        if before.channel != after.channel or after.deaf or after.self_deaf:
+            # vale também com o bot fora da call, quando não há como recontar
+            player.votes = drop(player.votes, member.id)
+        await recheck_votes(player)
+
+    @commands.Cog.listener("on_wavelink_track_start")
+    async def skip_vote_on_start(self, player: LavalinkPlayer):
+        """A mesma música recomeçou depois de uma falha: os votos podem ter bastado enquanto nada podia ser pulado. Outra zera a conta."""
+        await recheck_votes(player)

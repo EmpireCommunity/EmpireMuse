@@ -156,7 +156,7 @@ async def _pr_playlist(self, req):
         embed.set_thumbnail(url=tracks.tracks[0].thumb)
         embed.set_author(
             name="⠂" + fix_characters(tracks.tracks[0].playlist_name, 35),
-            url=message.content,
+            url=tracks.url or None,
             icon_url=music_source_image(tracks.tracks[0].info["sourceName"]),
         )
 

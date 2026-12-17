@@ -11,6 +11,7 @@ from typing import Union, TYPE_CHECKING
 import disnake
 from rapidfuzz import fuzz
 
+from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.converters import fix_characters, md_link
 from empiremuse.utils.music.live_mark import is_live
@@ -79,6 +80,7 @@ async def go_idle(self) -> None:
     self.idle_start_timestamp = int(now.timestamp())
     self.idle_endtime = now + datetime.timedelta(seconds=self.bot.config["IDLE_TIMEOUT"])
     self.last_track = None
+    self.votes = SongVotes()
     self.idle_task = self.bot.loop.create_task(self.idling_mode())
     self.bot.dispatch("player_queue_end", player=self)
 

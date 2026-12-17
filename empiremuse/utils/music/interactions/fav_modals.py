@@ -25,11 +25,12 @@ from empiremuse.rules.limits import (
     PLAYLIST_PASTE_MAX,
 )
 from empiremuse.rules.playlists import ParsedFile, check_attachment, check_paste, parse_file
+from empiremuse.rules.spotify_links import USER, parse_link
 from empiremuse.rules.text import clean_import_name
 from empiremuse.rules.urls import check_url, clean_url
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.audio_sources.deezer import deezer_regex
-from empiremuse.utils.music.audio_sources.spotify import spotify_regex_w_user
+from empiremuse.utils.music.audio_sources.spotify_profile import MESSAGE_KEYS, Status, profile_reader
 from empiremuse.utils.music.converters import fix_characters, md_link
 from empiremuse.utils.music.errors import GenericError, error_code_text, log_unexpected_error
 from empiremuse.utils.music.user_limits import quota_for
@@ -55,7 +56,6 @@ from empiremuse.utils.music.interactions.favorites_texts import (
     _profile_source,
     _retry_text,
     _save_error_text,
-    _spotify_profile,
     _url_error_text,
     _wait_text,
 )
@@ -542,9 +542,8 @@ class FavModalAdd(disnake.ui.Modal):
             )
             return None
 
-        url_type, user_id = spotify_regex_w_user.match(url).groups()
-
-        if url_type != "user":
+        link = parse_link(url)
+        if link is None or link.kind != USER:
             await inter.edit_original_message(
                 embed=disnake.Embed(
                     description=tr("fav.itg.spotify.profile_link", value=_echo(url)),
@@ -554,23 +553,22 @@ class FavModalAdd(disnake.ui.Modal):
             return None
 
         try:
-            result = await self.view.bot.spotify.get_user_info(user_id)
-            profile = _spotify_profile(result, user_id, url) if result else None
-        except Exception as e:  # inclui resposta que não é um dict: mensagem genérica, o detalhe só vai para o log
+            profile = await profile_reader(self.view.bot.config["COVER_HOSTS"]).read(link.id, inter.author.id)
+        except Exception as e:  # falha do Spotify não chega aqui (é ``unavailable``); o detalhe só vai para o log
             code = log_unexpected_error(logger, e, "integration: profile lookup (spotify)")
             await self._profile_error(inter, code)
             return None
 
-        if not profile:
+        if profile.status is not Status.LISTED:
             await inter.edit_original_message(
                 embed=disnake.Embed(
-                    description=tr("fav.itg.no_public_playlists"),
+                    description=tr(MESSAGE_KEYS[profile.status]),
                     color=self.view.bot.get_color(),
                 )
             )
             return None
 
-        return profile
+        return {"title": f"[SP]: {profile.name[:90]}", "url": link.url, "avatar": profile.avatar}
 
     async def _lookup_deezer(self, inter: disnake.ModalInteraction, url: str) -> Optional[dict]:
         tr = self.view.tr

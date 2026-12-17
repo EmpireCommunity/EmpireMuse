@@ -3,7 +3,7 @@
 Depois da correção do ``0`` do ``config.json`` (``test_f3_6_config_zero``), ``0`` e negativos chegam às chaves como o
 operador escreveu. Para estas cinco, esse valor não tem significado válido e é perigoso:
 
-* ``VOTE_SKIP_AMOUNT``: com 0 o primeiro voto já pula a música (anula a proteção do voteskip);
+* ``VOTE_SKIP_AMOUNT``: é o teto de votos das votações de rádio da Jukebox, e um teto de 0 ou negativo não quer dizer nada;
 * ``HINT_RATE``: com 0 ``random.choice([])`` levanta ``IndexError`` a cada atualização do player;
 * ``DBCACHE_SIZE`` e ``PLAYLIST_CACHE_SIZE``: ``TTLCache(maxsize=0)`` levanta ``ValueError`` na primeira gravação;
 * ``MONGO_TIMEOUT``: 0 vira ``connectTimeoutMS=0`` (conexão sem timeout) e negativo é recusado pelo driver.

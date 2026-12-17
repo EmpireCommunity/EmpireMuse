@@ -268,12 +268,14 @@ class PlayMenusMixin:
                 )
 
         elif query.startswith(">> [📑 Músicas recentes 📑] <<"):
-            if not user_data["last_tracks"]:
+            # a posição é a do documento (``> lst: N``); um item sem link não tem como ser tocado
+            recent = [(i, d) for i, d in enumerate(user_data["last_tracks"]) if d.get("url")]
+            if not recent:
                 raise GenericError(await guild_text(bot, guild, "legacy.menu.no_history"))
 
             query = ""
             menu = "latest"
-            for i, d in enumerate(user_data["last_tracks"]):
+            for i, d in recent:
                 emoji, platform = music_source_emoji_url(d["url"], self.bot)
                 fav_opts.append(
                     {

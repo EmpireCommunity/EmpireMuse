@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from empiremuse.utils.music.interactions import fav_modals
 from tests.support.modais import ModalBot, adicionar_integracao, trocar_process_idle_embed
 
 pytestmark = pytest.mark.regression
@@ -52,11 +53,12 @@ def explode(segredo, tipo=RuntimeError):
 
 class TestConsultaDeIntegracoes:
     @pytest.mark.asyncio
-    async def test_spotify_com_erro(self, caplog):
+    async def test_spotify_com_erro(self, caplog, monkeypatch):
         caplog.set_level(logging.DEBUG)
         segredo = novo_segredo()
         bot = ModalBot()
-        bot.spotify = SimpleNamespace(get_user_info=explode(segredo)[0])
+        bot.spotify = object()
+        monkeypatch.setattr(fav_modals, "profile_reader", lambda hosts: SimpleNamespace(read=explode(segredo)[0]))
         inter = await adicionar_integracao(bot, url="https://open.spotify.com/user/abc123")
         assert_generica(inter.texto, segredo)
         assert bot.salvos_usuario == []
