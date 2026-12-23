@@ -7,14 +7,15 @@ vulnerabilidade de forma privada e quais cuidados quem hospeda o bot deve tomar.
 
 ## Versões suportadas
 
-O projeto ainda não publica versões numeradas. Só a branch `main` recebe correções de segurança.
+As correções de segurança entram na branch `main` e saem na versão estável seguinte. Versões anteriores
+não recebem correção à parte: atualize para a mais nova.
 
-| Versão                                   | Suporte de segurança |
-| ---------------------------------------- | -------------------- |
-| `main` (último commit)                   | ✅ Sim               |
-| Commits antigos, forks e outras branches | ❌ Não               |
-
-Quando houver versões numeradas, esta tabela passará a listar as que recebem suporte.
+| Versão                                          | Suporte de segurança |
+| ----------------------------------------------- | -------------------- |
+| Última versão estável publicada                 | ✅ Sim               |
+| `main` (último commit)                          | ✅ Sim               |
+| Versões anteriores e versões de teste (`-rc.N`) | ❌ Não               |
+| Commits antigos, forks e outras branches        | ❌ Não               |
 
 ## Como relatar uma vulnerabilidade
 
