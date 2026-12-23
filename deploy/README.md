@@ -21,6 +21,22 @@ Qual arquivo usar para cada tipo de implantação. Os guias em [`docs/guides/`](
 
 O `/update` só funciona com o proxy e um único `docker-compose.yml` na pasta do projeto, com a linha da imagem do bot fixa (`    image: empirecommunity/empiremuse:X.Y.Z@sha256:…`). O `docker-compose.yml` base não atende (a imagem vem de `${EMPIREMUSE_IMAGE:-…}`) e não há complemento por `-f` nem `include:`. Quem quer o `/update` parte de [`docker-compose.hostinger.yml`](docker-compose.hostinger.yml) ou [`docker-compose.hostinger-sem-traefik.yml`](docker-compose.hostinger-sem-traefik.yml) e segue [`auto-update.md`](../docs/guides/auto-update.md).
 
+## Painel externo, player e Activity (opcional)
+
+Tudo vem desligado. Nos dois compose da Hostinger, ligue assim:
+
+1. No `.env`, preencha `EXTERNAL_PANEL_URL` (https), `EXTERNAL_PANEL_API_SECRET` e `EXTERNAL_PANEL_SIGNING_SECRET` (duas chaves diferentes: `python -c "import secrets; print(secrets.token_hex(32))"` para cada uma), `EXTERNAL_PANEL_API_PORT=6100`, `EXTERNAL_PANEL_API_BIND=172.21.0.2` e `EXTERNAL_PANEL_API_CIDRS=172.21.0.3/32` (só o IP do painel). `PANEL_OAUTH_CLIENT_SECRET` também é obrigatória. Com qualquer uma errada ou faltando, nem a API nem o painel do bot sobem (o bot segue tocando).
+2. No compose, descomente a rede `bot-panel` (no serviço `bot` e no fim do arquivo) e ponha o painel nela com o IP fixo `172.21.0.3`, `BOT_API_URL=http://172.21.0.2:6100` e `BOT_API_SECRET` igual a `EXTERNAL_PANEL_API_SECRET`. Se o painel tem um compose próprio, declare nele a rede `<projeto>_bot-panel` com `external: true` (`<projeto>` é o `name:` do compose do bot; nestes dois, `empiremuse_bot-panel`). Quem cria a rede é o compose do bot: rode `up -d` do bot primeiro e depois o do painel. Nunca publique a porta 6100. Com o filtro de saída ligado, essa rede também precisa de um `mac_address` ([`COMPOSE.md`](egress-filter/COMPOSE.md)).
+3. No proxy, mande `/ws`, `/painel` e `/painel/` ao bot e o resto do domínio ao painel. No Traefik, a regra do bot vira ``Host(`seu-dominio`) && (Path(`/ws`) || Path(`/painel`) || PathPrefix(`/painel/`))``, com prioridade maior que a do painel. Com o painel também na rede `proxy`, ponha em `PANEL_TRUSTED_PROXY_CIDRS` só o IP do Traefik (`/32`), não a rede inteira: senão qualquer container dela pode forjar o IP do visitante no bot. Se o seu `.env` já tinha a rede inteira, troque: ela ainda é aceita, sem aviso. Se o Traefik for recriado ou o servidor reiniciar, confira o IP.
+4. No portal do Discord, cadastre o redirect `<EXTERNAL_PANEL_URL>/auth/callback` (e `<EXTERNAL_PANEL_URL>/auth/connections/callback` para `LINKED_ACCOUNTS`).
+5. Ligue o que quiser com `true`: `USER_PLAYLISTS`, `LINKED_ACCOUNTS`, `PLAYER_DISCOVER` e `GROUP_TASTE` (dados pessoais: só com a sua Política de Privacidade dizendo isso) e `ACTIVITY_ENABLED`, com os servidores do `/player` em `ACTIVITY_COMMAND_GUILDS` (a Activity ainda precisa do passo 6). O [`.example.env`](../.example.env) explica cada uma.
+6. `ACTIVITY_ENABLED` sozinha não abre a Activity. Faltam três partes:
+   - **No painel:** `ACTIVITY_PUBLIC_URL` (a origem `https://…` de um segundo host, diferente do host do painel) e, do aplicativo do bot principal no Discord, `ACTIVITY_APPLICATION_ID` (o id) e `ACTIVITY_PUBLIC_KEY` (a chave pública, 64 dígitos hexadecimais). Nenhuma das três é segredo.
+   - **No proxy:** esse segundo host inteiro aponta para o painel, sem as rotas do bot do passo 3.
+   - **No portal do Discord:** no aplicativo do bot principal, ligue a Activity e, em **URL Mappings**, mapeie `/` para esse host (só o host, sem `https://`).
+
+No Pterodactyl, as mesmas variáveis estão na aba **Startup** e exigem também `RUN_RPC_SERVER=true` (lá ele vem `false`; sem ele o bot sobe, mas a API não), mas o painel precisa alcançar a API por uma rede privada; esse arranjo não foi testado. O `docker-compose.yml` base lê tudo do `.env`.
+
 ## Retenção de logs (183 dias)
 
 Na instância hospedada (VPS com Docker Manager e Traefik compartilhado), o **`logrotate` é pré-requisito padrão do host** (instalação, o arquivo `host/logrotate-traefik-access` e a verificação estão no runbook). Quem hospeda por conta própria sem essa pilha **não precisa** dele.

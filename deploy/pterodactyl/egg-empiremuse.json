@@ -885,6 +885,24 @@
             "rules": "required|integer"
         },
         {
+            "name": "Sessões do painel sobrevivem ao reinício",
+            "description": "Guarda as sessões no banco. Só vale com um segredo fixo (PANEL_COOKIE_SECRET ou EXTERNAL_PANEL_SIGNING_SECRET). false desliga e apaga as guardadas no próximo início.",
+            "env_variable": "PANEL_SESSION_PERSIST",
+            "default_value": "true",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|in:true,false"
+        },
+        {
+            "name": "Época das sessões do painel",
+            "description": "Subir o número desloga todo mundo no próximo início. Nunca o diminua: uma sessão já encerrada pode voltar a valer. Restaurou um backup do banco? Suba antes de ligar o bot.",
+            "env_variable": "PANEL_SESSION_EPOCH",
+            "default_value": "1",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:1|max:1000000"
+        },
+        {
             "name": "Confiar em proxy reverso no painel web",
             "description": "Interpretar cabeçalhos X-Forwarded-* de proxies reversos para obter IP real.",
             "env_variable": "PANEL_TRUST_PROXY",
@@ -910,6 +928,159 @@
             "user_viewable": true,
             "user_editable": true,
             "rules": "required|in:true,false"
+        },
+        {
+            "name": "URL do painel externo",
+            "description": "URL pública https do painel externo. Preencher qualquer EXTERNAL_PANEL_* liga o modo externo e exige todas as obrigatórias, além de RUN_RPC_SERVER=true (sem ele o bot sobe, mas a API não); vazias, vale o painel do bot.",
+            "env_variable": "EXTERNAL_PANEL_URL",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
+        },
+        {
+            "name": "Chave de serviço do painel externo",
+            "description": "Chave que o painel externo envia ao bot: mínimo de 32 caracteres, diferente dos outros segredos.",
+            "env_variable": "EXTERNAL_PANEL_API_SECRET",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
+        },
+        {
+            "name": "Chave de assinatura do painel externo",
+            "description": "Chave das confirmações e das sessões gravadas: mínimo de 32 caracteres, diferente da chave de serviço.",
+            "env_variable": "EXTERNAL_PANEL_SIGNING_SECRET",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
+        },
+        {
+            "name": "Chave de serviço anterior (rotação)",
+            "description": "Só durante a troca da chave de serviço; ignorada sem a data de validade.",
+            "env_variable": "EXTERNAL_PANEL_API_SECRET_PREVIOUS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
+        },
+        {
+            "name": "Validade da chave anterior",
+            "description": "Data (AAAA-MM-DD, no máximo 7 dias à frente) até a qual a chave anterior vale.",
+            "env_variable": "EXTERNAL_PANEL_API_PREVIOUS_UNTIL",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
+        },
+        {
+            "name": "Porta da API do painel externo",
+            "description": "Porta interna da API, diferente da porta do bot. Nunca a exponha na internet.",
+            "env_variable": "EXTERNAL_PANEL_API_PORT",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
+        },
+        {
+            "name": "Endereço da API do painel externo",
+            "description": "IP em que a API escuta, numa rede só do bot e do painel.",
+            "env_variable": "EXTERNAL_PANEL_API_BIND",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
+        },
+        {
+            "name": "Redes aceitas pela API do painel externo",
+            "description": "Só o IP do painel, com /32. Obrigatória fora do loopback; conexões de outros endereços são fechadas.",
+            "env_variable": "EXTERNAL_PANEL_API_CIDRS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
+        },
+        {
+            "name": "Playlists de cada pessoa",
+            "description": "Playlists pessoais no player do painel externo. São dados pessoais: ligue só com a sua Política de Privacidade dizendo isso.",
+            "env_variable": "USER_PLAYLISTS",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|in:true,false"
+        },
+        {
+            "name": "Limite de playlists por pessoa",
+            "description": "Quantas playlists cada pessoa pode ter (1 a 100).",
+            "env_variable": "MAX_USER_PLAYLISTS",
+            "default_value": "25",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer"
+        },
+        {
+            "name": "Limite de músicas por playlist",
+            "description": "Quantas músicas cabem em cada playlist pessoal (1 a 500).",
+            "env_variable": "MAX_PLAYLIST_ITEMS",
+            "default_value": "200",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer"
+        },
+        {
+            "name": "Contas do YouTube e do Spotify",
+            "description": "Contas ligadas no painel externo. São dados pessoais: ligue só com a sua Política de Privacidade dizendo isso.",
+            "env_variable": "LINKED_ACCOUNTS",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|in:true,false"
+        },
+        {
+            "name": "Descobrir no player",
+            "description": "Mais tocadas, parada, mixes e parecidas no painel externo. Conta as músicas tocadas: ligue só com a sua Política de Privacidade dizendo isso.",
+            "env_variable": "PLAYER_DISCOVER",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|in:true,false"
+        },
+        {
+            "name": "Gosto da call no autoplay",
+            "description": "A próxima música parte também do que cada pessoa da call pediu. Ligue só com a sua Política de Privacidade dizendo isso.",
+            "env_variable": "GROUP_TASTE",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|in:true,false"
+        },
+        {
+            "name": "Activity do Discord",
+            "description": "O player dentro do Discord. Precisa do painel externo com a Activity ligada nele.",
+            "env_variable": "ACTIVITY_ENABLED",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|in:true,false"
+        },
+        {
+            "name": "Servidores com o comando /player",
+            "description": "IDs separados por vírgula, ou all para todos. Vazio: em nenhum.",
+            "env_variable": "ACTIVITY_COMMAND_GUILDS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
+        },
+        {
+            "name": "Porta fixa das rádios ao vivo",
+            "description": "Porta local (1024 a 65535) do relay das rádios. Vazio: sorteada.",
+            "env_variable": "RADIO_RELAY_PORT",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
         },
         {
             "name": "Intervalo entre faixas do YouTube",

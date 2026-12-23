@@ -47,6 +47,9 @@ services:
       PANEL_OAUTH_CLIENT_SECRET: ${PANEL_OAUTH_CLIENT_SECRET:-}
       PANEL_COOKIE_SECRET: ${PANEL_COOKIE_SECRET:-}
       RPC_SERVER_SECRET: ${RPC_SERVER_SECRET:-}
+      EXTERNAL_PANEL_API_SECRET: ${EXTERNAL_PANEL_API_SECRET:-}
+      EXTERNAL_PANEL_SIGNING_SECRET: ${EXTERNAL_PANEL_SIGNING_SECRET:-}
+      EXTERNAL_PANEL_API_SECRET_PREVIOUS: ${EXTERNAL_PANEL_API_SECRET_PREVIOUS:-}
       YOUTUBE_OAUTH_REFRESH_TOKEN: ${YOUTUBE_OAUTH_REFRESH_TOKEN:-}
       BOT_ADD_REMOVE_LOG: ${BOT_ADD_REMOVE_LOG:-}
       ERROR_REPORT_WEBHOOK: ${ERROR_REPORT_WEBHOOK:-}
@@ -135,10 +138,27 @@ services:
       PANEL_BASE_URL: "https://muse.empirecommunity.org"
       PANEL_SESSION_TTL_HOURS: "12"
       PANEL_SESSION_IDLE_MINUTES: "60"
+      PANEL_SESSION_PERSIST: ${PANEL_SESSION_PERSIST:-true}
+      PANEL_SESSION_EPOCH: ${PANEL_SESSION_EPOCH:-1}
       PANEL_TRUST_PROXY: "true"
-      # Rede do Traefik (a externa "proxy"), no .env do projeto; sem ela o compose não sobe.
-      PANEL_TRUSTED_PROXY_CIDRS: "${PANEL_TRUSTED_PROXY_CIDRS:?informe no .env a rede do Traefik}"
+      # IP do Traefik na rede externa "proxy", com /32, no .env do projeto; sem ele o compose não sobe.
+      PANEL_TRUSTED_PROXY_CIDRS: "${PANEL_TRUSTED_PROXY_CIDRS:?informe no .env o IP do Traefik com /32}"
       PANEL_INSECURE_COOKIES: "false"
+      # Painel externo, player e Activity: desligados por padrão; ligue no .env (deploy/README.md, "Painel externo, player e Activity").
+      EXTERNAL_PANEL_URL: ${EXTERNAL_PANEL_URL:-}
+      EXTERNAL_PANEL_API_PREVIOUS_UNTIL: ${EXTERNAL_PANEL_API_PREVIOUS_UNTIL:-}
+      EXTERNAL_PANEL_API_PORT: ${EXTERNAL_PANEL_API_PORT:-}
+      EXTERNAL_PANEL_API_BIND: ${EXTERNAL_PANEL_API_BIND:-}
+      EXTERNAL_PANEL_API_CIDRS: ${EXTERNAL_PANEL_API_CIDRS:-}
+      USER_PLAYLISTS: ${USER_PLAYLISTS:-false}
+      MAX_USER_PLAYLISTS: ${MAX_USER_PLAYLISTS:-25}
+      MAX_PLAYLIST_ITEMS: ${MAX_PLAYLIST_ITEMS:-200}
+      LINKED_ACCOUNTS: ${LINKED_ACCOUNTS:-false}
+      PLAYER_DISCOVER: ${PLAYER_DISCOVER:-false}
+      GROUP_TASTE: ${GROUP_TASTE:-false}
+      ACTIVITY_ENABLED: ${ACTIVITY_ENABLED:-false}
+      ACTIVITY_COMMAND_GUILDS: ${ACTIVITY_COMMAND_GUILDS:-}
+      RADIO_RELAY_PORT: ${RADIO_RELAY_PORT:-}
       YOUTUBE_TRACK_COOLDOWN: "20"
       RUN_LOCAL_LAVALINK: "true"
       CONNECT_LOCAL_LAVALINK: "true"
@@ -177,6 +197,9 @@ services:
         # mac_address: "02:45:4d:00:00:02"
       default:
         # mac_address: "02:45:4d:00:00:01"
+      # Painel externo em outro container (opcional): descomente aqui e a rede bot-panel no fim do arquivo.
+      # bot-panel:
+      #   ipv4_address: 172.21.0.2
     labels:
       - traefik.enable=true
       - traefik.docker.network=proxy
@@ -245,3 +268,9 @@ volumes:
 networks:
   proxy:
     external: true
+  # Rede só do bot e do painel externo (opcional). Troque a sub-rede se ela já estiver em uso no host.
+  # bot-panel:
+  #   internal: true
+  #   ipam:
+  #     config:
+  #       - subnet: 172.21.0.0/24
