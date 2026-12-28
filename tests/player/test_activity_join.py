@@ -286,3 +286,45 @@ async def test_the_queue_of_another_call_is_not_brought_along(world):
     world.player.queue.append(song("de-outra-call", 2))
     await open_player(world)
     assert not world.player.done and len(world.player.queue) == 1
+
+
+@pytest.mark.regression
+async def test_the_real_player_enters_the_call_and_waits_idle(world, monkeypatch):
+    """Com o ``LavalinkPlayer`` de verdade, que não tem ``radio_id``: o dublê o tinha, e toda entrada quebrava no bot no ar."""
+    from empiremuse.utils.music.models import LavalinkPlayer
+
+    real_creation(world)
+    bot, guild, loop = world.bot, world.guild, asyncio.get_running_loop()
+    monkeypatch.undo()  # o ``go_idle`` de verdade
+    monkeypatch.setattr(disnake, "VoiceChannel", type(world.channel))
+    guild.voice_client = None
+    bot.loop, bot.dispatch, bot.spotify, bot.intents = loop, Mock(), None, disnake.Intents.default()
+    bot.config = {
+        **getattr(bot, "config", {}),
+        "HINT_RATE": 9,
+        "LASTFM_KEY": "",
+        "LASTFM_SECRET": "",
+        "IDLE_TIMEOUT": 180,
+    }
+    world.pool.default_skin = world.pool.default_static_skin = "padrao"
+    world.pool.player_skins = world.pool.player_static_skins = {"padrao": Mock()}
+    bot.player_skins = bot.player_static_skins = world.pool.player_skins
+    bot.get_channel = lambda _id: world.channel
+    node, made = NS(identifier="LOCAL", info={"sourceManagers": []}, players={}), []
+
+    def get_player(guild_id, *, cls, node_id, **kwargs):
+        player = bot.music.players[guild_id] = cls(bot, guild_id, node, **kwargs)
+        made.append(player)
+        return player
+
+    async def enter(**_kwargs):
+        guild.me.voice = NS(channel=world.channel, mute=False, suppress=False)
+
+    bot.music.get_player = get_player
+    world.channel.connect = AsyncMock(side_effect=enter)
+    monkeypatch.setattr(LavalinkPlayer, "idling_mode", AsyncMock())
+    monkeypatch.setattr(LavalinkPlayer, "hook_events", AsyncMock())
+    await open_player(world)
+    (player,) = made
+    assert guild.me.voice is not None and player.channel_id == 50
+    assert player.idle_endtime is not None and not player.is_closing

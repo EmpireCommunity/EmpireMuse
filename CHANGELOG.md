@@ -8,6 +8,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ## [Unreleased]
 
 ### Corrigido
+- Activity (T-1240): a entrada na call e a remoção de um player recusado quebravam com o player de verdade, que não tem o atributo da rádio 24 h.
 - Activity (T-1240): o bot entra na call mesmo com uma rádio 24 h ou outro bot tocando em outra call do servidor, e também quando a pessoa abre a Activity antes de entrar na call. Quem para o player ou tira o bot é respeitado até uma nova abertura ou entrada em call. Cada recusa vai ao log com o motivo.
 - Retomada: um player cuja música falhou ao voltar depois de um reinício não fica mais marcado como "retomando" para sempre.
 - Capas (T-1240): uma música do Spotify que veio de uma playlist aparece no player e na Activity com a capa dela, e não mais com a da playlist, também nas playlists salvas, nas favoritas, nas mais tocadas e nas filas de antes. A mensagem do player no Discord usa a mesma capa e, se ela não for achada, segue com a imagem da playlist.

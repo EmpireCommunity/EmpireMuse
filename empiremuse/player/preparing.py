@@ -31,7 +31,7 @@ def is_idle(player: Any) -> bool:
         and not (player.is_closing or player.locked or player.keep_connected)
         and player.radio_mode is None
         and player.station is None
-        and player.radio_id is None
+        and getattr(player, "radio_id", None) is None  # só o player da rádio 24 h tem o atributo
     )
 
 
