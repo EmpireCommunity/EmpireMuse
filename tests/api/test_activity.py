@@ -8,6 +8,7 @@ from unittest.mock import patch
 import disnake
 import pytest
 
+from empiremuse.api.activity_instances import RECHECK_AFTER_S
 from empiremuse.api.errors import ApiError
 from empiremuse.api.limits import (
     ACTIVITY_EXCHANGES,
@@ -78,6 +79,19 @@ class OpeningTest(ActivityCase):
             self.oauth.identities[CODE] = USER
             assert self.open(instance_id="i-outra").code == 201
             assert entered.call_count == 3
+
+    def test_quem_saiu_da_instancia_e_voltou_abre_de_novo(self):
+        with patch.object(self.pool.player_control, "open_activity") as entered:
+            assert self.open().code == 201
+            self.discord.people[INSTANCE] = ["42"]  # outra pessoa segura a instância aberta
+            self.advance(RECHECK_AFTER_S)
+            self.io_loop.run_sync(self.ctx.activity.recheck_due)
+            self.discord.people[INSTANCE] = [USER["id"]]
+            self.advance(RECHECK_AFTER_S)
+            self.oauth.identities[CODE] = USER
+            assert self.open().code == 201
+
+        assert entered.call_count == 2
 
     async def wait_for_join(self):
         await asyncio.gather(*self.world.service._tasks)

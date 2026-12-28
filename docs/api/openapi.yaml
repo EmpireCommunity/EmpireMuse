@@ -3459,7 +3459,7 @@ paths:
       description: |
         Só existe com `player-server-playlists` em `/meta.features`. Aceita a sessão do painel e a da Activity.
 
-        As playlists da Jukebox, na ordem do servidor: o da Activity ou, no painel, o da call em que os gateways veem a pessoa. No painel fora de uma call a lista vem vazia. O link nunca sai do bot, e as que só servem de fonte de rádio também não.
+        As playlists da Jukebox, na ordem do servidor: o da Activity ou, no painel, o da call em que os gateways veem a pessoa. No painel fora de uma call a lista vem vazia. O link nunca sai nesta API, e as que só servem de fonte de rádio também não.
 
         Limite: 30 por minuto por pessoa.
       security:
@@ -3501,7 +3501,7 @@ paths:
 
         Responde como `POST /player/resolve`, com as mesmas recusas, vagas e limite (os dois gastam o mesmo), mas nunca `choice_required`: um vídeo gravado dentro de uma playlist abre a playlist. Para tocar ou pôr na fila, use os `ref` nas rotas de sempre.
 
-        Um `id` que não existe, o de outro servidor e o de quem saiu da call são o mesmo `404`. Um link que o player não aceita é `url_refused`, sem o link.
+        Um `id` que não existe e o de outro servidor são o mesmo `404`. Quem está fora de uma call recebe `404` no painel, que não tem outro servidor para olhar, e `409 not_in_voice` na Activity. Um link que o player não aceita é `url_refused`, sem o link.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -7732,11 +7732,11 @@ components:
         can_queue: {$ref: "#/components/schemas/PlayerCanQueue"}
         queue_refusal: {$ref: "#/components/schemas/PlayerQueueRefusal"}
     PlayerCanQueue:
-      description: "`POST /player/queue` traria o bot para a call da pessoa agora? É uma prévia para a tela; quem decide é o pedido. No `/player/stream` não vem com `session_ended`, e o `detached` é mandado de novo quando muda (conferido a cada 3 segundos)."
+      description: "`POST /player/queue` traria o bot para a call da pessoa agora? É uma prévia para a tela; quem decide é o pedido, que ainda confere a configuração do servidor, o canal de texto e o nó de áudio. No `/player/stream` não vem com `session_ended`, e o `detached` é mandado de novo quando muda (conferido a cada 3 segundos)."
       type: boolean
     PlayerQueueRefusal:
       description: "Por que `can_queue` é `false`: o código que o pedido receberia. `null` quando ele é `true`."
-      enum: [null, not_in_voice, other_call, ambiguous_call, no_player, no_free_bot, bot_unavailable]
+      enum: [null, not_in_voice, other_call, ambiguous_call, no_player, no_free_bot, no_voice_permission, call_full, other_bot, bot_unavailable]
     PlayerState:
       oneOf:
         - $ref: "#/components/schemas/PlayerSnapshot"

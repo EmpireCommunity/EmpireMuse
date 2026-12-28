@@ -55,6 +55,7 @@ ACTIVITY_SESSIONS_PER_USER = 3
 ACTIVITY_SESSIONS_TOTAL = 2_000
 ACTIVITY_IDLE_SECONDS = 60 * 60
 ACTIVITY_TTL_SECONDS = 4 * 60 * 60
+ACTIVITY_OPENINGS = 10 * ACTIVITY_SESSIONS_TOTAL
 ACTIVITY_OPENING_SECONDS = 24 * 60 * 60  # por quanto tempo uma sessão nova na mesma instância é só a renovação
 ACTIVITY_UNCONFIRMED_SECONDS = 10 * 60  # com o Discord fora, a sessão da Activity vive isto desde a última conferência
 
@@ -577,8 +578,9 @@ class ActivitySessionStore:
     def __init__(self, clock: Clock = time.time) -> None:
         self._clock = clock
         self._sessions: OrderedDict[str, Session] = OrderedDict()  # chave: SHA-256 do token
+        # shortcut: acima do teto sai a abertura há mais tempo sem renovar, e a próxima renovação dela traria o bot; guardar no banco se um dia chegar perto
         self._openings: TTLCache[tuple[str, str], bool] = TTLCache(
-            ACTIVITY_SESSIONS_TOTAL, ACTIVITY_OPENING_SECONDS, timer=clock
+            ACTIVITY_OPENINGS, ACTIVITY_OPENING_SECONDS, timer=clock
         )
 
     def first_opening(self, user_id: str, instance_id: str) -> bool:
@@ -587,6 +589,10 @@ class ActivitySessionStore:
         first = key not in self._openings
         self._openings[key] = True
         return first
+
+    def left_instance(self, user_id: str, instance_id: str) -> None:
+        """O Discord disse que a pessoa saiu: se voltar à mesma instância, é uma nova abertura."""
+        self._openings.pop((user_id, instance_id), None)
 
     def create(self, user: PanelUser, place: ActivityPlace, key_fingerprint: str) -> str:
         """Devolve o token (mostrado uma única vez). Acima de um limite sai a sessão mais antiga."""

@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from empiremuse import wavelink
+from empiremuse.player.bring import join_refusal
 from empiremuse.player.call import Call, look, resolve_call, voice_channel, voice_guild
 from empiremuse.player.refs import REFS_PER_USER, RefStore
 from empiremuse.player.results import Actor, Refused
@@ -160,7 +161,15 @@ class PlayerSearch:
     def queueing(self, actor: Actor) -> dict[str, Any]:
         """Para quem não vê um player: pôr uma música na fila traria o bot agora? É uma prévia; quem decide é o ``enqueue``."""
         call = resolve_call(self._pool, actor.user_id, actor.guild_id)
-        found = self._spot(actor) if isinstance(call, str) else look(call, actor.user_id)
+        found: Any = self._spot(actor) if isinstance(call, str) else look(call, actor.user_id)
+        if isinstance(found, Spot):  # o que depende da configuração do servidor, que exige esperar, só o pedido confere
+            guild = found.bot.get_guild(found.guild_id)
+            voice = voice_channel(found.bot, found.guild_id, actor.user_id)
+            found = (
+                join_refusal(found.bot, guild, voice, {"check_other_bots_in_vc": False})
+                if voice is not None
+                else Refused("no_free_bot")
+            )
         refusal = found.code if isinstance(found, Refused) else found if isinstance(found, str) else None
         return {"can_queue": refusal is None, "queue_refusal": refusal}
 

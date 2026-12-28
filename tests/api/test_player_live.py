@@ -485,6 +485,17 @@ async def test_the_player_that_ends_detaches_once():
     assert panel.got(sub) == [gone("no_player", "no_player")]
 
 
+async def test_a_call_the_bot_may_not_enter_does_not_promise_the_bot():
+    world = LiveWorld((1,))
+    world.without_player()
+    world.channel.permissions_for = lambda member: NS(connect=False, speak=True)
+    panel = Panel(world.pool)
+    sub = panel.open(panel.login(1))
+    await panel.tick()
+
+    assert panel.got(sub) == [gone("left_call", "no_voice_permission")]
+
+
 @pytest.mark.parametrize("guild_id", [None, 1])
 async def test_a_person_in_a_call_without_a_player_knows_that_a_song_brings_the_bot(guild_id):
     """O motivo não basta: no painel ele é ``left_call`` dentro e fora de uma call."""

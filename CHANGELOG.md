@@ -46,7 +46,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - `/play`: a busca da capa de uma playlist do YouTube tem tamanho e prazo limitados; se falhar, a playlist entra na fila sem a capa.
 
 ### Adicionado
-- Playlists do servidor no player (T-1240): `GET /api/v1/player/server-playlists` lista as da Jukebox do servidor da pessoa, no painel e na Activity, e `POST /api/v1/player/server-playlists/{id}/open` abre uma, com as regras e o limite de "adicionar por URL". O link não sai do bot. `/meta.features` traz `player-server-playlists`.
+- Playlists do servidor no player (T-1240): `GET /api/v1/player/server-playlists` lista as da Jukebox do servidor da pessoa, no painel e na Activity, e `POST /api/v1/player/server-playlists/{id}/open` abre uma, com as regras e o limite de "adicionar por URL". O link não sai na API. `/meta.features` traz `player-server-playlists`.
 - API para painéis externos (T-1240): o estado `detached` do player diz em `can_queue` se pôr uma música na fila traria o bot agora e, em `queue_refusal`, por que não.
 - Tela Início, "Rádios ao vivo" (T-1229): `GET /api/v1/player/radios`, no painel e na Activity, também fora de uma call, traz as favoritas do servidor, as estrelas da pessoa e as estações em alta do país do servidor, com o que ela pode fazer agora (`play` e `reason`). `radio_play` aceita também `rb:<uuid>` (as em alta), e `/player/covers/s/<uuid>` serve o logo.
 - Activity (T-1214): ao abrir o player em uma call de voz, um bot livre tenta entrar sem tocar música. Um bot que já toca em outra call fica onde está.

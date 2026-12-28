@@ -129,6 +129,12 @@ class ListTest(ServerPlaylistsCase):
         with patch.object(self.banco, "find_doc", leaves):
             assert self.items() == []
 
+    def test_a_gateway_that_is_down_does_not_say_that_the_person_is_in_the_call(self):
+        self.here.without_player()
+        self.here.gateway = False
+
+        assert self.items() == []
+
     def test_a_call_without_a_player_counts(self):
         self.here.without_player()
 
@@ -194,6 +200,19 @@ class OpenTest(ServerPlaylistsCase):
 
         assert (during.code, after.code) == (404, 404)
         assert len(self.node.asked) == 1
+
+    def test_the_activity_gets_nothing_if_the_person_leaves_the_call_during_the_wait(self):
+        session, ask = self.new_activity_session(str(ME), guild_id=1), self.node.get_tracks
+        wanted = self.items(session)[0]["id"]
+
+        async def leaves(query, **kw):
+            self.here.leave(ME)
+            return await ask(query, **kw)
+
+        self.node.get_tracks = leaves
+
+        response = self.open(wanted, session)
+        assert (response.code, error_code(response)) == (409, "not_in_voice")
 
     def test_a_session_that_ends_during_a_wait_gets_nothing(self):
         wanted, ask, find = self.items()[0]["id"], self.node.get_tracks, self.banco.find_doc

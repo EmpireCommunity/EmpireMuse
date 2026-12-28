@@ -96,6 +96,14 @@ def voice_guild(pool: BotPool, user_id: int) -> Optional[int]:
     return next((guild_id for up, guild_id in seen if up), seen[0][1] if seen else None)
 
 
+def in_voice(pool: BotPool, guild_id: int, user_id: int) -> bool:
+    """A pessoa está agora numa call deste servidor? O cache de um gateway fora pode estar velho: não conta."""
+    return any(
+        bot.user and bot.gateway_up(guild_id) and voice_channel(bot, guild_id, user_id) is not None
+        for bot in pool.get_all_bots()
+    )
+
+
 def person_guild(pool: BotPool, user_id: int) -> Optional[int]:
     """O servidor da call da pessoa, com player ou sem; ``None`` fora de uma call ou com os gateways em desacordo."""
     call = resolve_call(pool, user_id, None)

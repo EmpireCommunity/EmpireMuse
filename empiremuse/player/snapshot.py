@@ -18,6 +18,7 @@ from empiremuse.player.queue_rules import free_slots
 from empiremuse.player.requests import Request, visible_to
 from empiremuse.player.service import in_radio, nothing_on, track_id_of
 from empiremuse.player.votes import call_listeners, nothing_before
+from empiremuse.rules.node_links import SOUNDCLOUD_HOSTS, YOUTUBE_HOSTS
 from empiremuse.rules.player_links import DESTINATION_MAX, read_track_link
 from empiremuse.rules.radio_stations import valid_uuid
 from empiremuse.rules.servers import approval_on
@@ -32,6 +33,7 @@ NAME_MAX = 32  # nome de pessoa (o teto do Discord)
 SOURCE_MAX = 32
 LINK_MAX = 500
 QUEUE_PAGE = 200  # músicas por mensagem; o resto por ``GET /player?offset=``
+_LISTED_HOSTS = YOUTUBE_HOSTS | SOUNDCLOUD_HOSTS
 _LIST_IN_LINK = re.compile(r"[?&](?:in|list)=.*")  # o que o ``LavalinkTrack`` junta ao link
 CLOCK_SLACK_MS = 1_500  # o relógio só é mandado de novo se a posição real se afastou disso da que a tela calcula
 
@@ -91,7 +93,10 @@ def song_url(uri: Any) -> Optional[str]:
     """O link da música sozinha: a faixa leva junto o da lista por onde foi aberta, que pode ser particular ou do servidor."""
     if (link := read_track_link(uri, DESTINATION_MAX)) is not None:
         return link.url
-    return safe_link(_LIST_IN_LINK.sub("", uri)) if isinstance(uri, str) else None
+    link_out = safe_link(uri)
+    if link_out is not None and urlsplit(link_out).hostname in _LISTED_HOSTS:
+        return _LIST_IN_LINK.sub("", link_out)
+    return link_out
 
 
 def _avatar(user: Any) -> Optional[str]:
