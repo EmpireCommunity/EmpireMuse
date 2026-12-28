@@ -8,6 +8,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ## [Unreleased]
 
 ### Corrigido
+- Activity (T-1240): o bot entra na call mesmo com uma rádio 24 h ou outro bot tocando em outra call do servidor, e também quando a pessoa abre a Activity antes de entrar na call. Quem para o player ou tira o bot é respeitado até uma nova abertura ou entrada em call. Cada recusa vai ao log com o motivo.
+- Retomada: um player cuja música falhou ao voltar depois de um reinício não fica mais marcado como "retomando" para sempre.
 - Capas (T-1240): uma música do Spotify que veio de uma playlist aparece no player e na Activity com a capa dela, e não mais com a da playlist, também nas playlists salvas, nas favoritas, nas mais tocadas e nas filas de antes. A mensagem do player no Discord usa a mesma capa e, se ela não for achada, segue com a imagem da playlist.
 - Deploy: os dois compose da Hostinger, o `env.example.hostinger` e o egg do Pterodactyl passam as variáveis do painel externo, do player, da Activity e do relay das rádios (tudo desligado por padrão); o `deploy/README.md` diz como ligar.
 - Deploy, **ao atualizar:** se o seu `.env` tem a rede inteira do Traefik em `PANEL_TRUSTED_PROXY_CIDRS` (era a orientação anterior), troque pelo IP do Traefik com `/32` e recrie o bot. O compose e o bot ainda aceitam a rede inteira, sem aviso, e com ela qualquer container dessa rede pode forjar o IP do visitante.
@@ -42,7 +44,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Adicionado
 - Tela Início, "Rádios ao vivo" (T-1229): `GET /api/v1/player/radios`, no painel e na Activity, também fora de uma call, traz as favoritas do servidor, as estrelas da pessoa e as estações em alta do país do servidor, com o que ela pode fazer agora (`play` e `reason`). `radio_play` aceita também `rb:<uuid>` (as em alta), e `/player/covers/s/<uuid>` serve o logo.
-- Activity (T-1214): ao abrir o player em uma call de voz, um bot livre tenta entrar sem tocar música. Se já houver um player no servidor, ele fica onde está.
+- Activity (T-1214): ao abrir o player em uma call de voz, um bot livre tenta entrar sem tocar música. Um bot que já toca em outra call fica onde está.
 - Playlists pessoais (T-1212): descrição opcional de até 160 caracteres na criação, edição, leitura, cópia e exportação.
 - API para painéis externos, silenciar (T-1211): a ação `volume` aceita `0`, que silencia o som na call, com a mesma regra de DJ do volume; de 1 a 4 e acima de 150 continuam recusados. O comando `/volume` segue de 5 a 150.
 - API para painéis externos: `GET /api/v1/player/recent` devolve as últimas músicas (até 10) que o player da call da pessoa tocou, sem quem pediu; só quem está na call vê. Só com `PLAYER_DISCOVER`.

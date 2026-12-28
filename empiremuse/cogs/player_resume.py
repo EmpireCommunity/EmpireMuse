@@ -955,10 +955,11 @@ class PlayerSession(commands.Cog):
                         radio_session=radio_session,
                     )
 
-                    await player.end_session_resume()
                 except Exception:
                     logger.exception("Falha na reprodução da música ao retomar o player", extra={"guild": guild.id})
                     return
+                finally:
+                    await player.end_session_resume()  # também na falha: senão o player ficaria "retomando" para sempre
 
             logger.debug("Player retomado - servidor de música: %s", player.node.identifier, extra={"guild": guild.id})
 

@@ -12,11 +12,13 @@ direito; o ``time`` antigo continua apagando (as duas contas de 172 800 s ficam)
 import ast
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import disnake
 import pytest
 
 from empiremuse.cogs import player_resume
+from empiremuse.i18n import get_i18n
 from tests.support.formatos_reais import CANAL_DE_TEXTO, CANAL_DE_VOZ, INSTANTE, MENSAGEM, SERVIDOR, cog_de_sessoes
 from tests.support.sessoes import codificar, session
 from tests.support.formato_sessao import gravar, jogador_completo
@@ -309,3 +311,18 @@ async def test_a_resume_into_an_existing_player_saves_the_erasure_mark_at_once()
     await retomar(cog, dados)
 
     assert criados == [] and existente.gravou and not existente._erasure_unsaved
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_resume_that_fails_to_play_does_not_stay_resuming():
+    """Sem isto o player ficaria "retomando" para sempre, e a Activity nunca mais o traria."""
+    cog, _, criados = montar(canais={CANAL_DE_VOZ: proprio(CANAL_DE_VOZ), CANAL_DE_TEXTO: proprio(CANAL_DE_TEXTO)})
+    cog.bot.pool.i18n = get_i18n()
+    cog._start_resumed = AsyncMock(side_effect=OSError)
+
+    with patch.object(JogadorRetomado, "end_session_resume", AsyncMock()) as ended:
+        await retomar(cog, await sessao())
+
+    assert len(criados) == 1
+    ended.assert_awaited_once_with()

@@ -17,7 +17,7 @@ from typing import Any, Optional
 import disnake
 from disnake.http import Route
 
-from empiremuse.panel.sessions import ActivitySessionStore, Session
+from empiremuse.panel.sessions import ActivityPlace, ActivitySessionStore, Session
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +192,30 @@ class ActivityInstances:
     def _prune(self) -> None:
         now = self._clock()
         self._known = {key: answer for key, answer in self._known.items() if now - answer.at <= KNOWN_S}
+
+    # ------------------------------------------------------------------ quem está com ela aberta
+
+    def _of(self, guild_id: int, user_id: int) -> list[ActivityPlace]:
+        return [
+            session.place
+            for _, session in self._store.sessions()
+            if session.place is not None and session.place.guild_id == guild_id and session.user.id == str(user_id)
+        ]
+
+    def has_session(self, guild_id: int, user_id: int) -> bool:
+        return bool(self._of(guild_id, user_id))
+
+    async def is_open(self, guild_id: int, user_id: int) -> bool:
+        """A pessoa ainda está na Activity deste servidor? A sessão dura minutos depois de a tela fechar, então quem diz é o Discord; sem
+        resposta dele vale a sessão."""
+        for place in self._of(guild_id, user_id):
+            try:
+                instance = await self.find(place.instance_id, str(user_id))
+            except InstanceUnavailable:
+                return True
+            if instance is not None and instance.guild_id == guild_id:
+                return True
+        return False
 
     # ------------------------------------------------------------------ reconferência das sessões
 
