@@ -23,8 +23,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from cachetools import TTLCache
-
 from empiremuse.panel.settings import PanelSettings
 from empiremuse.rules.panel_session_record import KIND_API, KIND_COOKIE, SessionRecord, select_for_load, session_hash
 from empiremuse.rules.user_cleanup import SessionPurgeError, UserCleanupError
@@ -55,8 +53,6 @@ ACTIVITY_SESSIONS_PER_USER = 3
 ACTIVITY_SESSIONS_TOTAL = 2_000
 ACTIVITY_IDLE_SECONDS = 60 * 60
 ACTIVITY_TTL_SECONDS = 4 * 60 * 60
-ACTIVITY_OPENINGS = 10 * ACTIVITY_SESSIONS_TOTAL
-ACTIVITY_OPENING_SECONDS = 24 * 60 * 60  # por quanto tempo uma sessão nova na mesma instância é só a renovação
 ACTIVITY_UNCONFIRMED_SECONDS = 10 * 60  # com o Discord fora, a sessão da Activity vive isto desde a última conferência
 
 Clock = Callable[[], float]
@@ -578,21 +574,6 @@ class ActivitySessionStore:
     def __init__(self, clock: Clock = time.time) -> None:
         self._clock = clock
         self._sessions: OrderedDict[str, Session] = OrderedDict()  # chave: SHA-256 do token
-        # shortcut: acima do teto sai a abertura há mais tempo sem renovar, e a próxima renovação dela traria o bot; guardar no banco se um dia chegar perto
-        self._openings: TTLCache[tuple[str, str], bool] = TTLCache(
-            ACTIVITY_OPENINGS, ACTIVITY_OPENING_SECONDS, timer=clock
-        )
-
-    def first_opening(self, user_id: str, instance_id: str) -> bool:
-        """A pessoa abriu a Activity agora, ou a tela dela só renovou a sessão na mesma instância? Cada chamada conta como abertura."""
-        key = (user_id, instance_id)
-        first = key not in self._openings
-        self._openings[key] = True
-        return first
-
-    def left_instance(self, user_id: str, instance_id: str) -> None:
-        """O Discord disse que a pessoa saiu: se voltar à mesma instância, é uma nova abertura."""
-        self._openings.pop((user_id, instance_id), None)
 
     def create(self, user: PanelUser, place: ActivityPlace, key_fingerprint: str) -> str:
         """Devolve o token (mostrado uma única vez). Acima de um limite sai a sessão mais antiga."""
@@ -678,12 +659,9 @@ class ActivitySessionStore:
         uid = str(user_id)
         for sid in [sid for sid, session in self._sessions.items() if session.user.id == uid]:
             del self._sessions[sid]
-        for key in [key for key in self._openings if key[0] == uid]:
-            self._openings.pop(key, None)
 
     def forget_all(self) -> None:
         self._sessions.clear()
-        self._openings.clear()
 
     @staticmethod
     def _is_expired(session: Session, now: float) -> bool:

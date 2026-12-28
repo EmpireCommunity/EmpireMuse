@@ -388,7 +388,7 @@ paths:
       operationId: createActivitySession
       summary: Abre a sessão de quem está na Activity do Discord
       description: |
-        Após o 201, se a pessoa estiver em uma call de voz comum sem bot da equipe e não houver player no servidor, um bot livre tenta entrar sem tocar música e sai pelo tempo de inatividade habitual.
+        Após o 201, se a pessoa estiver em uma call de voz comum sem bot da equipe e não houver player no servidor, um bot livre tenta entrar sem tocar música e sai pelo tempo de inatividade habitual. Com `renewal: true` ele não tenta.
         A rota só existe com `ACTIVITY_ENABLED=true`, e aí `/meta.features` traz `activity`. Só a chave de serviço: um `X-EM-Session` é ignorado.
         Se o aplicativo do login (`/meta.client_id`) não é o do bot principal, a Activity fica desligada: `404`, sem a feature.
 
@@ -430,7 +430,7 @@ paths:
                 $ref: "#/components/schemas/ActivitySessionCreated"
         "400":
           description: |
-            Corpo ou campo inválido, sem nenhuma chamada ao Discord. `fields` nomeia, em ordem: `code`, `instance_id`, `signed_user`.
+            Corpo ou campo inválido, sem nenhuma chamada ao Discord. `fields` nomeia, em ordem: `code`, `instance_id`, `signed_user`, `renewal`.
           headers:
             Cache-Control:
               $ref: "#/components/headers/CacheControl"
@@ -3499,7 +3499,7 @@ paths:
       description: |
         Só existe com `player-server-playlists` em `/meta.features`. Aceita a sessão do painel e a da Activity; a pessoa precisa estar numa call. Sem corpo.
 
-        Responde como `POST /player/resolve`, com as mesmas recusas, vagas e limite (os dois gastam o mesmo), mas nunca `choice_required`: um vídeo gravado dentro de uma playlist abre a playlist. Para tocar ou pôr na fila, use os `ref` nas rotas de sempre.
+        Responde como `POST /player/resolve`, com as mesmas recusas, vagas e limite (os dois gastam o mesmo), mas nunca `choice_required`: um vídeo gravado dentro de uma playlist abre a playlist. Se o link gravado é o de uma música só, `item.url` é `null`. Para tocar ou pôr na fila, use os `ref` nas rotas de sempre.
 
         Um `id` que não existe e o de outro servidor são o mesmo `404`. Quem está fora de uma call recebe `404` no painel, que não tem outro servidor para olhar, e `409 not_in_voice` na Activity. Um link que o player não aceita é `url_refused`, sem o link.
       security:
@@ -5062,6 +5062,12 @@ components:
             A pessoa que a assinatura do proxy do Discord identificou, já conferida pelo painel. Tem de ser a mesma do `code`. Fica fora só
             quando o painel não exige a assinatura; `null` é inválido.
           pattern: "^[0-9]{1,20}$"
+        renewal:
+          type: boolean
+          default: false
+          description: |
+            `true` quando a tela só renova a sessão que já tem: o bot que alguém tirou da call não volta. Sem o campo é uma abertura, também na
+            mesma instância. Não muda a sessão nem dá direito nenhum; `null` é inválido.
     ActivitySessionCreated:
       type: object
       additionalProperties: false

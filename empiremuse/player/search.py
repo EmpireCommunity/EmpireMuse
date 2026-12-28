@@ -8,6 +8,7 @@ faixa fica no servidor. O texto buscado, o link e a mensagem de erro do nó nunc
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import sys
 from collections import OrderedDict
@@ -24,11 +25,12 @@ from empiremuse.player.call import Call, look, resolve_call, voice_channel, voic
 from empiremuse.player.refs import REFS_PER_USER, RefStore
 from empiremuse.player.results import Actor, Refused
 from empiremuse.player.seats import Seats
-from empiremuse.player.snapshot import found_item, plain
+from empiremuse.player.snapshot import cover_to_save, found_item, plain, song_url
 from empiremuse.rules.cover import HostRule
 from empiremuse.rules.node_links import DEEZER, SPOTIFY
 from empiremuse.rules.player_links import DESTINATION_MAX, SHORT_HOSTS, PlayerLink, read_player_link, short_player_link
 from empiremuse.rules.search_engines import SEARCH_PROVIDERS, active_engines
+from empiremuse.rules.spotify_links import song_link
 from empiremuse.utils.music.cover_fetch import CoverError, CoverFetcher, cover_url
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.models import LavalinkPlaylist, LavalinkTrack
@@ -165,11 +167,13 @@ class PlayerSearch:
         if isinstance(found, Spot):  # o que depende da configuração do servidor, que exige esperar, só o pedido confere
             guild = found.bot.get_guild(found.guild_id)
             voice = voice_channel(found.bot, found.guild_id, actor.user_id)
-            found = (
-                join_refusal(found.bot, guild, voice, {"check_other_bots_in_vc": False})
-                if voice is not None
-                else Refused("no_free_bot")
-            )
+            player = found.bot.music.players.get(found.guild_id)
+            if voice is None:
+                found = Refused("no_free_bot")
+            elif player is not None and player.is_connected:  # perdeu a call: ``bring_player`` não o reconecta
+                found = Refused("no_player")
+            else:
+                found = join_refusal(found.bot, guild, voice, {"check_other_bots_in_vc": False})
         refusal = found.code if isinstance(found, Refused) else found if isinstance(found, str) else None
         return {"can_queue": refusal is None, "queue_refusal": refusal}
 
@@ -260,13 +264,15 @@ class PlayerSearch:
 
     async def open_saved(self, actor: Actor, url: str) -> Answer:
         """O link de uma playlist do servidor, que a tela não vê: como ``resolve``, sem perguntar entre o vídeo e a playlist, porque a
-        pergunta levaria o link."""
-        return await self._open(actor, url, partial(self._shown, actor.user_id), want_list=True)
+        pergunta levaria o link. As músicas saem sem a playlist, porque a pessoa pode pedi-las na call de outro servidor."""
+        return await self._open(actor, url, partial(self._shown, actor.user_id, saved=True), want_list=True)
 
-    def _shown(self, user_id: int, found: Found) -> Answer:
+    def _shown(self, user_id: int, found: Found, *, saved: bool = False) -> Answer:
+        """``saved``: o link é do servidor e não sai, nem pelas músicas."""
+        tracks = found.tracks[: 1 if found.name is None else REFS_PER_USER]
+        items = self._items(user_id, [_alone(track) for track in tracks] if saved else tracks)
         if found.name is None:
-            return {"kind": "track", "item": self._items(user_id, found.tracks[:1])[0]}
-        items = self._items(user_id, found.tracks[:REFS_PER_USER])
+            return {"kind": "track", "item": {**items[0], "url": None} if saved else items[0]}
         return {"kind": "list", "name": found.name, "total": len(found.tracks), "items": items}
 
     async def open_list(self, actor: Actor, url: str) -> Found | Refused:
@@ -459,6 +465,16 @@ class PlayerSearch:
         for job in self._jobs.values():
             job.cancel()
         self._refs.forget_all()
+
+
+def _alone(track: Any) -> Any:
+    """Uma cópia da música sem a playlist por onde foi aberta, nem no link dela."""
+    mine = copy.copy(track)
+    mine.info = {**track.info, "uri": song_url(track.uri) or track.uri}
+    if song_link(track.uri) is not None and cover_to_save(track) is None:
+        mine.info["artworkUrl"] = ""  # a imagem é a da playlist, e sem ela junto passaria pela da música
+    mine.playlist = None
+    return mine
 
 
 def _choice(link: PlayerLink) -> dict[str, Any]:

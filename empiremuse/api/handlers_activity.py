@@ -39,17 +39,18 @@ def _matches(pattern: re.Pattern[str], value: Any) -> bool:
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
-def parse_opening(body: dict[str, Any]) -> tuple[str, str, Optional[str]]:
-    """``(code, instance_id, signed_user)``; qualquer outro campo é ignorado."""
-    code, instance_id = body.get("code"), body.get("instance_id")
+def parse_opening(body: dict[str, Any]) -> tuple[str, str, Optional[str], bool]:
+    """``(code, instance_id, signed_user, renewal)``; qualquer outro campo é ignorado."""
+    code, instance_id, renewal = body.get("code"), body.get("instance_id"), body.get("renewal", False)
     checks = {
         "code": isinstance(code, str) and 0 < len(code) <= CODE_MAX_LENGTH and code.isascii(),
         "instance_id": _matches(_INSTANCE_ID, instance_id),
         "signed_user": "signed_user" not in body or _matches(_USER_ID, body["signed_user"]),
+        "renewal": isinstance(renewal, bool),
     }
     if invalid := [name for name, valid in checks.items() if not valid]:
         raise validation_failed(*invalid)
-    return str(code), str(instance_id), body.get("signed_user")
+    return str(code), str(instance_id), body.get("signed_user"), renewal
 
 
 class ActivitySessionsHandler(ApiHandler):
@@ -61,7 +62,7 @@ class ActivitySessionsHandler(ApiHandler):
         self.key_fingerprint = self._authenticate_key()
 
     async def post(self) -> None:
-        code, instance_id, signed_user = parse_opening(self.json_body())
+        code, instance_id, signed_user, renewal = parse_opening(self.json_body())
         activity, oauth = self._ready()
         self._spend_opening(activity, instance_id, signed=signed_user is not None)
         try:
@@ -91,7 +92,7 @@ class ActivitySessionsHandler(ApiHandler):
         )
 
         self.finish()
-        if store.first_opening(user.id, instance_id):  # a renovação da sessão não traz de volta o bot que alguém tirou
+        if not renewal:  # a renovação da sessão não traz de volta o bot que alguém tirou
             self.ctx.pool.player_control.open_activity(instance.guild_id, int(user.id))
 
     def _check_sessions(self) -> None:

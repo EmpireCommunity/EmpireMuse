@@ -251,7 +251,6 @@ class ActivityInstances:
                 self._store.confirm(id_hash, session)
             else:
                 self._store.discard(id_hash)
-                self._store.left_instance(session.user.id, place.instance_id)
                 self._on_end()
 
     # ------------------------------------------------------------------ tarefa de fundo

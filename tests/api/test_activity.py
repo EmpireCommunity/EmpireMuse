@@ -8,7 +8,6 @@ from unittest.mock import patch
 import disnake
 import pytest
 
-from empiremuse.api.activity_instances import RECHECK_AFTER_S
 from empiremuse.api.errors import ApiError
 from empiremuse.api.limits import (
     ACTIVITY_EXCHANGES,
@@ -18,7 +17,7 @@ from empiremuse.api.limits import (
     ACTIVITY_SIGNED_PER_MINUTE,
     ActivityExchanges,
 )
-from empiremuse.panel.sessions import ACTIVITY_TTL_SECONDS, SESSION_ACTIVITY
+from empiremuse.panel.sessions import SESSION_ACTIVITY
 from tests.api.helpers import SERVICE_KEY
 from tests.api.support import CODE, USER, ApiTestCase, body_of, error_code
 from tests.api.test_openapi_contract import SpecChecker, documented, load_spec
@@ -63,35 +62,15 @@ class OpeningTest(ActivityCase):
         assert not self.world.bot.music.players
 
     @pytest.mark.regression
-    def test_a_renovacao_na_mesma_instancia_nao_e_uma_nova_abertura(self):
-        """O bot que alguém tirou voltava a cada renovação, também com a sessão antiga já vencida."""
+    def test_abrir_de_novo_na_mesma_instancia_tenta_de_novo_e_a_renovacao_nao(self):
+        """O bot que alguém tirou voltava a cada renovação; e fechar e abrir a Activity não o trazia."""
         with patch.object(self.pool.player_control, "open_activity") as entered:
-            assert self.open().code == 201
-            self.advance(ACTIVITY_TTL_SECONDS + 1)
-            self.oauth.identities[CODE] = USER
-            assert self.open().code == 201
-            entered.assert_called_once_with(1, UID)
+            for extra, tries in (({}, 1), ({"renewal": True}, 1), ({}, 2), ({"renewal": False}, 3)):
+                self.oauth.identities[CODE] = USER
+                assert self.open(**extra).code == 201
+                assert entered.call_count == tries, extra
 
-            self.ctx.activity_store.destroy_user(USER["id"])  # o apagamento também esquece as aberturas
-            self.oauth.identities[CODE] = USER
-            assert self.open().code == 201
-            self.discord.people["i-outra"] = [USER["id"]]
-            self.oauth.identities[CODE] = USER
-            assert self.open(instance_id="i-outra").code == 201
-            assert entered.call_count == 3
-
-    def test_quem_saiu_da_instancia_e_voltou_abre_de_novo(self):
-        with patch.object(self.pool.player_control, "open_activity") as entered:
-            assert self.open().code == 201
-            self.discord.people[INSTANCE] = ["42"]  # outra pessoa segura a instância aberta
-            self.advance(RECHECK_AFTER_S)
-            self.io_loop.run_sync(self.ctx.activity.recheck_due)
-            self.discord.people[INSTANCE] = [USER["id"]]
-            self.advance(RECHECK_AFTER_S)
-            self.oauth.identities[CODE] = USER
-            assert self.open().code == 201
-
-        assert entered.call_count == 2
+        entered.assert_called_with(1, UID)
 
     async def wait_for_join(self):
         await asyncio.gather(*self.world.service._tasks)
@@ -180,6 +159,7 @@ class OpeningTest(ActivityCase):
         cases = [({"instance_id": bad}, ["instance_id"]) for bad in bad_ids]
         cases += [({"code": bad}, ["code"]) for bad in ("", "c" * 513, "é", 7, None)]
         cases += [({"signed_user": bad}, ["signed_user"]) for bad in (None, "", 1001, "1001x", "1" * 21)]
+        cases += [({"renewal": bad}, ["renewal"]) for bad in (None, 1, "true")]
         for change, fields in cases:
             with self.subTest(change):
                 body = {"code": CODE, "instance_id": INSTANCE, **change}

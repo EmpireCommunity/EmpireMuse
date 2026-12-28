@@ -8,7 +8,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ## [Unreleased]
 
 ### Corrigido
-- Activity (T-1240): a renovação da sessão, a cada hora mais ou menos, não traz mais de volta o bot que alguém tirou da call; só uma nova abertura ou entrada em call traz.
+- Activity (T-1240): a renovação da sessão, a cada hora mais ou menos, não traz mais de volta o bot que alguém tirou da call; só uma nova abertura, também na mesma instância, ou entrada em call traz. A tela diz que é uma renovação com `renewal: true` em `POST /api/v1/activity/sessions`.
 - Player (T-1240): o `url` de uma música na API é só o dela, sem o endereço da playlist por onde foi aberta.
 - Activity (T-1240): a entrada na call e a remoção de um player recusado quebravam com o player de verdade, que não tem o atributo da rádio 24 h.
 - Activity (T-1240): o bot entra na call mesmo com uma rádio 24 h ou outro bot tocando em outra call do servidor, e também quando a pessoa abre a Activity antes de entrar na call. Quem para o player ou tira o bot é respeitado até uma nova abertura ou entrada em call. Cada recusa vai ao log com o motivo.
@@ -46,7 +46,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - `/play`: a busca da capa de uma playlist do YouTube tem tamanho e prazo limitados; se falhar, a playlist entra na fila sem a capa.
 
 ### Adicionado
-- Playlists do servidor no player (T-1240): `GET /api/v1/player/server-playlists` lista as da Jukebox do servidor da pessoa, no painel e na Activity, e `POST /api/v1/player/server-playlists/{id}/open` abre uma, com as regras e o limite de "adicionar por URL". O link não sai na API. `/meta.features` traz `player-server-playlists`.
+- Playlists do servidor no player (T-1240): `GET /api/v1/player/server-playlists` lista as da Jukebox do servidor da pessoa, no painel e na Activity, e `POST /api/v1/player/server-playlists/{id}/open` abre uma, com as regras e o limite de "adicionar por URL". O link não sai na API, e as músicas vão para a fila sem ele. `/meta.features` traz `player-server-playlists`.
 - API para painéis externos (T-1240): o estado `detached` do player diz em `can_queue` se pôr uma música na fila traria o bot agora e, em `queue_refusal`, por que não.
 - Tela Início, "Rádios ao vivo" (T-1229): `GET /api/v1/player/radios`, no painel e na Activity, também fora de uma call, traz as favoritas do servidor, as estrelas da pessoa e as estações em alta do país do servidor, com o que ela pode fazer agora (`play` e `reason`). `radio_play` aceita também `rb:<uuid>` (as em alta), e `/player/covers/s/<uuid>` serve o logo.
 - Activity (T-1214): ao abrir o player em uma call de voz, um bot livre tenta entrar sem tocar música. Um bot que já toca em outra call fica onde está.

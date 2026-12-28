@@ -7,11 +7,13 @@ from unittest.mock import patch
 import pytest
 
 from empiremuse.player.results import Refused
+from empiremuse.player.snapshot import cover_link
 from empiremuse.rules.playlists import SCOPE_RADIO, Playlist
 from empiremuse.utils.music.models import LavalinkPlaylist, LavalinkTrack
 from empiremuse.utils.servers import ServerStore
 from tests.api.support import ApiTestCase, body_of, error_code
 from tests.api.test_openapi_contract import SpecChecker, documented, load_spec
+from tests.audio.test_md_link_fontes import info_lavalink
 from tests.persistence.test_servers_store import SERVERS, Banco
 from tests.support.audio_node import AudioNode
 from tests.support.formatos_reais import faixa_youtube
@@ -24,6 +26,8 @@ ME, OTHER, OUTSIDE = 1001, 2002, 3003
 SECRET = "PLsegredo00001"
 ROCK, FAR = f"https://www.youtube.com/playlist?list={SECRET}", "https://www.youtube.com/playlist?list=PLsegredo00002"
 MIXED = f"https://www.youtube.com/watch?v=dQw4w9WgXcQ&list={SECRET}3"
+SPOTIFY_SONG = "https://open.spotify.com/track/id"
+LIST_ART, OWN_ART = (f"https://i.scdn.co/image/ab67616d0000b273{letter * 24}" for letter in "ab")
 SPEC = load_spec()
 CHECKER = SpecChecker(SPEC)
 
@@ -38,6 +42,28 @@ def real_list(url=ROCK):
         found.tracks.append(LavalinkTrack(id_=f"id{n}", info=info, requester=ME, playlist=found))
     assert SECRET in found.tracks[0].uri
     return found
+
+
+def soundcloud_and_spotify():
+    """Uma lista do SoundCloud e uma do Spotify em que a imagem da playlist foi parar na primeira música."""
+    links = ("https://soundcloud.com/a/sets/" + SECRET, f"https://open.spotify.com/playlist/{SECRET}")
+    sound, spotify = (
+        LavalinkPlaylist(
+            {"playlistInfo": {"name": "Lista"}, "tracks": []},
+            url=url,
+            pluginInfo={"type": "playlist", "artworkUrl": LIST_ART},
+        )
+        for url in links
+    )
+    for found, uri, image in (
+        (sound, "https://soundcloud.com/a/b", LIST_ART),
+        (spotify, f"{SPOTIFY_SONG}1", LIST_ART),
+        (spotify, f"{SPOTIFY_SONG}2", OWN_ART),
+    ):
+        source = "soundcloud" if found is sound else "spotify"
+        info = info_lavalink(sourceName=source, uri=uri, artworkUrl=image)
+        found.tracks.append(LavalinkTrack("id", info, requester=ME, playlist=found))
+    return dict(zip(links, (sound, spotify), strict=True))
 
 
 class ServerPlaylistsCase(ApiTestCase):
@@ -170,6 +196,50 @@ class OpenTest(ServerPlaylistsCase):
 
         assert (response.code, body_of(response)["kind"]) == (200, "list")
         assert self.node.asked == [f"{ROCK}3"]
+
+    @pytest.mark.regression
+    def test_a_single_song_stored_as_a_playlist_does_not_show_its_link(self):
+        video = "dQw4w9WgXcQ"
+        self.stored()[0]["url"] = url = f"https://www.youtube.com/watch?v={video}"
+        self.pool.servers = ServerStore(self.pool)
+        song = LavalinkTrack("id", {**faixa_youtube(0).info, "uri": url, "identifier": video}, requester=ME)
+        self.node.answers[url] = [song]
+
+        response = self.open(self.items()[0]["id"])
+
+        body = body_of(response)
+        assert (body["kind"], body["item"]["url"]) == ("track", None) and video not in response.body.decode()
+        assert body_of(self.queue(body["item"]["ref"]))["added"] == 1
+        assert self.here.player.queue[0].uri == url
+
+    @pytest.mark.regression
+    def test_a_song_taken_to_another_server_carries_nothing_of_the_playlist_and_keeps_its_cover(self):
+        self.node.info["sourceManagers"] += ["soundcloud", "spotify"]
+        self.node.answers.update(answers := soundcloud_and_spotify())
+        for name, url in zip(("Som", "Verde"), answers, strict=True):
+            self.add(1, name, url)
+        ids = {item["name"]: item["id"] for item in self.items()}
+        songs = [item for name in ("Rock", "Som", "Verde") for item in body_of(self.open(ids[name]))["items"]]
+        self.here.leave(ME)
+        self.there.join(ME)
+
+        order = {"items": [{"ref": song["ref"]} for song in songs]}
+        queued = self.api(
+            "POST", "/player/queue", session=self.mine, body=order, headers={"Idempotency-Key": "chave-de-teste-2"}
+        )
+
+        assert body_of(queued)["added"] == len(songs) == 5
+        tracks = list(self.there.player.queue)
+        assert [(track.playlist_name, track.playlist_url) for track in tracks] == [("", "")] * 5
+        assert SECRET not in "".join(str(track.info) for track in tracks)
+        assert [track.uri for track in tracks[1:]] == [
+            "https://www.youtube.com/watch?v=dQw4w9WgXc1",
+            "https://soundcloud.com/a/b",
+            f"{SPOTIFY_SONG}1",
+            f"{SPOTIFY_SONG}2",
+        ]
+        assert [cover_link(track) for track in tracks[2:]] == [LIST_ART, f"{SPOTIFY_SONG}1", OWN_ART]
+        assert SECRET in self.node.answers[ROCK].tracks[0].uri  # a resposta do nó, que fica no cache, não muda
 
     def test_an_unknown_id_and_one_of_another_server_are_the_same_404(self):
         far = self.items(self.new_session(str(OTHER)))[0]["id"]
