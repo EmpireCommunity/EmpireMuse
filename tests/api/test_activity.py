@@ -61,6 +61,17 @@ class OpeningTest(ActivityCase):
         attempt.assert_awaited_once_with(self.world.player, self.world.channel)
         assert not self.world.bot.music.players
 
+    @pytest.mark.regression
+    def test_abrir_de_novo_na_mesma_instancia_tenta_de_novo_e_a_renovacao_nao(self):
+        """O bot que alguém tirou voltava a cada renovação; e fechar e abrir a Activity não o trazia."""
+        with patch.object(self.pool.player_control, "open_activity") as entered:
+            for extra, tries in (({}, 1), ({"renewal": True}, 1), ({}, 2), ({"renewal": False}, 3)):
+                self.oauth.identities[CODE] = USER
+                assert self.open(**extra).code == 201
+                assert entered.call_count == tries, extra
+
+        entered.assert_called_with(1, UID)
+
     async def wait_for_join(self):
         await asyncio.gather(*self.world.service._tasks)
 
@@ -148,6 +159,7 @@ class OpeningTest(ActivityCase):
         cases = [({"instance_id": bad}, ["instance_id"]) for bad in bad_ids]
         cases += [({"code": bad}, ["code"]) for bad in ("", "c" * 513, "é", 7, None)]
         cases += [({"signed_user": bad}, ["signed_user"]) for bad in (None, "", 1001, "1001x", "1" * 21)]
+        cases += [({"renewal": bad}, ["renewal"]) for bad in (None, 1, "true")]
         for change, fields in cases:
             with self.subTest(change):
                 body = {"code": CODE, "instance_id": INSTANCE, **change}

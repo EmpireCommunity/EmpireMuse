@@ -25,6 +25,7 @@ from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY, is_session_token, p
 from empiremuse.panel.ratelimit import RateLimiter
 from empiremuse.panel.sessions import Session, session_hash, sessions_available
 from empiremuse.player.call import Call, bot_channel, look, others_in_queue, read_guild_data, resolve_call
+from empiremuse.player.results import Actor
 from empiremuse.player.snapshot import (
     Scene,
     clock_section,
@@ -42,6 +43,7 @@ logger = logging.getLogger(__name__)
 TICK_S = 1.0
 MIN_GAP_S = 0.2  # entre duas rodadas, por mais mudanças que cheguem
 RESYNC_EVERY_S = 2.0
+ADDING_EVERY_S = 3.0  # a quem não vê um player: pôr uma música na fila traria o bot?
 PING_EVERY_S = 25.0
 SILENCE_S = 60.0
 GUILD_DATA_S = 5.0  # a configuração do servidor (cargos DJ) é relida no máximo a cada tanto
@@ -109,6 +111,8 @@ class Subscription:
     guild_id: Optional[int]  # o servidor da Activity; no painel decide a voz vista pelos gateways
     call: Optional[Call] = None
     told: Optional[str] = None
+    adding: Optional[dict[str, Any]] = None  # o ``PlayerSearch.queueing`` mandado com ele
+    adding_at: float = float("-inf")
     needs_snapshot: bool = False
     snapshot_at: float = float("-inf")
     me: str = ""
@@ -402,7 +406,8 @@ class LiveLink:
         if before is not None and crowd[sub.user_id] == 1 and not isinstance(look(before, sub.user_id), str):
             return
         offline = sub.told == "bot_offline"  # promete uma volta: vale só até os gateways poderem responder
-        if before is None and sub.told is not None and not offline and not crowd[sub.user_id]:
+        news = before is None and sub.told is not None and self._adding_changed(sub)
+        if before is None and sub.told is not None and not offline and not news and not crowd[sub.user_id]:
             return
         found: Any = resolve_call(self.ctx.pool, sub.user_id, sub.guild_id)
         if not isinstance(found, str) and isinstance(refused := look(found, sub.user_id), str):
@@ -411,7 +416,7 @@ class LiveLink:
             sub.call = None
             reason = detached_reason(found, before, sub.user_id)
             if (
-                before is not None or sub.told is None or (offline and reason != sub.told)
+                before is not None or sub.told is None or news or (offline and reason != sub.told)
             ):  # os outros motivos saem uma vez
                 await self._detach(sub, reason)
             return
@@ -423,7 +428,21 @@ class LiveLink:
 
     async def _detach(self, sub: Subscription, reason: str) -> None:
         sub.told, sub.me = reason, ""
-        await self._deliver(dumps({"to": [sub.sub], "type": "detached", "reason": reason}))
+        sub.adding, sub.adding_at = None, self.ctx.clock()
+        if reason != "session_ended":  # sem sessão não há pedido
+            sub.adding = self._queueing(sub)
+        await self._deliver(dumps({"to": [sub.sub], "type": "detached", "reason": reason, **(sub.adding or {})}))
+
+    def _queueing(self, sub: Subscription) -> dict[str, Any]:
+        surface = "panel" if sub.guild_id is None else "activity"
+        return self.ctx.player_search.queueing(Actor(sub.user_id, surface, sub.guild_id))
+
+    def _adding_changed(self, sub: Subscription) -> bool:
+        """A pessoa entrou numa call sem player ou saiu dela, ou um bot ficou livre."""
+        if self.ctx.clock() - sub.adding_at < ADDING_EVERY_S:
+            return False
+        sub.adding_at = self.ctx.clock()
+        return self._queueing(sub) != sub.adding
 
     def _refresh_guild_data(self, feed: Feed, call: Call) -> None:
         """Pede a configuração do servidor sem esperar por ela; enquanto não chega vale a última lida."""

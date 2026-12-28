@@ -11,7 +11,7 @@ from empiremuse.api.radio_base import radio_endpoint
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.panel.authz import ready_bots_with_guild
 from empiremuse.panel.member_authz import MemberAccessDenied, MemberLookupUnavailable
-from empiremuse.player.call import Call, resolve_call, voice_guild
+from empiremuse.player.call import person_guild
 from empiremuse.player.radio_shelf import country_of, live_shelf
 from empiremuse.player.results import Actor
 
@@ -58,10 +58,7 @@ class PlayerRadiosHandler(ApiHandler):
             if asked is not None and int(asked) != place.guild_id:
                 raise not_found()
             return place.guild_id
-        call = resolve_call(self.ctx.pool, user_id, None)
-        if isinstance(call, Call):
-            return call.guild_id
-        if (seen := voice_guild(self.ctx.pool, user_id)) is not None and call != "ambiguous_call":
+        if (seen := person_guild(self.ctx.pool, user_id)) is not None:
             return seen
         if asked is None:
             return None

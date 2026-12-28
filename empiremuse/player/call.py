@@ -96,6 +96,22 @@ def voice_guild(pool: BotPool, user_id: int) -> Optional[int]:
     return next((guild_id for up, guild_id in seen if up), seen[0][1] if seen else None)
 
 
+def in_voice(pool: BotPool, guild_id: int, user_id: int) -> bool:
+    """A pessoa está agora numa call deste servidor? O cache de um gateway fora pode estar velho: não conta."""
+    return any(
+        bot.user and bot.gateway_up(guild_id) and voice_channel(bot, guild_id, user_id) is not None
+        for bot in pool.get_all_bots()
+    )
+
+
+def person_guild(pool: BotPool, user_id: int) -> Optional[int]:
+    """O servidor da call da pessoa, com player ou sem; ``None`` fora de uma call ou com os gateways em desacordo."""
+    call = resolve_call(pool, user_id, None)
+    if isinstance(call, Call):
+        return call.guild_id
+    return voice_guild(pool, user_id) if call != "ambiguous_call" else None
+
+
 def _away(bots: list[Any], user_id: int, guild_id: Optional[int]) -> Optional[Call]:
     """O player vivo com o bot fora da call, para quem está em alguma call daquele servidor (só o ``stop`` aceita)."""
     for bot in bots:

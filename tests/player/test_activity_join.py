@@ -9,7 +9,10 @@ import disnake
 import pytest
 
 from empiremuse.cogs.music import Music
+from empiremuse.player.bring import JOIN_GRACE_S
+from empiremuse.player.refs import RefStore
 from empiremuse.player.results import Actor, Done
+from empiremuse.player.search import PlayerSearch
 from empiremuse.utils.music.models import playback_steps
 from tests.support.player_world import Player, World, song
 
@@ -288,9 +291,8 @@ async def test_the_queue_of_another_call_is_not_brought_along(world):
     assert not world.player.done and len(world.player.queue) == 1
 
 
-@pytest.mark.regression
-async def test_the_real_player_enters_the_call_and_waits_idle(world, monkeypatch):
-    """Com o ``LavalinkPlayer`` de verdade, que não tem ``radio_id``: o dublê o tinha, e toda entrada quebrava no bot no ar."""
+async def enter_with_the_real_player(world, monkeypatch):
+    """Abre a Activity com o ``LavalinkPlayer`` de verdade e devolve o player criado."""
     from empiremuse.utils.music.models import LavalinkPlayer
 
     real_creation(world)
@@ -326,5 +328,28 @@ async def test_the_real_player_enters_the_call_and_waits_idle(world, monkeypatch
     monkeypatch.setattr(LavalinkPlayer, "hook_events", AsyncMock())
     await open_player(world)
     (player,) = made
-    assert guild.me.voice is not None and player.channel_id == 50
+    return player
+
+
+@pytest.mark.regression
+async def test_the_real_player_enters_the_call_and_waits_idle(world, monkeypatch):
+    """O ``LavalinkPlayer`` não tem ``radio_id``: o dublê o tinha, e toda entrada quebrava no bot no ar."""
+    adding = PlayerSearch(world.pool, RefStore(lambda: 0.0)).queueing
+    before = adding(Actor(1, "panel"))
+    player = await enter_with_the_real_player(world, monkeypatch)
+    assert before == adding(Actor(1, "activity", 1)) == {"can_queue": True, "queue_refusal": None}
+    assert world.guild.me.voice is not None and player.channel_id == 50
     assert player.idle_endtime is not None and not player.is_closing
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("actor", [Actor(1, "panel"), Actor(1, "activity", 1)], ids=["panel", "activity"])
+async def test_a_player_that_lost_the_call_does_not_promise_to_take_a_song(world, monkeypatch, actor):
+    """O bot fora da call com o player ainda marcado como conectado: a prévia diz o mesmo que o pedido."""
+    player = await enter_with_the_real_player(world, monkeypatch)
+    world.guild.me.voice = None
+    world.now += JOIN_GRACE_S
+    asked = await world.service.enqueue(actor, [song("x")])
+    assert player.is_connected and asked.code == "no_player"
+    preview = PlayerSearch(world.pool, RefStore(lambda: 0.0)).queueing(actor)
+    assert preview == {"can_queue": False, "queue_refusal": "no_player"}

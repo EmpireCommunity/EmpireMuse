@@ -200,6 +200,22 @@ async def test_only_a_plain_https_link_goes_out(url, ok):
     assert snapshot.safe_link(url) == (url if ok else None)
 
 
+@pytest.mark.parametrize(
+    ("uri", "url"),
+    [
+        ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLsegredo", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+        ("https://soundcloud.com/a/b?in=a/sets/segredo", "https://soundcloud.com/a/b"),
+        ("https://soundcloud.com/a/b/s-x?in=a/sets/segredo", "https://soundcloud.com/a/b/s-x"),
+        (
+            "https://example.com/album&list=single/song.mp3?list=1",
+            "https://example.com/album&list=single/song.mp3?list=1",
+        ),
+    ],
+)
+async def test_the_link_of_a_song_goes_without_the_list_it_was_opened_from(uri, url):
+    assert snapshot.song_url(uri) == url
+
+
 async def test_the_live_station_never_shows_the_local_address():
     live = tune("ao-vivo", title="relay", url="https://relay.example.com/token-secreto", stream=True)
     mark_live(live)

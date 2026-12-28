@@ -33,6 +33,10 @@ class PlayerApiCase(ApiTestCase):
         return self.world.pool
 
 
+def detached(reason, refusal):
+    return {"state": "detached", "reason": reason, "can_queue": refusal is None, "queue_refusal": refusal}
+
+
 class PlayerRouteTest(PlayerApiCase):
     def test_a_pessoa_na_call_ve_o_player_e_as_paginas_da_fila(self):
         token = self.new_session()
@@ -56,8 +60,8 @@ class PlayerRouteTest(PlayerApiCase):
         outside = body_of(self.api("GET", "/player", session=stranger))
         self.world.gateway = False
 
-        assert outside == {"state": "detached", "reason": "left_call"}
-        assert body_of(self.api("GET", "/player", session=mine)) == {"state": "detached", "reason": "bot_offline"}
+        assert outside == detached("left_call", "not_in_voice")
+        assert body_of(self.api("GET", "/player", session=mine)) == detached("bot_offline", "bot_unavailable")
 
     def test_o_que_mudou_enquanto_o_servidor_era_lido_vale(self):
         token, settings = self.new_session(), {"djroles": []}
@@ -77,7 +81,7 @@ class PlayerRouteTest(PlayerApiCase):
         self.world.bot.get_data = erased
         response = self.api("GET", "/player", session=token)
 
-        assert gone == {"state": "detached", "reason": "left_call"}
+        assert gone == detached("left_call", "not_in_voice")
         assert (response.code, error_code(response)) == (401, "session_expired")
 
     def test_a_configuracao_que_nao_chega_vira_erro_e_solta_a_trava(self):
@@ -170,7 +174,13 @@ class PlayerStreamTest(PlayerApiCase):
 
         assert (first["type"], first["to"], first["track"]["id"]) == ("snapshot", [SUB], "atual")
         assert (second["type"], second["modes"]["volume"]) == ("patch", 33)
-        assert third == {"to": [SUB], "type": "detached", "reason": "left_call"}
+        assert third == {
+            "to": [SUB],
+            "type": "detached",
+            "reason": "left_call",
+            "can_queue": False,
+            "queue_refusal": "not_in_voice",
+        }
 
     @gen_test
     async def test_sem_a_chave_ou_de_um_navegador_a_conexao_nao_abre(self):

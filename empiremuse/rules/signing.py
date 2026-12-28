@@ -13,6 +13,7 @@ import hmac
 PURPOSE_JUKEBOX = "jukebox"
 PURPOSE_RADIO_RESET = "radio_reset"
 PURPOSE_ERASURE = "erasure"
+PURPOSE_SERVER_PLAYLISTS = "server_playlists"
 
 
 def derive_key(master: str, purpose: str) -> str:
