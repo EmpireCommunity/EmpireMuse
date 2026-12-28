@@ -13,6 +13,7 @@ import disnake
 
 from empiremuse.player.bring import bring_player, join, join_refusal, join_voice
 from empiremuse.player.call import bot_channel, look, read_guild_data, voice_channel
+from empiremuse.player.preparing import is_idle
 from empiremuse.player.results import Actor, Refused
 from empiremuse.utils.guild_ban import bans_of
 
@@ -81,12 +82,14 @@ async def _join(service: PlayerControlService, guild_id: int, user_id: int, requ
             return "already_here"
         if player._session_resuming:
             return "resuming"
+        if not is_idle(player):
+            return "no_free_bot"  # perdeu a call dele ou carrega música para outra: a fila não vem tocar nesta
         if code := _refusal(service, guild_id, user_id, player):
             return code
         if refused := join_refusal(bot, bot.get_guild(guild_id), place.channel, data):
             return refused.code
         await join(player, join_voice(player, place.channel), service.now())
-        if player.current is None and not player.locked:  # travado: outra música carrega
+        if player.current is None and not player.queue:  # um pedido pode ter chegado durante a entrada
             from empiremuse.utils.music.models.playback_steps import go_idle
 
             await go_idle(player)
@@ -97,9 +100,10 @@ async def join_after_entry(service: PlayerControlService, guild_id: int, user_id
     """A pessoa entrou numa call com a Activity já aberta. O mesmo evento chega por cada bot, e os outros caem nesta espera."""
     try:
         await service.sleep(SEEN_WAIT_S)
+        still_open = await service.pool.activity_instances.is_open(guild_id, user_id)
     finally:
-        service._entering.discard((guild_id, user_id))
-    if await service.pool.activity_instances.is_open(guild_id, user_id):
+        service._entering.discard((guild_id, user_id))  # antes de entrar: mudar de call no meio é outra entrada
+    if still_open:
         await join_activity(service, guild_id, user_id)
     else:
         logger.info("Entrada da Activity recusada (%s)", "activity_closed")

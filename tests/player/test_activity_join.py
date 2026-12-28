@@ -11,7 +11,7 @@ import pytest
 from empiremuse.cogs.music import Music
 from empiremuse.player.results import Actor, Done
 from empiremuse.utils.music.models import playback_steps
-from tests.support.player_world import Player, World
+from tests.support.player_world import Player, World, song
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.critical]
 
@@ -254,3 +254,35 @@ async def test_a_stop_is_respected_until_a_new_entry(world, entering):
     world.leave(1)
     await entering()
     assert len(world.created) == 2
+
+
+@pytest.mark.regression
+async def test_a_late_event_while_discord_answers_is_the_same_entry(world, entering, monkeypatch):
+    """O evento de um bot atrasado chega durante a consulta ao Discord: uma entrada, uma tentativa."""
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def is_open(guild_id, user_id):
+        asked.set()
+        await answer.wait()
+        return True
+
+    attempt = AsyncMock()
+    monkeypatch.setattr("empiremuse.player.activity.join_activity", attempt)
+    world.pool.activity_instances.is_open = is_open
+    world.join(1)
+    world.service.entered_call(1, 1)
+    await asked.wait()
+    world.service.entered_call(1, 1)
+    answer.set()
+    await asyncio.gather(*world.service._tasks)
+    attempt.assert_awaited_once_with(world.service, 1, 1)
+
+
+@pytest.mark.regression
+async def test_the_queue_of_another_call_is_not_brought_along(world):
+    """Um player que perdeu a call dele ainda tem a fila: ela não toca na call de quem só abriu a Activity."""
+    world.bot.music.players[1] = world.player
+    world.player.channel_id = None
+    world.player.queue.append(song("de-outra-call", 2))
+    await open_player(world)
+    assert not world.player.done and len(world.player.queue) == 1

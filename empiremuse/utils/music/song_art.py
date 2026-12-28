@@ -68,7 +68,7 @@ class SongArt:
                 raise CoverError("url")
         except CoverError as error:
             if error.status == TOO_MANY:
-                self._paused_until = self._clock() + retry_after_seconds(error.retry_after)
+                self._paused_until = max(self._paused_until, self._clock() + retry_after_seconds(error.retry_after))
             return self._failed(song, error.code)
         except TimeoutError:
             return self._failed(song, "deadline")

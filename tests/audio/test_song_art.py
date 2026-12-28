@@ -167,3 +167,19 @@ async def test_a_429_stops_the_questions_for_as_long_as_spotify_asks():
     assert len(site.asked) == 1
     site.error, now[0] = None, 31.0
     assert await art.find(songs[1]) == ALBUM_ART
+
+
+@pytest.mark.regression
+async def test_a_shorter_429_does_not_cut_a_longer_pause():
+    waits, asked = iter(["120", "1"]), []
+
+    async def fetch(url):
+        asked.append(url)
+        raise CoverError("status", status=429, retry_after=next(waits))
+
+    now = [0.0]
+    art = SongArt(fetch=fetch, clock=lambda: now[0])
+    await asyncio.gather(*(art.find(song_link(PAGE + f"id{n}")) for n in range(2)))
+    now[0] = 60.0
+    assert await art.find(song_link(PAGE + "id3")) is None
+    assert len(asked) == 2

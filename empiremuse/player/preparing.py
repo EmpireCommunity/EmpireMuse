@@ -22,7 +22,7 @@ def request_of(inter: Any) -> Hashable:
     return getattr(inter, "id", None) or getattr(getattr(inter, "message", None), "id", None) or id(inter)
 
 
-def _idle(player: Any) -> bool:
+def is_idle(player: Any) -> bool:
     """Um player que ninguém ouve nem espera: sem música, fila, pedido, rádio ou estação, e que não fica na call à espera de música."""
     return (
         player.current is None
@@ -85,7 +85,7 @@ class Preparing:
             async with self.creating(player.guild_id):
                 if others := self._others(player, request):
                     self._made[player] = next(reversed(others))  # a marca viva mais nova; o último recusado o desfaz
-                elif _idle(player):
+                elif is_idle(player):
                     await player.destroy()
                     await asyncio.wait({player.closing}, timeout=CLOSING_WAIT_S)
         except Exception as error:  # noqa: BLE001 - a recusa já foi decidida; só o tipo vai ao log
