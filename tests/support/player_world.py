@@ -53,7 +53,8 @@ class Player(PlayerTasteMixin):
         self.votes, self.loop, self.locked, self.is_closing, self.paused = SongVotes(), False, False, False, False
         self.dj, self.named_dj, self.player_creator, self.restrict_mode = set(), set(), None, False
         self.control_lock, self.position, self.keep_connected, self.autoplay = ControlLock(), 0, False, False
-        self.radio_mode = self.station = self.radio_id = self.queue_undo = None
+        # sem ``radio_id``, como o ``LavalinkPlayer``: só o player da rádio 24 h o tem
+        self.radio_mode = self.station = self.queue_undo = None
         self.radio_epoch, self.failed_tracks, self.update = 0, deque(), False
         self.requests = RequestBook()
         self.channel_id, self.joined_at = world.channel.id, None
