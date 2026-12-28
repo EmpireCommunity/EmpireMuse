@@ -12,13 +12,14 @@ import logging
 import sys
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
+from functools import partial
 from typing import Any, NamedTuple, Optional, Union
 from urllib.parse import urlsplit
 
 import aiohttp
 
 from empiremuse import wavelink
-from empiremuse.player.call import Call, resolve_call, voice_channel, voice_guild
+from empiremuse.player.call import Call, look, resolve_call, voice_channel, voice_guild
 from empiremuse.player.refs import REFS_PER_USER, RefStore
 from empiremuse.player.results import Actor, Refused
 from empiremuse.player.seats import Seats
@@ -156,6 +157,13 @@ class PlayerSearch:
             return Refused("no_free_bot")
         return Spot(bot, guild_id, voice_channel(alive[0], guild_id, actor.user_id).id)
 
+    def queueing(self, actor: Actor) -> dict[str, Any]:
+        """Para quem não vê um player: pôr uma música na fila traria o bot agora? É uma prévia; quem decide é o ``enqueue``."""
+        call = resolve_call(self._pool, actor.user_id, actor.guild_id)
+        found = self._spot(actor) if isinstance(call, str) else look(call, actor.user_id)
+        refusal = found.code if isinstance(found, Refused) else found if isinstance(found, str) else None
+        return {"can_queue": refusal is None, "queue_refusal": refusal}
+
     def engines(self, actor: Actor) -> list[str] | Refused:
         spot = self._spot(actor)
         if isinstance(spot, Refused):
@@ -239,14 +247,18 @@ class PlayerSearch:
 
     async def resolve(self, actor: Actor, url: str) -> Answer:
         """A faixa, a lista ou, no vídeo aberto dentro de uma playlist, os dois links para a pessoa escolher."""
+        return await self._open(actor, url, partial(self._shown, actor.user_id))
 
-        def show(found: Found) -> Answer:
-            if found.name is None:
-                return {"kind": "track", "item": self._items(actor.user_id, found.tracks[:1])[0]}
-            items = self._items(actor.user_id, found.tracks[:REFS_PER_USER])
-            return {"kind": "list", "name": found.name, "total": len(found.tracks), "items": items}
+    async def open_saved(self, actor: Actor, url: str) -> Answer:
+        """O link de uma playlist do servidor, que a tela não vê: como ``resolve``, sem perguntar entre o vídeo e a playlist, porque a
+        pergunta levaria o link."""
+        return await self._open(actor, url, partial(self._shown, actor.user_id), want_list=True)
 
-        return await self._open(actor, url, show)
+    def _shown(self, user_id: int, found: Found) -> Answer:
+        if found.name is None:
+            return {"kind": "track", "item": self._items(user_id, found.tracks[:1])[0]}
+        items = self._items(user_id, found.tracks[:REFS_PER_USER])
+        return {"kind": "list", "name": found.name, "total": len(found.tracks), "items": items}
 
     async def open_list(self, actor: Actor, url: str) -> Found | Refused:
         """A lista inteira de um link, para guardar: pelas mesmas regras e vagas de ``resolve``, sem ``ref``. No vídeo aberto dentro de uma

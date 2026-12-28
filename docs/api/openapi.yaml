@@ -3026,7 +3026,7 @@ paths:
       operationId: getPlayer
       summary: O player da call em que a pessoa está agora
       description: |
-        Aceita a sessão do painel e a da Activity. A call é a em que os gateways dos bots veem a pessoa (na Activity, só no servidor da sessão): nenhum id de servidor, canal ou bot vem do pedido. Sem call com player, `{state: "detached", reason}` com status 200. Mostra o mesmo que o chat da própria call, inclusive em call privada. Limite próprio: 30 por minuto por pessoa, fora dos limites de leitura e da chave.
+        Aceita a sessão do painel e a da Activity. A call é a em que os gateways dos bots veem a pessoa (na Activity, só no servidor da sessão): nenhum id de servidor, canal ou bot vem do pedido. Sem call com player, `{state: "detached", reason, can_queue, queue_refusal}` com status 200; numa call sem player, `can_queue: true` diz que `POST /player/queue` traz o bot. Mostra o mesmo que o chat da própria call, inclusive em call privada. Limite próprio: 30 por minuto por pessoa, fora dos limites de leitura e da chave.
 
         `offset` devolve outra página da fila (200 músicas por página). `seq` é sempre 0 aqui: só conta no `/player/stream`.
       security:
@@ -3081,7 +3081,7 @@ paths:
 
         **Do painel para o bot** (texto JSON, até 1 KiB; `PlayerStreamCommand`): `subscribe` com `sub` e o token de sessão da pessoa (painel ou Activity), `unsubscribe`, `resync` (no máximo um `snapshot` a cada 2 s por assinatura) e `ping`/`pong`. O `sub` é sorteado pelo servidor do painel (22 a 64 caracteres de `A-Za-z0-9_-`, 128 bits ou mais) e **nunca é usado de novo**: repetido enquanto aberto, a assinatura antiga e a nova acabam. Depois de fechado, a nova não abre (`session_ended`). Ao fechar a aba o painel manda `unsubscribe` e descarta qualquer quadro de um `sub` que não conhece.
 
-        **Do bot para o painel** (`PlayerStreamFrame`): `to` diz a quais assinaturas o quadro vai; o resto é a mensagem para a aba. `snapshot` no começo, depois do `resync` e quando a pessoa entra em outra call; `patch` com as seções que mudaram, inteiras, e `seq` um a mais; `me` quando muda o que a pessoa pode fazer ou o voto dela (sem `seq`); `detached` quando ela não vê mais a call (a tela limpa tudo), e a assinatura continua: um `snapshot` chega se ela voltar. `bot_offline` é trocado por outro `detached` se o bot volta e ela não está em nenhuma call com player. Só depois de `session_ended` a assinatura acaba. `error` com `code: limit`: a assinatura não foi aberta (3 por sessão, 5 por pessoa, 500 por conexão).
+        **Do bot para o painel** (`PlayerStreamFrame`): `to` diz a quais assinaturas o quadro vai; o resto é a mensagem para a aba. `snapshot` no começo, depois do `resync` e quando a pessoa entra em outra call; `patch` com as seções que mudaram, inteiras, e `seq` um a mais; `me` quando muda o que a pessoa pode fazer ou o voto dela (sem `seq`); `detached` quando ela não vê mais a call (a tela limpa tudo), e a assinatura continua: um `snapshot` chega se ela voltar. `bot_offline` é trocado por outro `detached` se o bot volta e ela não está em nenhuma call com player. Enquanto a pessoa não vê um player, o `detached` volta quando `can_queue` ou `queue_refusal` muda. Só depois de `session_ended` a assinatura acaba. `error` com `code: limit`: a assinatura não foi aberta (3 por sessão, 5 por pessoa, 500 por conexão).
 
         O bot compara o estado uma vez por segundo, e logo depois de cada ação ou voto (com 200 ms ou mais entre duas comparações), e confere a sessão, o banimento, o gateway e a pessoa na call antes de cada envio. Uma aba aberta não conta como uso da sessão. Posição da música: `clock.paused` ? `position_ms` : `position_ms + (agora - at_ms) * rate`, até a duração, com o "agora" tirado de `server_ms`.
 
@@ -3442,6 +3442,99 @@ paths:
           $ref: "#/components/responses/PlayerRefused"
         "415":
           $ref: "#/components/responses/UnsupportedMedia"
+        "422":
+          $ref: "#/components/responses/PlayerRefused"
+        "429":
+          $ref: "#/components/responses/PlayerWait"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/PlayerRefused"
+  /api/v1/player/server-playlists:
+    get:
+      tags:
+        - Player
+      operationId: getPlayerServerPlaylists
+      summary: As playlists do servidor
+      description: |
+        Só existe com `player-server-playlists` em `/meta.features`. Aceita a sessão do painel e a da Activity.
+
+        As playlists da Jukebox, na ordem do servidor: o da Activity ou, no painel, o da call em que os gateways veem a pessoa. No painel fora de uma call a lista vem vazia. O link nunca sai do bot, e as que só servem de fonte de rádio também não.
+
+        Limite: 30 por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      responses:
+        "200":
+          description: As playlists.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlayerServerPlaylists"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/player/server-playlists/{id}/open:
+    post:
+      tags:
+        - Player
+      operationId: postPlayerServerPlaylistOpen
+      summary: Abre uma playlist do servidor
+      description: |
+        Só existe com `player-server-playlists` em `/meta.features`. Aceita a sessão do painel e a da Activity; a pessoa precisa estar numa call. Sem corpo.
+
+        Responde como `POST /player/resolve`, com as mesmas recusas, vagas e limite (os dois gastam o mesmo), mas nunca `choice_required`: um vídeo gravado dentro de uma playlist abre a playlist. Para tocar ou pôr na fila, use os `ref` nas rotas de sempre.
+
+        Um `id` que não existe, o de outro servidor e o de quem saiu da call são o mesmo `404`. Um link que o player não aceita é `url_refused`, sem o link.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+        - name: id
+          in: path
+          required: true
+          description: O `id` de `GET /player/server-playlists`.
+          schema: {$ref: "#/components/schemas/PlayerServerPlaylistId"}
+      responses:
+        "200":
+          description: A música ou a lista.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlayerOpenedPlaylist"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/PlayerRefused"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/PlayerRefused"
         "422":
           $ref: "#/components/responses/PlayerRefused"
         "429":
@@ -7632,10 +7725,18 @@ components:
       description: A pessoa não está numa call com player.
       type: object
       additionalProperties: false
-      required: [state, reason]
+      required: [state, reason, can_queue, queue_refusal]
       properties:
         state: {const: detached}
         reason: {enum: [left_call, no_player, moved, bot_offline, session_ended]}
+        can_queue: {$ref: "#/components/schemas/PlayerCanQueue"}
+        queue_refusal: {$ref: "#/components/schemas/PlayerQueueRefusal"}
+    PlayerCanQueue:
+      description: "`POST /player/queue` traria o bot para a call da pessoa agora? É uma prévia para a tela; quem decide é o pedido. No `/player/stream` não vem com `session_ended`, e o `detached` é mandado de novo quando muda (conferido a cada 3 segundos)."
+      type: boolean
+    PlayerQueueRefusal:
+      description: "Por que `can_queue` é `false`: o código que o pedido receberia. `null` quando ele é `true`."
+      enum: [null, not_in_voice, other_call, ambiguous_call, no_player, no_free_bot, bot_unavailable]
     PlayerState:
       oneOf:
         - $ref: "#/components/schemas/PlayerSnapshot"
@@ -7959,6 +8060,43 @@ components:
       required: [url]
       properties:
         url: {type: string, description: "Até 250 caracteres; acima disso, `url_refused`."}
+    PlayerServerPlaylistId:
+      description: "Opaco e estável enquanto o link da playlist não muda; vale só no servidor dela."
+      type: string
+      pattern: "^[0-9a-f]{32}$"
+    PlayerServerPlaylists:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, description, source, icon]
+            properties:
+              id: {$ref: "#/components/schemas/PlayerServerPlaylistId"}
+              name: {type: string, maxLength: 32}
+              description: {type: string, maxLength: 250}
+              source: {type: [string, "null"], description: "O site do link (`spotify`, `youtube`…); `null` quando ele não é um link do player: o curto só se sabe ao abrir, e os outros são `url_refused`."}
+              icon: {type: [string, "null"], description: "Um emoji Unicode, ou `null`."}
+    PlayerOpenedPlaylist:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, item]
+          properties:
+            kind: {const: track}
+            item: {$ref: "#/components/schemas/PlayerFoundSong"}
+        - type: object
+          additionalProperties: false
+          required: [kind, name, total, items]
+          properties:
+            kind: {const: list}
+            name: {type: string}
+            total: {type: integer, minimum: 1}
+            items: {type: array, minItems: 1, maxItems: 300, items: {$ref: "#/components/schemas/PlayerFoundSong"}}
     PlayerResolveResult:
       oneOf:
         - type: object
@@ -8368,6 +8506,8 @@ components:
           items: {type: string, pattern: "^[A-Za-z0-9_-]{22,64}$"}
         type: {const: detached}
         reason: {enum: [left_call, no_player, moved, bot_offline, session_ended]}
+        can_queue: {$ref: "#/components/schemas/PlayerCanQueue"}
+        queue_refusal: {$ref: "#/components/schemas/PlayerQueueRefusal"}
     PlayerFrameError:
       type: object
       additionalProperties: false

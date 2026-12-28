@@ -91,7 +91,8 @@ class ActivitySessionsHandler(ApiHandler):
         )
 
         self.finish()
-        self.ctx.pool.player_control.open_activity(instance.guild_id, int(user.id))
+        if store.first_opening(user.id, instance_id):  # a renovação da sessão não traz de volta o bot que alguém tirou
+            self.ctx.pool.player_control.open_activity(instance.guild_id, int(user.id))
 
     def _check_sessions(self) -> None:
         if not sessions_available(self.ctx.store, user_bans_of(self.ctx.pool)):

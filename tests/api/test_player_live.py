@@ -23,6 +23,11 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.critical]
 MINUTE = 60
 
 
+def gone(reason, refusal="not_in_voice"):
+    """O ``detached`` com a prévia do "+": ``refusal=None``, pôr uma música na fila traria o bot."""
+    return {"type": "detached", "reason": reason, "can_queue": refusal is None, "queue_refusal": refusal}
+
+
 async def watching(world=None, uid=1, **kw):
     """Uma pessoa com a aba aberta e o primeiro ``snapshot`` já recebido."""
     world = world or LiveWorld(**kw)
@@ -345,7 +350,7 @@ async def test_nothing_after_leaving_the_call_and_a_snapshot_on_return():
     world.join(1)
     await panel.tick()
 
-    assert seen == [{"type": "detached", "reason": "left_call"}]
+    assert seen == [gone("left_call")]
     assert panel.kinds(sub) == ["snapshot"]
 
 
@@ -371,7 +376,7 @@ async def test_the_call_is_checked_at_each_send_and_not_only_once_per_round(kind
             panel.say(type="resync", sub=sub)
     await panel.tick(2)
 
-    assert panel.got(subs[2]) == [{"type": "detached", "reason": "left_call"}]
+    assert panel.got(subs[2]) == [gone("left_call")]
     assert kind in panel.kinds(subs[3])
 
 
@@ -386,7 +391,7 @@ async def test_the_gateway_down_detaches_everybody_until_it_returns():
     world.gateway = True
     await panel.tick()
 
-    assert seen == [{"type": "detached", "reason": "bot_offline"}]
+    assert seen == [gone("bot_offline", "bot_unavailable")]
     assert panel.kinds(sub) == ["snapshot"]
 
 
@@ -414,8 +419,8 @@ async def test_a_real_bot_with_the_shard_down_sends_nothing_even_with_people_lea
     await panel.tick()
 
     assert first == ["snapshot"]
-    assert down == [{"type": "detached", "reason": "bot_offline"}]
-    assert panel.got(sub) == [{"type": "detached", "reason": "left_call"}]
+    assert down == [gone("bot_offline", "bot_unavailable")]
+    assert panel.got(sub) == [gone("left_call")]
 
 
 @pytest.mark.parametrize("opened", ["before", "during"])
@@ -441,8 +446,8 @@ async def test_offline_becomes_left_call_when_the_gateway_is_back_without_the_pe
     world.join(1)
     await panel.tick()
 
-    assert offline == [{"type": "detached", "reason": "bot_offline"}]
-    assert back == [{"type": "detached", "reason": "left_call"}]
+    assert offline == [gone("bot_offline", "bot_unavailable")]
+    assert back == [gone("left_call")]
     assert panel.kinds(sub) == ["snapshot"]
 
 
@@ -456,7 +461,7 @@ async def test_moving_to_another_call_clears_the_first_and_shows_the_second():
     await panel.tick()
 
     cleared, shown = panel.got(sub)
-    assert cleared == {"type": "detached", "reason": "moved"}
+    assert cleared == gone("moved", None)
     assert (shown["type"], shown["call"]["guild"]["id"]) == ("snapshot", "2")
 
 
@@ -468,7 +473,7 @@ async def test_two_calls_at_once_show_none():
 
     await panel.tick()
 
-    assert panel.got(sub) == [{"type": "detached", "reason": "moved"}]
+    assert panel.got(sub) == [gone("moved", "ambiguous_call")]
 
 
 async def test_the_player_that_ends_detaches_once():
@@ -477,7 +482,31 @@ async def test_the_player_that_ends_detaches_once():
     await panel.tick()
     await panel.tick()
 
-    assert panel.got(sub) == [{"type": "detached", "reason": "no_player"}]
+    assert panel.got(sub) == [gone("no_player", "no_player")]
+
+
+@pytest.mark.parametrize("guild_id", [None, 1])
+async def test_a_person_in_a_call_without_a_player_knows_that_a_song_brings_the_bot(guild_id):
+    """O motivo não basta: no painel ele é ``left_call`` dentro e fora de uma call."""
+    world = LiveWorld((1,))
+    world.without_player()
+    panel = Panel(world.pool)
+    sub = panel.open(panel.login(1, guild_id=guild_id))
+    await panel.tick()
+    inside = panel.got(sub)
+    world.leave(1)
+    await panel.tick(3)
+    outside = panel.got(sub)
+    for _ in range(4):
+        await panel.tick()
+    quiet = panel.got(sub)
+    world.join(1)
+    await panel.tick(3)
+    back = panel.got(sub)
+
+    reason = "no_player" if guild_id else "left_call"
+    assert inside == back == [gone(reason, None)]
+    assert (outside, quiet) == ([gone("left_call")], [])
 
 
 @pytest.mark.parametrize(
@@ -494,7 +523,7 @@ async def test_a_call_that_can_no_longer_be_read_detaches_and_the_rounds_wait(ch
     panel.link.wake.clear()
     await panel.tick()
 
-    assert panel.got(sub) == [{"type": "detached", "reason": reason}]
+    assert panel.got(sub) == [gone(reason, "other_call" if reason == "left_call" else reason)]
     assert not panel.link.wake.is_set()
 
 

@@ -29,6 +29,7 @@ from empiremuse.api.writes_player import (
     parse_resolve,
     parse_search,
 )
+from empiremuse.panel.sessions import Session
 from empiremuse.player.call import call_songs, look, others_in_queue, read_guild_data, resolve_call
 from empiremuse.player.results import Actor, Done, Refused, Result
 from empiremuse.player.saved import saved_cover
@@ -50,6 +51,11 @@ def _webp(png: bytes) -> bytes:
     with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
         image.save(out, "WEBP")
     return out.getvalue()
+
+
+def actor_of(session: Session) -> Actor:
+    user_id, place = int(session.user.id), session.place
+    return Actor(user_id, "panel") if place is None else Actor(user_id, "activity", place.guild_id)
 
 
 class PlayerHandler(ApiHandler):
@@ -94,7 +100,7 @@ class PlayerHandler(ApiHandler):
         )
 
     def _detached(self, reason: str) -> None:
-        self.write({"state": "detached", "reason": reason})
+        self.write({"state": "detached", "reason": reason, **self.ctx.player_search.queueing(actor_of(self.session))})
 
 
 class PlayerWriteHandler(DataHandler):
@@ -104,10 +110,7 @@ class PlayerWriteHandler(DataHandler):
 
     def actor(self) -> Actor:
         """Quem age, só da sessão. Na Activity o servidor é o dela; no painel decide a voz que os gateways veem."""
-        place = self.session.place
-        if place is None:
-            return Actor(int(self.session.user.id), "panel")
-        return Actor(int(self.session.user.id), "activity", place.guild_id)
+        return actor_of(self.session)
 
     @property
     def scope(self) -> str:

@@ -9,7 +9,9 @@ import disnake
 import pytest
 
 from empiremuse.cogs.music import Music
+from empiremuse.player.refs import RefStore
 from empiremuse.player.results import Actor, Done
+from empiremuse.player.search import PlayerSearch
 from empiremuse.utils.music.models import playback_steps
 from tests.support.player_world import Player, World, song
 
@@ -324,7 +326,10 @@ async def test_the_real_player_enters_the_call_and_waits_idle(world, monkeypatch
     world.channel.connect = AsyncMock(side_effect=enter)
     monkeypatch.setattr(LavalinkPlayer, "idling_mode", AsyncMock())
     monkeypatch.setattr(LavalinkPlayer, "hook_events", AsyncMock())
+    adding = PlayerSearch(world.pool, RefStore(lambda: 0.0)).queueing
+    before = adding(Actor(1, "panel"))
     await open_player(world)
     (player,) = made
+    assert before == adding(Actor(1, "activity", 1)) == {"can_queue": True, "queue_refusal": None}
     assert guild.me.voice is not None and player.channel_id == 50
     assert player.idle_endtime is not None and not player.is_closing

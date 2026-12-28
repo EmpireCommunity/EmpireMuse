@@ -17,7 +17,7 @@ from empiremuse.api.limits import (
     ACTIVITY_SIGNED_PER_MINUTE,
     ActivityExchanges,
 )
-from empiremuse.panel.sessions import SESSION_ACTIVITY
+from empiremuse.panel.sessions import ACTIVITY_TTL_SECONDS, SESSION_ACTIVITY
 from tests.api.helpers import SERVICE_KEY
 from tests.api.support import CODE, USER, ApiTestCase, body_of, error_code
 from tests.api.test_openapi_contract import SpecChecker, documented, load_spec
@@ -60,6 +60,24 @@ class OpeningTest(ActivityCase):
             self.io_loop.run_sync(self.wait_for_join)
         attempt.assert_awaited_once_with(self.world.player, self.world.channel)
         assert not self.world.bot.music.players
+
+    @pytest.mark.regression
+    def test_a_renovacao_na_mesma_instancia_nao_e_uma_nova_abertura(self):
+        """O bot que alguém tirou voltava a cada renovação, também com a sessão antiga já vencida."""
+        with patch.object(self.pool.player_control, "open_activity") as entered:
+            assert self.open().code == 201
+            self.advance(ACTIVITY_TTL_SECONDS + 1)
+            self.oauth.identities[CODE] = USER
+            assert self.open().code == 201
+            entered.assert_called_once_with(1, UID)
+
+            self.ctx.activity_store.destroy_user(USER["id"])  # o apagamento também esquece as aberturas
+            self.oauth.identities[CODE] = USER
+            assert self.open().code == 201
+            self.discord.people["i-outra"] = [USER["id"]]
+            self.oauth.identities[CODE] = USER
+            assert self.open(instance_id="i-outra").code == 201
+            assert entered.call_count == 3
 
     async def wait_for_join(self):
         await asyncio.gather(*self.world.service._tasks)

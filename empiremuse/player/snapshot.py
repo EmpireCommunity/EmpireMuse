@@ -7,6 +7,7 @@ serviço decide de novo. Todo texto de fora passa por ``clean_text`` com um teto
 
 from __future__ import annotations
 
+import re
 from itertools import islice
 from typing import Any, NamedTuple, Optional
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from empiremuse.player.queue_rules import free_slots
 from empiremuse.player.requests import Request, visible_to
 from empiremuse.player.service import in_radio, nothing_on, track_id_of
 from empiremuse.player.votes import call_listeners, nothing_before
+from empiremuse.rules.player_links import DESTINATION_MAX, read_track_link
 from empiremuse.rules.radio_stations import valid_uuid
 from empiremuse.rules.servers import approval_on
 from empiremuse.rules.skip_vote import Action, eligible_voters, recount, tally, votes_needed
@@ -30,6 +32,7 @@ NAME_MAX = 32  # nome de pessoa (o teto do Discord)
 SOURCE_MAX = 32
 LINK_MAX = 500
 QUEUE_PAGE = 200  # músicas por mensagem; o resto por ``GET /player?offset=``
+_LIST_IN_LINK = re.compile(r"[?&](?:in|list)=.*")  # o que o ``LavalinkTrack`` junta ao link
 CLOCK_SLACK_MS = 1_500  # o relógio só é mandado de novo se a posição real se afastou disso da que a tela calcula
 
 
@@ -82,6 +85,13 @@ def safe_link(url: Any) -> Optional[str]:
         return None
     domain = host.rpartition(".")[2]
     return url if "." in host and domain and not domain.isdecimal() and "[" not in parts.netloc else None
+
+
+def song_url(uri: Any) -> Optional[str]:
+    """O link da música sozinha: a faixa leva junto o da lista por onde foi aberta, que pode ser particular ou do servidor."""
+    if (link := read_track_link(uri, DESTINATION_MAX)) is not None:
+        return link.url
+    return safe_link(_LIST_IN_LINK.sub("", uri)) if isinstance(uri, str) else None
 
 
 def _avatar(user: Any) -> Optional[str]:
@@ -158,7 +168,7 @@ def track_fields(track: Any) -> dict[str, Any]:
 
 def found_item(track: Any, ref: str) -> dict[str, Any]:
     """A música de uma busca ou de uma lista: ninguém a pediu ainda, e o ``ref`` é de quem a viu."""
-    return {**track_fields(track), "requester": None, "url": safe_link(track.uri), "ref": ref}
+    return {**track_fields(track), "requester": None, "url": song_url(track.uri), "ref": ref}
 
 
 def _item(track: Any, scene: Scene) -> dict[str, Any]:
@@ -171,7 +181,7 @@ def track_section(scene: Scene) -> Optional[dict[str, Any]]:
     if track is None:
         return None
     if not is_live(track):
-        return {**_item(track, scene), "url": safe_link(track.uri)}
+        return {**_item(track, scene), "url": song_url(track.uri)}
     mode = scene.player.radio_mode
     name, title = _stored(getattr(mode, "name", "")), _stored(getattr(mode, "title", ""))
     live = {"title": title or name, "author": name, "duration_ms": None, "stream": True, "source": "radio"}

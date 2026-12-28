@@ -28,6 +28,7 @@ from empiremuse.api.handlers_playlists import playlist_routes
 from empiremuse.api.handlers_radio import radio_routes
 from empiremuse.api.handlers_member import member_routes
 from empiremuse.api.handlers_radio_favorites import radio_favorite_routes
+from empiremuse.api.handlers_server_playlists import server_playlist_routes
 from empiremuse.api.handlers_stations import station_routes
 from empiremuse.api.settings import ExternalPanelSettings, IPNetwork
 
@@ -55,6 +56,7 @@ def build_api_app(ctx: ApiContext) -> tornado.web.Application:
             *member_routes(),
             *player_routes(),
             *player_radio_routes(),
+            *server_playlist_routes(),
             *((*favorites_routes(), *playlist_routes()) if getattr(ctx, "playlists", None) is not None else ()),
             *(connection_routes() if getattr(ctx, "linked_accounts", None) is not None else ()),
             *(discover_routes() if getattr(ctx, "discover", None) is not None else ()),

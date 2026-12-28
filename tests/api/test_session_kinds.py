@@ -37,6 +37,8 @@ BOTH = {
     "/discover/similar",
     "/player/recent",
     "/player/radios",
+    "/player/server-playlists",
+    f"/player/server-playlists/{'a' * 32}/open",
     "/discover/mixes",
     "/discover/mixes/general",
     "/playlists",
