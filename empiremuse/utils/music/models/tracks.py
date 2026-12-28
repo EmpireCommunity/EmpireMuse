@@ -363,7 +363,11 @@ class LavalinkTrack(wavelink.Track):
 
     @property
     def thumb(self) -> str:
-        return self.info["artworkUrl"] or ""
+        """A imagem das mensagens do Discord. Uma música do Spotify sem a dela mostra a da playlist; na tela do player, nunca
+        (``snapshot.song_cover``)."""
+        if (own := self.info["artworkUrl"]) or self.info["sourceName"] != "spotify" or self.playlist is None:
+            return own or ""
+        return self.playlist.data.get("playlistInfo", {}).get("thumb") or ""
 
     @property
     def source_name(self):

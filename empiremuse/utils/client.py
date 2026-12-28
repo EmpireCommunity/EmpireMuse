@@ -843,8 +843,10 @@ class BotPool:
         if (covers := getattr(self, "player_covers", None)) is not None:
             await _shutdown_step("capas", 0.5, covers.aclose())
         from empiremuse.utils.music.covers import close_cover_service
+        from empiremuse.utils.music.song_art import close_song_art
 
         await _shutdown_step("workers de capa", 1, close_cover_service())
+        await _shutdown_step("capas do Spotify", 0.5, close_song_art())
         self.i18n.close()
         bots = [bot for bot in self.get_all_bots() if not bot.is_closed()]
         saves = []

@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Optional
@@ -195,22 +195,32 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
         self._creating: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()  # some quando ninguém a usa
         self.preparing = Preparing(now, self.creating)
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
-        self._activity_joins: set[int] = set()
+        self._entering: set[tuple[int, int]] = set()  # (servidor, pessoa) que acabou de entrar numa call
         self._tasks: set[asyncio.Task] = set()
         self._closed = False
         self._listeners: list[Callable[[], Any]] = []
 
     def open_activity(self, guild_id: int, user_id: int) -> None:
-        """Uma tentativa por servidor, sem esperar pela entrada para responder à Activity."""
+        """Uma tentativa por abertura, sem esperar pela entrada para responder à Activity."""
         from empiremuse.player.activity import join_activity
 
-        if self._closed or guild_id in self._activity_joins:
+        if not self._closed:
+            self._run(join_activity(self, guild_id, user_id))
+
+    def entered_call(self, guild_id: int, user_id: int) -> None:
+        """Alguém entrou numa call, visto por um dos bots: com a Activity deste servidor aberta, o bot tenta entrar, uma vez por entrada."""
+        from empiremuse.player.activity import join_after_entry
+
+        key, activity = (guild_id, user_id), getattr(self.pool, "activity_instances", None)
+        if self._closed or activity is None or key in self._entering or not activity.has_session(guild_id, user_id):
             return
-        self._activity_joins.add(guild_id)
-        task = asyncio.create_task(join_activity(self, guild_id, user_id))
+        self._entering.add(key)
+        self._run(join_after_entry(self, guild_id, user_id))
+
+    def _run(self, work: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        task.add_done_callback(lambda _: self._activity_joins.discard(guild_id))
 
     async def aclose(self) -> None:
         """No encerramento, antes de os bots fecharem: cancela e espera as tarefas que ninguém mais espera, e nenhuma outra começa (uma

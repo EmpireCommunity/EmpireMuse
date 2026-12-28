@@ -401,6 +401,14 @@ class PlayerLifecycleMixin:
             logger.exception("Falha em player_vc_disconnect", extra=guild_extra(getattr(player, "guild_id", None)))
 
     @commands.Cog.listener("on_voice_state_update")
+    async def activity_call_entered(
+        self, member: disnake.Member, before: disnake.VoiceState, after: disnake.VoiceState
+    ) -> None:
+        """Quem abriu a Activity antes de entrar na call também recebe o bot."""
+        if not member.bot and after.channel is not None and after.channel != before.channel:
+            self.bot.pool.player_control.entered_call(member.guild.id, member.id)
+
+    @commands.Cog.listener("on_voice_state_update")
     async def player_vc_disconnect(self, member: disnake.Member, before: disnake.VoiceState, after: disnake.VoiceState):
         try:
             player: LavalinkPlayer = self.bot.music.players[member.guild.id]

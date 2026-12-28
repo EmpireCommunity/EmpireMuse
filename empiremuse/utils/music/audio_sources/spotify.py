@@ -227,7 +227,8 @@ class SpotifyClient:
                         "duration_ms": int(item.get("duration") or 0),
                         "artists": artists,
                         "external_urls": {"spotify": track_url} if track_url else {},
-                        "album": {"name": "", "total_tracks": 1, "images": images, "external_urls": {}},
+                        # a página não diz a capa de cada música, e a da playlist não é a dela (``song_art.py`` a procura)
+                        "album": {"name": "", "total_tracks": 1, "images": [], "external_urls": {}},
                     }
                 }
             )
@@ -259,10 +260,6 @@ class SpotifyClient:
                     result["name"] = embed_result["name"]
                 if not result.get("images"):
                     result["images"] = embed_result["images"]
-                elif embed_result["tracks"]["items"]:
-                    for item in result["tracks"]["items"]:
-                        if item.get("track") and not item["track"].get("album", {}).get("images"):
-                            item["track"].setdefault("album", {})["images"] = result["images"]
                 return result
             raise GenericError(
                 "**O Spotify não retornou as faixas desta playlist (ela pode ser privada ou indisponível para bots).**"

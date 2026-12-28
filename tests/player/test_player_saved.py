@@ -12,11 +12,12 @@ LINKS = {
     "spotify": "https://open.spotify.com/track/abc123",
     "bandcamp": "https://banda.bandcamp.com/track/faixa-1",
 }
+ART = "https://i.scdn.co/image/ab67616d0000b273" + "a" * 24  # numa música do Spotify só a capa de um álbum vale
 
 
 def found(url, **kw):
     track = song("a", 1, **kw)
-    track.uri, track.thumb = url, "https://i.ytimg.com/a.jpg"
+    track.uri, track.thumb = url, ART
     return track
 
 
@@ -25,7 +26,7 @@ def test_the_song_comes_back_from_the_link_alone(source):
     track = track_of(item_of(found(LINKS[source])), 1001)
 
     assert (track.uri, track.info["sourceName"], track.requester) == (LINKS[source], source, 1001)
-    assert (track.duration, track.is_stream, track.thumb) == (200_000, False, "https://i.ytimg.com/a.jpg")
+    assert (track.duration, track.is_stream, track.thumb) == (200_000, False, ART)
     assert track.identifier == ("dQw4w9WgXcQ" if source == "youtube" else "")
     assert track.id is None and track.playlist is None  # nada do Lavalink, e o nome da playlist é particular
 

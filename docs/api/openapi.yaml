@@ -3461,6 +3461,8 @@ paths:
 
         `t/<id>`: uma música da call em que a pessoa está agora (a atual, uma da fila ou a de um pedido que espera o DJ e que ela pode ver). `r/<ref>`: uma que ela achou pela busca ou por link. `p/<playlist>.<item_id>`: uma guardada numa playlist dela, ou em `favorites` (só com `player-playlists`). `s/<uuid>`: o logo de uma estação ao vivo que `GET /player/radios` anunciou (o campo `logo`); sem logo é `404`, e enquanto ele não chega, `409 busy`. O `ref` do desfazer também vale em `r/`. Todo o resto, inclusive a música de outra call e o `ref` de outra pessoa, é o mesmo `404`; sem capa também é `404`.
 
+        Uma música do Spotify que chegou sem a capa dela (a de uma playlist) sai com `has_cover: true`: o bot procura a capa no primeiro pedido e responde `404` se não a acha, nunca com a imagem da playlist.
+
         A imagem é quadrada, sai já convertida e tem até `s` pixels de lado: uma capa menor não é ampliada. Se a capa ainda não estiver pronta após 3 segundos, a busca continua em segundo plano. Nesse caso, ou com 8 capas da pessoa já em andamento, a API responde `409 busy` com `Retry-After`. Limite: 240 por minuto por pessoa.
       security:
         - ServiceKey: []

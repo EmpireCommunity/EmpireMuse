@@ -320,3 +320,20 @@ async def test_confirmation_must_arrive_while_the_session_is_active():
 
     assert not bench.alive(active)
     assert bench.lookups == 1
+
+
+async def test_the_activity_is_open_while_discord_says_the_person_is_there():
+    """A sessão dura minutos depois de a tela fechar: quem entra numa call nesse meio não traz o bot."""
+    bench = Bench()
+    bench.open("1")
+    assert bench.instances.has_session(1, 1) and not bench.instances.has_session(2, 1)
+    assert await bench.instances.is_open(1, 1)
+
+    bench.discord.people[INSTANCE] = []
+    bench.clock.advance(KNOWN_S + 1)
+    assert not await bench.instances.is_open(1, 1) and bench.instances.has_session(1, 1)
+
+    bench.discord.error = OSError()
+    bench.clock.advance(KNOWN_S + 1)
+    assert await bench.instances.is_open(1, 1)  # sem resposta do Discord vale a sessão
+    assert not await bench.instances.is_open(1, 2)

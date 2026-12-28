@@ -22,6 +22,8 @@ MEDIA_KINDS = frozenset({ALBUM, PLAYLIST, ARTIST, TRACK})
 USER_ID_MAX = 64
 
 _MEDIA_ID = re.compile(r"[A-Za-z0-9]{1,64}")
+# o id inteiro: o mosaico de uma playlist é uma fila de ids de álbum, e o da playlist, do artista e do episódio têm outro começo
+_ALBUM_ART = re.compile(r"https://(?:i\.scdn\.co|[a-z0-9-]{1,63}\.spotifycdn\.com)/image/ab67616d[0-9a-f]{32}")
 _LOCALE = re.compile(r"intl-[a-z]{2}(?:-(?:[a-z]{2}|[0-9]{3}))?", re.IGNORECASE)
 
 
@@ -73,6 +75,18 @@ def parse_link(raw: object) -> Optional[SpotifyLink]:
     if kind == USER:
         return _user(ident)
     return SpotifyLink(kind, ident) if kind in MEDIA_KINDS and _MEDIA_ID.fullmatch(ident) else None
+
+
+def song_link(raw: object) -> Optional[SpotifyLink]:
+    """O link de uma música do Spotify; ``None`` para todo o resto."""
+    link = parse_link(raw)
+    return link if link is not None and link.kind == TRACK else None
+
+
+def is_song_art(image: object, collection: object = None) -> bool:
+    """A imagem é a de uma música, isto é, a capa de um álbum? As de playlist já foram parar nas músicas (T-1240). ``collection``: a imagem da
+    playlist de onde a música veio, que numa playlist curta é a do álbum da primeira."""
+    return isinstance(image, str) and image != collection and _ALBUM_ART.fullmatch(image) is not None
 
 
 def short_link(raw: object) -> Optional[str]:

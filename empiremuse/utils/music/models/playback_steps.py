@@ -15,6 +15,7 @@ from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.converters import fix_characters, md_link
 from empiremuse.utils.music.live_mark import is_live
+from empiremuse.utils.music.song_art import song_art
 from empiremuse.utils.music.errors import (
     error_code_text,
     log_unexpected_error,
@@ -478,6 +479,7 @@ async def _pn_start(self, req):
         if start_position:
             await asyncio.sleep(1)
 
+        await song_art().fill(track)
         await self.invoke_np(
             interaction=inter,
             force=True if (self.static or not self.loop or not self.is_last_message()) else False,
