@@ -229,7 +229,7 @@ class PlaylistListHandler(PlaylistsHandler):
     async def get(self) -> None:
         song = parse_has_item(self.query_arguments(*SONG))
         link = song_link((await self.find([song]))[0]) if song is not None else None
-        found = await self.ask(self.playlists.summaries(self.user_id, links=link is not None))
+        found = await self.ask(self.playlists.summaries(self.user_id))
         listed = [self.summary(playlist) for playlist in found]
         if link is not None:
             for head, playlist in zip(listed, found, strict=True):

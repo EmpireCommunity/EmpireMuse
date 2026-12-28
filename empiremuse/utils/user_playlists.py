@@ -43,12 +43,16 @@ logger = logging.getLogger(__name__)
 PLAYLISTS_DB = "user_playlists"
 ID_TRIES = 3
 STAR_TRIES = 2
-# o que a lista de playlists mostra, sem trazer os títulos e os links do banco
+# o que a lista de playlists mostra, sem trazer os títulos do banco
 _SUMMARY = ("owner", "name", "description", "rev", "created_at", "updated_at")
-_SUMMARY_ITEMS = ("item_id", "duration_ms", "cover_url")
+_SUMMARY_ITEMS = (
+    "item_id",
+    "duration_ms",
+    "cover_url",
+    "url",
+)  # o link também: é por ele que a capa do Spotify é achada
 SUMMARY_FIELDS = {**dict.fromkeys(_SUMMARY, 1), **{f"items.{name}": 1 for name in _SUMMARY_ITEMS}}
-LINK_FIELDS = {**SUMMARY_FIELDS, "items.url": 1}  # também para dizer em quais playlists uma música já está
-COVER_FIELDS = {"owner": 1, "rev": 1, "items.item_id": 1, "items.cover_url": 1}
+COVER_FIELDS = {"owner": 1, "rev": 1, "items.item_id": 1, "items.cover_url": 1, "items.url": 1}
 
 
 class PlaylistNotFound(Exception):
@@ -103,9 +107,9 @@ class UserPlaylists:
 
     # ------------------------------------------------------------------ leitura
 
-    async def summaries(self, user_id: int, *, links: bool = False) -> list[Playlist]:
-        """As favoritas e depois todas, da mais antiga à mais nova, com as músicas só pela metade (``links``: também o link de cada uma)."""
-        return await self._every(user_id, LINK_FIELDS if links else SUMMARY_FIELDS)
+    async def summaries(self, user_id: int) -> list[Playlist]:
+        """As favoritas e depois todas, da mais antiga à mais nova, com as músicas só pela metade."""
+        return await self._every(user_id, SUMMARY_FIELDS)
 
     async def all(self, user_id: int) -> list[Playlist]:
         """O que está guardado: sem as favoritas de quem nunca deu uma estrela."""

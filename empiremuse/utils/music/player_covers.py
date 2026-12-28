@@ -1,7 +1,8 @@
 """As capas do player no painel e na Activity: WebP de 96 e 480, numa fila que cede a vez à da Jukebox (PT-24). Nunca levanta.
 
 Reaproveita da Jukebox (``covers.py``) a lista de hosts, a busca com o endereço fixado e os tetos, e o processo isolado; nada mais é
-dividido. Até seis buscas avançam em paralelo. Só a conversão, uma por vez, espera a Jukebox para limitar o uso de CPU.
+dividido. A de uma música do Spotify que chegou sem a dela é pedida pelo link da música: o endereço vem de ``song_art.py``, dentro da
+mesma vez, e passa pela mesma lista de hosts. Até seis buscas avançam em paralelo. Só a conversão, uma por vez, espera a Jukebox para limitar o uso de CPU.
 Cada pessoa tem no máximo ``SHARE`` capas em voo, e as pessoas se revezam. Os dois tamanhos saem de um processo só, e cada URL é buscada uma vez. O processo principal nunca abre a
 imagem: confere os tamanhos e a assinatura do WebP. Quem diz se a pessoa pode ver a capa é quem chama; daqui não sai URL nenhuma.
 """
@@ -29,9 +30,11 @@ from empiremuse.rules.cover import (
     HostRule,
     host_allowed,
 )
+from empiremuse.rules.spotify_links import SpotifyLink, song_link
 from empiremuse.utils import sandbox
 from empiremuse.utils.music.cover_fetch import CoverError, CoverFetcher, cover_url
 from empiremuse.utils.music.covers import Fetch, cover_key, jukebox_quiet, run_worker
+from empiremuse.utils.music.song_art import song_art
 from empiremuse.utils.radio.logo import detect_format
 
 logger = logging.getLogger(__name__)
@@ -48,6 +51,7 @@ SHARE = 8  # das ``FLIGHTS_MAX``, quantas uma pessoa pede ao mesmo tempo
 
 Images = tuple[bytes, ...]
 Convert = Callable[[str, bytes], Awaitable[Images]]
+FindArt = Callable[[SpotifyLink], Awaitable[Optional[str]]]
 
 
 class Cover(NamedTuple):
@@ -125,9 +129,11 @@ class PlayerCovers:
         clock: Callable[[], float] = time.monotonic,
         ready: Optional[Callable[[], bool]] = None,
         wait_s: float = WAIT_S,
+        art: Optional[FindArt] = None,
     ) -> None:
         self._hosts, self._fetch, self._convert = hosts, fetch or CoverFetcher(hosts), convert
         self._quiet, self._wait_s = quiet, wait_s
+        self._art: FindArt = art or (lambda song: song_art().find(song))  # a instância do processo é lida na hora
         self._ready = ready or (lambda: sandbox.may_spawn(logger))
         self._cache: LRUCache[bytes, Images] = LRUCache(CACHE_BYTES, getsizeof=lambda images: sum(map(len, images)))
         self._misses: TTLCache[bytes, bool] = TTLCache(COVER_FAILURE_ENTRIES, COVER_FAILURE_TTL_S, timer=clock)
@@ -142,13 +148,14 @@ class PlayerCovers:
         return int(self._cache.currsize)
 
     async def webp(self, raw: object, side: int, user_id: int) -> Cover:
-        """A capa de ``raw`` (a URL que o nó deu à faixa) com até ``side`` pixels de lado, esperada até o prazo. A que outra pessoa já
+        """A capa de ``raw`` (a URL que o nó deu à faixa, ou o link de uma música do Spotify) com até ``side`` pixels de lado, esperada até o prazo. A que outra pessoa já
         pediu não conta na parte de ``user_id``."""
         url = cover_url(raw)
         if url is None:
             self._why("url inválida")
             return Cover()
-        if not host_allowed(self._hosts, url.raw_host or ""):
+        song = song_link(str(url))
+        if song is None and not host_allowed(self._hosts, url.raw_host or ""):
             self._refused_host()
             return Cover()
         key, at = cover_key(str(url)), SIDES.index(side)
@@ -164,7 +171,7 @@ class PlayerCovers:
                 return Cover()
             if len(self._flights) >= FLIGHTS_MAX or self._share[user_id] >= SHARE:
                 return Cover(pending=True)
-            flight = self._flights[key] = asyncio.get_running_loop().create_task(self._load(key, url, user_id))
+            flight = self._flights[key] = asyncio.get_running_loop().create_task(self._load(key, url, song, user_id))
             self._share[user_id] += 1
             flight.add_done_callback(lambda _done: self._landed(key, user_id))
         await asyncio.wait({flight}, timeout=self._wait_s)  # quem pediu pode ir embora: a busca segue para o cache
@@ -195,9 +202,19 @@ class PlayerCovers:
         if not self._share[user_id]:
             del self._share[user_id]
 
-    async def _load(self, key: bytes, url: yarl.URL, user_id: int) -> Optional[Images]:
+    async def _found(self, song: SpotifyLink) -> yarl.URL:
+        url = cover_url(await self._art(song))
+        if url is None:
+            raise CoverError("url")
+        if not host_allowed(self._hosts, url.raw_host or ""):
+            raise CoverError("host")
+        return url
+
+    async def _load(self, key: bytes, url: yarl.URL, song: Optional[SpotifyLink], user_id: int) -> Optional[Images]:
         try:
             async with self._turns.hold(user_id):  # limita os corpos em memória até o fim da conversão
+                if song is not None:
+                    url = await self._found(song)
                 body = await asyncio.wait_for(self._fetch(url), COVER_TOTAL_TIMEOUT_S + 1)
                 if (fmt := detect_format(body[:16])) not in COVER_FORMATS:
                     raise CoverError("format")

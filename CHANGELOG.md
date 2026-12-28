@@ -8,6 +8,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ## [Unreleased]
 
 ### Corrigido
+- Capas (T-1240): uma música do Spotify que veio de uma playlist aparece no player e na Activity com a capa dela, e não mais com a da playlist, também nas playlists salvas, nas favoritas, nas mais tocadas e nas filas de antes. A mensagem do player no Discord usa a mesma capa e, se ela não for achada, segue com a imagem da playlist.
 - Deploy: os dois compose da Hostinger, o `env.example.hostinger` e o egg do Pterodactyl passam as variáveis do painel externo, do player, da Activity e do relay das rádios (tudo desligado por padrão); o `deploy/README.md` diz como ligar.
 - Deploy, **ao atualizar:** se o seu `.env` tem a rede inteira do Traefik em `PANEL_TRUSTED_PROXY_CIDRS` (era a orientação anterior), troque pelo IP do Traefik com `/32` e recrie o bot. O compose e o bot ainda aceitam a rede inteira, sem aviso, e com ela qualquer container dessa rede pode forjar o IP do visitante.
 - Filtro de saída: a unit do filtro não declara mais `Before=empiremuse-host.service`, que impedia o bot de subir de novo depois de parado.

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from empiremuse.player.snapshot import cover_link, plain, safe_link, track_fields
+from empiremuse.player.snapshot import cover_to_save, plain, safe_link, song_cover, track_fields
 from empiremuse.rules.node_links import YOUTUBE
 from empiremuse.rules.isrc import valid_isrc
 from empiremuse.rules.player_links import DESTINATION_MAX, PlayerLink, read_track_link
@@ -34,13 +34,13 @@ def item_of(track: Any) -> Optional[Item]:
         fields["author"],
         fields["duration_ms"],
         link.url,
-        cover_link(track),
+        cover_to_save(track),
         valid_isrc(track.info.get("isrc")),
     )
 
 
 def saved_cover(item: Item) -> Optional[str]:
-    return safe_link(item.cover_url)
+    return song_cover(item.url, item.cover_url)
 
 
 def item_fields(item: Item) -> dict[str, Any]:
@@ -68,7 +68,7 @@ def track_of(item: Item, user_id: int) -> Optional[PartialTrack]:
         uri=link.url,
         title=plain(item.title),
         author=plain(item.author),
-        thumb=saved_cover(item) or "",
+        thumb=safe_link(item.cover_url) or "",
         duration=item.duration_ms or 0,
         requester=user_id,
         source_name=link.source,

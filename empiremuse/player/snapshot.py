@@ -20,6 +20,7 @@ from empiremuse.player.votes import call_listeners, nothing_before
 from empiremuse.rules.radio_stations import valid_uuid
 from empiremuse.rules.servers import approval_on
 from empiremuse.rules.skip_vote import Action, eligible_voters, recount, tally, votes_needed
+from empiremuse.rules.spotify_links import is_song_art, song_link
 from empiremuse.rules.text import clean_legacy_text, has_control_or_format, stored_text, visible_text
 from empiremuse.rules.usage import clean_text
 from empiremuse.utils.music.live_mark import is_live
@@ -103,12 +104,37 @@ def _person(user_id: int, scene: Scene) -> dict[str, Any]:
 # ---------------------------------------------------------------------- seções comuns
 
 
+def own_cover(url: Any, image: Any, collection: Any = None) -> Optional[str]:
+    """A imagem guardada, se é a da música: numa do Spotify ela pode ser a da playlist (``is_song_art``)."""
+    if song_link(url) is not None and not is_song_art(image, collection):
+        return None
+    return safe_link(image)
+
+
+def song_cover(url: Any, image: Any, collection: Any = None) -> Optional[str]:
+    """O que se pede a ``PlayerCovers``: a imagem da música ou, numa do Spotify sem a dela, o link da música, por onde a capa é achada."""
+    if (own := own_cover(url, image, collection)) is not None:
+        return own
+    link = song_link(url)
+    return link.url if link is not None else None
+
+
+def _track_images(track: Any) -> tuple[Any, Any, Any]:
+    try:
+        image = track.thumb
+    except KeyError:  # faixa sem capa no que o nó mandou
+        image = None
+    return track.uri, image, getattr(getattr(track, "playlist", None), "thumb", None)
+
+
 def cover_link(track: Any) -> Optional[str]:
     """O endereço da capa, que nunca sai do bot: a tela pede a imagem pelo id da música. A do ao vivo é a da rádio, não a da faixa."""
-    try:
-        return None if is_live(track) else safe_link(track.thumb)
-    except KeyError:  # faixa sem capa no que o nó mandou
-        return None
+    return None if is_live(track) else song_cover(*_track_images(track))
+
+
+def cover_to_save(track: Any) -> Optional[str]:
+    """A imagem que vai com a música para uma playlist da pessoa ou para as mais tocadas."""
+    return None if is_live(track) else own_cover(*_track_images(track))
 
 
 def _has_cover(track: Any) -> bool:
