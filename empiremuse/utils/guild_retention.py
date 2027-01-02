@@ -239,11 +239,11 @@ class GuildRetention:
     async def _delete_session(self, store: Store, guild_id: int) -> None:
         from empiremuse.cogs.player_resume import session_lock  # importação tardia: o cog importa o cliente do bot
 
-        async with session_lock(self.pool, int(store.database), guild_id):
+        async with session_lock(self.pool, int(store.collection), guild_id):
             if store.label == SESSIONS:
-                await session_store.delete_mongo_session(self.pool.mongo_database, store.database, guild_id)
+                await session_store.delete_mongo_session(self.pool.mongo_database, store.collection, guild_id)
             else:
-                await asyncio.to_thread(session_store.delete_local_session, store.database, guild_id)
+                await asyncio.to_thread(session_store.delete_local_session, store.collection, guild_id)
 
     def _forget(self, guild_id: int) -> None:
         """As cópias em memória; as dos documentos saem com o ``delete_many``, e as das capas no serviço delas."""
@@ -262,10 +262,10 @@ class GuildRetention:
             found[store] = await self._read(database, store)
         if mongo is not None:
             for bot_id in bot_ids:
-                store = Store(SESSIONS, bot_id, session_store.NEW_COLLECTION, _by_id)
+                store = Store(SESSIONS, session_store.NEW_COLLECTION, bot_id, _by_id)  # um banco, uma coleção por bot
                 found[store] = await self._read(mongo, store)
         for bot_id, guilds in (await asyncio.to_thread(self._session_files)).items():
-            found[Store(SESSION_FILES, bot_id, "", _by_id)] = {guild_id: [str(guild_id)] for guild_id in guilds}
+            found[Store(SESSION_FILES, "", bot_id, _by_id)] = {guild_id: [str(guild_id)] for guild_id in guilds}
         covers = found[COVERS] = {}
         for guild_id, doc_id in await CoverStore(database).traces():
             covers.setdefault(guild_id, []).append(doc_id)

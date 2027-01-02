@@ -91,7 +91,7 @@ class RetentionPool(Pool):
         await self.put("banned_guilds", gid, {"name": "Servidor", "banned_at": 1, "reason": ""})
         session_store.write_session_file(900, guild_id, b"{}")
         if self.mongo_database is not None:
-            await self.put(session_store.NEW_COLLECTION, gid, {"v": 1, "data": ""}, database="900")
+            await self.put("900", gid, {"v": 1, "data": ""}, database=session_store.NEW_COLLECTION)
 
     async def seed_shared(self, *guild_ids):
         """As capas que os servidores dividem; o primeiro de ``guild_ids`` foi o primeiro a usá-las."""
@@ -109,7 +109,7 @@ class RetentionPool(Pool):
         """Tudo o que está guardado, menos as marcas."""
         stored = {name: await self.docs(name) for name in COLLECTIONS if name != "guild_departures"}
         stored["bot_guilds"] = await self.docs("guilds", "900")
-        stored["sessions"] = await self.docs(session_store.NEW_COLLECTION, "900")
+        stored["sessions"] = await self.docs("900", session_store.NEW_COLLECTION)
         root = paths.RUNTIME_DIR / "local_database" / "player_sessions_json"
         stored["files"] = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
         return stored

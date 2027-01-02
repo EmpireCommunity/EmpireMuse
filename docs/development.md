@@ -114,7 +114,7 @@ Antes de apagar, cada bot pergunta ao Discord pelo servidor: só "não existe" o
 
 **Antes de ligar `GUILD_DATA_ERASE`, limpe à mão o que a volta não alcança:**
 
-1. As sessões do formato antigo, que nenhuma versão atual lê: a coleção `player_sessions` do banco de cada bot e `local_database/player_sessions/*.pkl`.
+1. As sessões do formato antigo, que nenhuma versão atual lê: o banco `player_sessions` do MongoDB (uma coleção por bot; não confunda com `player_sessions_json`, o atual) e os arquivos de `local_database/player_sessions/<id do bot>/`.
 2. O banco `<id do bot>` (coleção `guilds`) de um bot que saiu da configuração: o pool não conhece mais o id dele.
 
 ### Suporte e Códigos de Erro (`ERR-XXXXXX`)

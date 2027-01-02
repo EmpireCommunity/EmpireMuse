@@ -12,9 +12,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from empiremuse import paths
 from empiremuse.utils import db
 from empiremuse.utils.db import DBModel, MongoDatabase
+from empiremuse.utils.music import session_store
 from tests.support.mongo_local import uri_so_local
 from tests.support.retention_world import RetentionPool, erases_only_the_due_server
 
@@ -465,11 +465,11 @@ async def _ciclo_retencao_de_servidor():
     try:
         await erases_only_the_due_server(RetentionPool(banco, banco))
     finally:
-        for nome in ("global", "900"):
+        for nome in ("global", "900", session_store.NEW_COLLECTION):
             await cliente.drop_database(f"{prefixo}_{nome}")
         await cliente.close()
 
 
 def test_mongo_guild_retention_against_a_real_mongod(monkeypatch, tmp_path):
-    monkeypatch.setattr(paths, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path))
     asyncio.run(_ciclo_retencao_de_servidor())

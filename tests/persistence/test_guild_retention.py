@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from empiremuse import config_loader, paths
+from empiremuse import config_loader
 from empiremuse.utils import guild_retention
 from empiremuse.utils.db import LocalDatabase
 from empiremuse.utils.guild_retention import RETRY_S, SWEEP_INTERVAL_S, sweep_forever
@@ -29,7 +29,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.critical]
 
 @pytest.fixture
 def pool(tmp_path, monkeypatch):
-    monkeypatch.setattr(paths, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path))
     return RetentionPool(LocalDatabase(str(tmp_path / "db")))
 
 
@@ -65,8 +65,12 @@ async def test_count_mode_writes_only_the_marks_and_logs_only_totals(pool, caplo
         assert not any(secret in line for line in lines)
 
 
-async def test_the_deletion_takes_the_server_out_of_every_store_and_nothing_of_the_neighbour(pool, caplog):
+@pytest.mark.parametrize("sessions_in_database", [False, True])
+async def test_the_deletion_takes_the_server_out_of_every_store_and_nothing_of_the_neighbour(
+    pool, caplog, sessions_in_database
+):
     """T3, T5 (caches) e T9 (a linha de auditoria)."""
+    pool.mongo_database = pool.database if sessions_in_database else None
     await erases_only_the_due_server(pool)
 
     (audit,) = [r.getMessage() for r in caplog.records if "guild_erasure" in r.getMessage()]
@@ -255,12 +259,11 @@ async def test_a_late_write_keeps_the_mark_and_the_next_sweep_takes_it(pool, mon
         await pool.put("radio_favorites", GID, {"rev": 2})
         return result
 
-    monkeypatch.setattr(pool.guild_retention, "_erase", then_a_late_save)
-    assert await pool.sweep()
+    with monkeypatch.context() as patch:
+        patch.setattr(pool.guild_retention, "_erase", then_a_late_save)
+        assert await pool.sweep()
     assert list(await pool.marks()) == [str(GID)] and "status=PENDING" in caplog.text
 
-    monkeypatch.undo()
-    monkeypatch.setattr(paths, "RUNTIME_DIR", paths.Path(pool.database.dir).parent)
     assert await pool.sweep()
     assert (await pool.dump())["radio_favorites"] == {} and await pool.marks() == {}
 
