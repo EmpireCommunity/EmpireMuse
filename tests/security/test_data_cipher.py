@@ -639,18 +639,19 @@ def test_pool_boot_seals_the_files_with_a_key_and_warns_once_without(tmp_path, m
     queue = tmp_path / "runtime" / "local_database" / "saved_queues_json" / "users" / "45.json"
     queue.parent.mkdir(parents=True)
     queue.write_bytes(b"{}")
+    orphan = queue.with_name("45.json.abcd1234.tmp")
+    orphan.write_bytes(b"{}")
     pool = _pool(tmp_path, {KEY_ENV: KEY_A_B64 if configured else ""})
     try:
         with caplog.at_level(logging.WARNING):
             assert pool._setup_data_secrets(_Boot())
-        if configured:
-            pool.loop.run_until_complete(pool.seal_task)
+        pool.loop.run_until_complete(pool.seal_task)
     finally:
         pool.loop.close()
 
     assert queue.read_bytes().startswith(b"enc:v1:" if configured else b"{}")
     warnings = [record for record in caplog.records if "texto puro no disco" in record.getMessage()]
-    assert len(warnings) == (0 if configured else 1) and (pool.seal_task is None) is not configured
+    assert len(warnings) == (0 if configured else 1) and not orphan.exists()
 
 
 @pytest.mark.parametrize(

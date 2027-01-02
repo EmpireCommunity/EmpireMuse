@@ -40,9 +40,9 @@ def _header(path: Path) -> bytes:
         return file.read(_HEADER_BYTES)
 
 
-def is_current(path: Path) -> bool:
-    """Já está cifrado com a chave atual? Lê só o cabeçalho."""
-    return _cipher.is_current(_header(path).decode("ascii", "replace"))
+def needs_sealing(path: Path) -> bool:
+    """Há chave e o arquivo ainda não está cifrado com ela? Lê só o cabeçalho."""
+    return _cipher.available and not _cipher.is_current(_header(path).decode("ascii", "replace"))
 
 
 def _is_sealed(path: Path) -> bool:

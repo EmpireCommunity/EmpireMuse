@@ -88,8 +88,8 @@ def _reason(error: Exception) -> str:
 # ============================================================================ cópia e codificação (fora do laço)
 
 
-def snapshot(data: dict) -> dict:
-    """Cópia dos dados do player, tirada NO laço antes de a codificação ir para a thread.
+def snapshot[T](data: T) -> T:
+    """Cópia dos dados do player (ou das faixas da fila salva), tirada NO laço antes de a codificação ir para a thread.
 
     O player continua mudando o ``info`` das faixas e as filas; a thread só lê a cópia. Custa ~0,1 s no teto (a validação
     e a codificação, que custam ~0,9 s, é que saem do laço).
@@ -149,12 +149,12 @@ def read_local_sessions(bot_id: int | str) -> list[dict]:
 def mark_local_session(bot_id: int | str, guild_id: int | str, change: Callable[[dict], bool]) -> int:
     """Aplica ``change`` ao JSON da sessão e à cópia ``.bak``, cada um lido de novo; grava (atômico) os que mudaram e devolve quantos.
 
-    Quem chama segura a vez da sessão. Arquivo ausente é pulado; arquivo que o esquema recusa também (a retomada não o lê), com aviso.
-    Arquivo cifrado que não abre pode ter faixas da pessoa: fica como está, o outro é marcado e ``DecryptFailed`` levanta no fim. Falha de
-    E/S levanta ``OSError`` e deixa o arquivo como estava."""
+    Quem chama segura a vez da sessão. Arquivo ausente é pulado. O que não abre ou o esquema recusa pode ter faixas da pessoa: fica como
+    está, com aviso, o outro é marcado e a falha (``DecryptFailed`` ou ``SchemaError``) levanta no fim. Falha de E/S levanta ``OSError`` e
+    deixa o arquivo como estava."""
     guild = int(guild_id)
     aad = session_aad(bot_id, guild)
-    unopened: DecryptFailed | None = None
+    unread: DecryptFailed | SchemaError | None = None
     path = sessions_dir(bot_id) / f"{guild}.json"
     changed = 0
     for target in (path, path.with_name(f"{path.name}.bak")):
@@ -162,18 +162,15 @@ def mark_local_session(bot_id: int | str, guild_id: int | str, change: Callable[
             data = decode_session(read_stored(target, MAX_BYTES, aad), expected_id=guild)
         except FileNotFoundError:
             continue
-        except SchemaError as error:
-            logger.warning("Sessão do player não marcada: servidor %s, motivo %s", guild, error.code)
-            continue
-        except DecryptFailed as error:
-            logger.warning("Sessão do player não marcada: servidor %s, motivo %s", guild, error.reason)
-            unopened = error
+        except (DecryptFailed, SchemaError) as error:
+            logger.warning("Sessão do player não marcada: servidor %s, motivo %s", guild, _reason(error))
+            unread = error
             continue
         if change(data):
             write_stored(target, session_codec.encode_session(data), aad)
             changed += 1
-    if unopened is not None:
-        raise unopened
+    if unread is not None:
+        raise unread
     return changed
 
 

@@ -1,7 +1,7 @@
 """A passada da subida que cifra as filas salvas e as sessões do player deixadas em texto puro no disco, ou com a chave antiga.
 
 Roda em segundo plano, um dono por vez, na mesma vez das gravações e dos apagamentos dele: relê o arquivo ali e pula o que já saiu, então nunca
-recria um arquivo apagado. O que não abre fica como está. Só totais e motivos no log.
+recria um arquivo apagado. O que não abre fica como está. Sem chave, só remove os temporários que uma queda deixou. Só totais e motivos no log.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from empiremuse.serialization import session as session_codec
 from empiremuse.serialization.schema import SchemaError
 from empiremuse.utils.data_cipher import DecryptFailed
 from empiremuse.utils.music import session_store
-from empiremuse.utils.sealed_files import finish_in_thread, is_current, reseal
+from empiremuse.utils.sealed_files import finish_in_thread, needs_sealing, reseal
 
 logger = logging.getLogger(__name__)
 
@@ -62,11 +62,11 @@ async def _folders(pool: Any) -> list[_Folder]:
     ]
 
 
-def _is_done(path: Path) -> bool:
+def _has_work(path: Path) -> bool:
     try:
-        return is_current(path)
+        return needs_sealing(path)
     except OSError:
-        return False  # quem conta a falha é a vez do dono
+        return True  # quem conta a falha é a vez do dono
 
 
 def _pending(folder: _Folder) -> dict[int, list[str]]:
@@ -78,7 +78,7 @@ def _pending(folder: _Folder) -> dict[int, list[str]]:
                 match = folder.name.fullmatch(entry.name)
                 if match is None or not entry.is_file(follow_symlinks=False):
                     continue
-                if match["tmp"] or not _is_done(Path(entry.path)):
+                if match["tmp"] or _has_work(Path(entry.path)):
                     found.setdefault(int(match["id"]), []).append(entry.name)
     except FileNotFoundError:
         pass
@@ -94,7 +94,7 @@ def _seal_files(folder: _Folder, owner: int, names: list[str]) -> Counter[str]:
             if name.endswith(".tmp"):
                 path.unlink()
                 totals["orphans"] += 1
-            elif not is_current(path):  # uma gravação depois da listagem já o deixou na chave atual
+            elif needs_sealing(path):  # uma gravação depois da listagem já o deixou na chave atual
                 totals["resealed" if reseal(path, folder.max_bytes, folder.aad(owner)) else "sealed"] += 1
         except FileNotFoundError:
             continue  # apagado (ou terminado) depois da listagem

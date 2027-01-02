@@ -7,6 +7,7 @@ do contrato (a: um arquivo não para os outros; b: apagamento parcial; c: as vez
 import asyncio
 import logging
 import os
+import threading
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -266,21 +267,136 @@ async def test_an_erasure_with_a_session_that_does_not_open_is_partial_and_the_n
     assert await mundo.mundo.service.pending.read(ALVO) is None
 
 
+@pytest.mark.usefixtures("disk_key")
+@pytest.mark.parametrize("failure", ["schema", "disk"])
+async def test_a_session_that_cannot_be_marked_makes_the_erasure_partial_and_the_next_server_is_still_marked(
+    tmp_path, monkeypatch, failure
+):
+    """SEC-12: o que o esquema recusa também pode ter faixas dela."""
+    mundo = Mundo("file", monkeypatch, tmp_path)
+    await mundo.gravar(sessao())
+    await mundo.gravar(sessao(GUILD_2))
+    if failure == "schema":
+        aad = session_store.session_aad(BOT_ID, SERVIDOR)
+        sealed_files.write_stored(session_path(), b'{"v": 1, "queue": []}', aad)
+    else:
+        real = sealed_files.write_private_atomic
+
+        def full_disk(path, data):
+            if path == session_path():
+                raise OSError("disco cheio")
+            real(path, data)
+
+        monkeypatch.setattr(sealed_files, "write_private_atomic", full_disk)
+    before = session_path().read_bytes()
+
+    report = await mundo.apagar()
+
+    assert report.status is ErasureStatus.PARTIAL and report.failed == ("player_sessions",)
+    assert session_path().read_bytes() == before
+    for suffix in ("", ".bak"):
+        assert marcadas(session_at(session_path(GUILD_2, suffix), BOT_ID, GUILD_2)) == ESPERADO
+    if failure == "schema":
+        assert marcadas(session_at(session_path(suffix=".bak"), BOT_ID, SERVIDOR)) == ESPERADO
+
+
 # ============================================================================ c) as vezes
 
 
-async def test_saving_a_queue_waits_for_the_turn_of_the_member():
+def save_command():
+    """``/save_queue`` de verdade, com três faixas na fila."""
     from tests.support.formato_fila_salva import Music, montar_cenario, tres_faixas
 
-    use_key(KEY)
     cog, inter = montar_cenario(None, tres_faixas())
+    return cog, inter, lambda: Music.save_queue.callback(cog, inter)
+
+
+async def test_saving_a_queue_answers_first_and_waits_for_the_turn_of_the_member():
+    use_key(KEY)
+    cog, inter, save = save_command()
     path = saved_queue.saved_queue_path(inter.author.id)
     async with cog.bot.pool.user_locks.lock(inter.author.id):
-        saving = asyncio.create_task(Music.save_queue.callback(cog, inter))
+        saving = asyncio.create_task(save())
         await asyncio.sleep(0.05)
         assert not path.exists()
+        assert inter.response.enviados == [("defer", {"ephemeral": True})]  # a interação não vence na espera
     await saving
     assert path.read_bytes().startswith(b"enc:v1:")
+    assert len(inter.response.enviados) == 1 and len(inter.embeds) == 1
+
+
+async def test_a_queue_saved_behind_an_erasure_is_not_written_and_the_member_is_told():
+    """CR-15: o relatório do apagamento já disse que a fila saiu."""
+    use_key(KEY)
+    cog, inter, save = save_command()
+    pool = cog.bot.pool
+    async with pool.user_locks.lock(inter.author.id):
+        saving = asyncio.create_task(save())
+        await asyncio.sleep(0.05)
+        pool.erasure_tombstones.mark(inter.author.id)
+    with pytest.raises(GenericError, match="foram apagados enquanto"):
+        await saving
+
+    assert not saved_queue.has_saved_queue(inter.author.id) and inter.embeds == []
+    await save()  # um pedido novo, depois do apagamento, grava
+    assert saved_queue.has_saved_queue(inter.author.id)
+
+
+async def test_the_queue_is_encoded_outside_the_loop_from_a_copy(monkeypatch):
+    use_key(KEY)
+    tracks, real, threads = [faixa_info(0, title="Antes")], saved_queue.encode_saved_queue, []
+
+    def encode(copied, *args):
+        threads.append(threading.current_thread())
+        tracks[0]["title"] = "Depois"  # o player muda a faixa com a gravação em curso
+        return real(copied, *args)
+
+    monkeypatch.setattr(saved_queue, "encode_saved_queue", encode)
+    await saved_queue.store_saved_queue(MEMBER, tracks, SERVIDOR, NOW)
+
+    assert threads != [threading.main_thread()] and await titles() == ["Antes"]
+
+
+@pytest.mark.parametrize("work", ["pass", "save", "erasure"])
+async def test_a_cancelled_work_keeps_the_turn_while_its_thread_still_writes(pool, monkeypatch, work):
+    await seed(None)
+    cog, inter, save = save_command()
+    use_key(KEY)
+    loop, inside, go_on = asyncio.get_running_loop(), asyncio.Event(), asyncio.Event()
+    real = sealed_files.write_private_atomic
+
+    def slow_write(path, data):
+        loop.call_soon_threadsafe(inside.set)
+        asyncio.run_coroutine_threadsafe(go_on.wait(), loop).result(10)
+        real(path, data)
+
+    def turn():
+        """A vez de quem está gravando; sem ninguém nela, um lock novo e livre."""
+        if work == "save":
+            return cog.bot.pool.user_locks.lock(inter.author.id)
+        if work == "erasure":
+            return player_resume.session_lock(pool, BOT_ID, SERVIDOR)
+        return pool.user_locks.lock(MEMBER)
+
+    monkeypatch.setattr(sealed_files, "write_private_atomic", slow_write)
+    monkeypatch.setattr(player_resume, "_forget_requester", lambda data, user_id: True)
+    if work == "pass":
+        saved_queue.delete_saved_queues(OTHER)
+    jobs = {
+        "pass": lambda: run_pass(pool),
+        "save": save,
+        "erasure": lambda: player_resume.forget_in_local_sessions(pool, BOT_ID, MEMBER),
+    }
+    task = asyncio.create_task(jobs[work]())
+    await asyncio.wait_for(inside.wait(), 10)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    held = turn().locked()
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert held and not turn().locked()
 
 
 async def test_a_cancelled_write_keeps_the_turn_until_it_ends(pool):
@@ -394,7 +510,7 @@ async def test_the_pass_seals_reseals_counts_and_cleans_only_its_two_folders(poo
         "0 com falha de leitura ou gravação, 2 temporário(s) removido(s)."
     )
     assert not any(path.exists() for path in orphans) and all(path.read_bytes() == b"{}" for path in kept)
-    assert sealed_files.is_current(session_path(suffix=".bak"))  # a cópia, por si
+    assert not sealed_files.needs_sealing(session_path(suffix=".bak"))  # a cópia, por si
 
     saved_queue.saved_queue_path(7).unlink()
     saved_queue.delete_saved_queues(OTHER)
@@ -405,6 +521,20 @@ async def test_the_pass_seals_reseals_counts_and_cleans_only_its_two_folders(poo
     assert line.levelno == logging.INFO and ": 0 cifrado(s), 0 recifrado(s)" in line.getMessage()
     use_key(KEY)  # zero recifrados e zero ilegíveis: a chave antiga sai e tudo abre
     assert await titles() == ["Canção"] and len(session_store.read_local_sessions(BOT_ID)) == 2
+
+
+async def test_without_a_key_the_pass_only_removes_the_orphans(pool):
+    """SEC-12: o temporário de uma queda não fica em texto puro no disco, com ou sem chave."""
+    await seed(KEY)
+    use_key(None)
+    save_session(GUILD_2)
+    before = stored()
+    orphans = [saved_queue.queues_dir() / f"{MEMBER}.json.abcd1234.tmp", session_path(suffix=".abcd1234.tmp")]
+    for path in orphans:
+        path.write_bytes(b"{}")
+
+    assert await run_pass(pool) == {"orphans": 2}
+    assert stored() == before
 
 
 async def test_the_pass_goes_on_after_a_disk_failure_and_pauses_between_owners(pool, monkeypatch):
@@ -438,7 +568,7 @@ async def test_a_folder_that_cannot_be_listed_or_a_file_that_cannot_be_read_is_c
         raise PermissionError("negado")
 
     with monkeypatch.context() as patch:
-        patch.setattr(seal_pass, "is_current", denied)
+        patch.setattr(seal_pass, "needs_sealing", denied)
         assert await run_pass(pool) == {"failed": 4}
     monkeypatch.setattr(os, "scandir", denied)
     monkeypatch.setattr(session_store, "stored_bot_ids", lambda: [])

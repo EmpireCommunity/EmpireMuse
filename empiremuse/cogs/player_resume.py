@@ -93,7 +93,7 @@ async def forget_in_local_sessions(pool: Any, bot_id: int, user_id: int) -> int:
         async with session_lock(pool, bot_id, guild_id):
             try:
                 marked += await finish_in_thread(session_store.mark_local_session, bot_id, guild_id, change)
-            except (OSError, DecryptFailed) as error:
+            except (OSError, DecryptFailed, SchemaError) as error:
                 failure = error
     if failure is not None:
         raise failure

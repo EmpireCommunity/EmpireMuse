@@ -1264,11 +1264,12 @@ class BotPool:
             ]
             codec.trust_plaintext = plans_trust(plans)  # antes de qualquer leitura: texto puro só vale num banco legado
             self.data_secrets_task = self.loop.create_task(run_migration(plans, codec))
-            self.seal_task = self.loop.create_task(run_seal_pass(self))
         elif decision.start:
             logger.warning(
                 "%s não configurada: filas salvas e sessões do player ficam em texto puro no disco.", KEY_ENV
             )
+        if decision.start:  # sem chave, só remove os temporários órfãos
+            self.seal_task = self.loop.create_task(run_seal_pass(self))
         return decision.start
 
     def _open_fixed_relay(self, boot: BootReport, lavalink_servers: dict, start_local: bool) -> bool:

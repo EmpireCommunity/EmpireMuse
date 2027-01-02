@@ -87,13 +87,13 @@ a cópia `.bak`) são dados pessoais. Com `EMPIREMUSE_DATA_KEY`, elas passam a s
   que não guardam credencial. O que não abre é pulado e fica como está, com um WARNING só com o motivo; um arquivo nunca para os outros.
 - **Gravação**: com chave, só bytes cifrados vão ao disco, também no temporário. Uma gravação normal substitui um arquivo que não abre, porque o estado novo é o
   que vale.
-- **Sem chave**: funciona em texto puro, com um WARNING por subida. Texto puro nunca substitui um arquivo cifrado: essa gravação é recusada, com WARNING.
+- **Sem chave**: funciona em texto puro, com um WARNING por subida; a passada só remove os temporários órfãos. Texto puro nunca substitui um arquivo cifrado: essa gravação é recusada, com WARNING.
 - **Tetos**: o texto puro mantém o teto de cada formato; o arquivo cifrado vai até `16 + 4*ceil((teto + 28) / 3)` bytes.
 - **Passada da subida**: em segundo plano, numa thread e com pausas, cifra o texto puro e recifra o da chave antiga, também na `.bak`, e remove os temporários
   órfãos só dessas duas pastas. Cada troca é atômica e roda na vez do dono (`pool.user_locks` na fila, `session_lock` na sessão), a mesma das gravações, do apagamento
   de uma pessoa, da exclusão de um servidor e do `hardreset`. Um arquivo apagado nunca volta. O log traz só os totais e os motivos.
-- **Apagamento de uma pessoa**: a fila sai pelo nome do arquivo, abra ou não. Uma sessão que não abre pode ter faixas dela: o passo fica parcial e pendente, o
-  arquivo fica, e a próxima subida tenta de novo. Com a chave perdida de vez, todo apagamento fica parcial até o arquivo ser regravado por um player daquele servidor ou
+- **Apagamento de uma pessoa**: a fila sai pelo nome do arquivo, abra ou não. Uma sessão que não abre ou que o esquema recusa pode ter faixas dela: o passo fica parcial e pendente, o
+  arquivo fica, e a próxima subida tenta de novo. Com a chave perdida de vez ou o arquivo corrompido, todo apagamento fica parcial até o arquivo ser regravado por um player daquele servidor ou
   apagado à mão pelo operador.
 
 **Quando a chave antiga pode sair**: `EMPIREMUSE_DATA_KEY_OLD` só pode ser apagada depois de uma subida em que a linha "Filas salvas e sessões no disco" mostre zero
@@ -108,7 +108,7 @@ Antes de voltar, copie `local_database/saved_queues_json/` e `local_database/pla
 | Ameaça | Resposta |
 |---|---|
 | Cópia do disco ou de um backup | Só arquivos cifrados; a chave fica no ambiente do processo. |
-| Chave errada ou ausente na subida | Nada é regravado pela passada; com a chave certa de volta, tudo abre. |
+| Chave errada ou ausente na subida | A passada não regrava nem apaga o que não abre, e sem chave uma gravação por cima é recusada. Com a chave certa de volta, abre o que ainda estiver lá. Não volta o que mudou no meio: com a chave errada, uma gravação normal substitui o arquivo; com a errada ou sem chave, um player que termina apaga a sessão daquele servidor, e a pessoa pode apagar os próprios dados. |
 | Queda no meio da passada | Troca atômica: fica o arquivo antigo ou o novo; a próxima subida termina e remove o temporário. |
 | Arquivo de uma pessoa posto no nome de outra | O AAD falha e o arquivo não abre. |
 | Dado apagado que volta pela passada | A passada relê o arquivo na vez do dono e pula o que já saiu. |

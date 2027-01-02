@@ -24,6 +24,7 @@ from empiremuse.serialization.schema import SchemaError
 from empiremuse.utils.data_cipher import DecryptFailed, associated_data
 from empiremuse.utils.music.guild_text import guild_text_sync
 from empiremuse.utils.music.errors import GenericError
+from empiremuse.utils.music.session_store import snapshot
 from empiremuse.utils.sealed_files import finish_in_thread, read_stored, write_stored
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,10 @@ def _read_queue(user_id: Union[int, str]) -> dict:
     return decode_saved_queue(read_stored(saved_queue_path(user_id), MAX_BYTES, queue_aad(user_id)))
 
 
+def _write_queue(user_id: Union[int, str], tracks: list, created_at: datetime, guild_id: int) -> None:
+    write_stored(saved_queue_path(user_id), encode_saved_queue(tracks, created_at, guild_id), queue_aad(user_id))
+
+
 async def load_saved_queue(user_id: Union[int, str], guild_id: Union[int, str], guild=None) -> dict:
     """``{"tracks": [info...], "created_at", "guild_id"}`` da fila salva do usuário, ou ``GenericError``."""
     try:
@@ -117,14 +122,12 @@ async def store_saved_queue(
 ) -> None:
     """Grava a fila em JSON (atômico, 0600). Quem chama segura ``pool.user_locks`` do membro."""
     try:
-        raw = encode_saved_queue(tracks, created_at, guild_id)
+        await finish_in_thread(_write_queue, user_id, snapshot(tracks), created_at, guild_id)
     except SchemaError as error:
         logger.warning(
             "Fila não salva (dados incompatíveis): servidor %s, campo %s, motivo %s", guild_id, error.path, error.code
         )
         raise GenericError(guild_text_sync(guild, "legacy.saved_queue.save_incompatible")) from None
-    try:
-        await finish_in_thread(write_stored, saved_queue_path(user_id), raw, queue_aad(user_id))
     except OSError as error:
         logger.warning("Fila não salva (falha ao gravar): servidor %s, motivo %s", guild_id, type(error).__name__)
         raise GenericError(guild_text_sync(guild, "legacy.saved_queue.save_failed")) from None
