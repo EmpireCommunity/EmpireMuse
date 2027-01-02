@@ -60,6 +60,7 @@ DEFAULT_CONFIG = {
     "PRESENCE_INTERVAL": 900,
     "SOURCE_REPO": branding.SOURCE_REPO_GIT,
     "SUPPORT_SERVER": branding.SUPPORT_SERVER_URL,
+    "REPORT_PROBLEM_URL": branding.REPORT_PROBLEM_URL,
     # Perfil da aplicação no Discord, gravado por cada bot ao iniciar. Vazio = não mexer no campo. A descrição aceita {prefix},
     # {bots}, {panel_url} e {support_url} (linha cujo marcador fica vazio sai) e \n escrito à mão como quebra de linha.
     "APP_DESCRIPTION": DEFAULT_DESCRIPTION,

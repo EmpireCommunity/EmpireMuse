@@ -3026,7 +3026,7 @@ paths:
       operationId: getPlayer
       summary: O player da call em que a pessoa está agora
       description: |
-        Aceita a sessão do painel e a da Activity. A call é a em que os gateways dos bots veem a pessoa (na Activity, só no servidor da sessão): nenhum id de servidor, canal ou bot vem do pedido. Sem call com player, `{state: "detached", reason, can_queue, queue_refusal}` com status 200; numa call sem player, `can_queue: true` diz que `POST /player/queue` traz o bot. Mostra o mesmo que o chat da própria call, inclusive em call privada. Limite próprio: 30 por minuto por pessoa, fora dos limites de leitura e da chave.
+        Aceita a sessão do painel e a da Activity. A call é a em que os gateways dos bots veem a pessoa (na Activity, só no servidor da sessão): nenhum id de servidor, canal ou bot vem do pedido. Sem call com player, `{state: "detached", reason, can_queue, queue_refusal, invite_url}` com status 200; numa call sem player, `can_queue: true` diz que `POST /player/queue` traz o bot. Na Activity, sem nenhum bot no servidor da sessão, `queue_refusal` é `bot_not_in_server` e `invite_url` traz o convite. Mostra o mesmo que o chat da própria call, inclusive em call privada. Limite próprio: 30 por minuto por pessoa, fora dos limites de leitura e da chave.
 
         `offset` devolve outra página da fila (200 músicas por página). `seq` é sempre 0 aqui: só conta no `/player/stream`.
       security:
@@ -3081,7 +3081,7 @@ paths:
 
         **Do painel para o bot** (texto JSON, até 1 KiB; `PlayerStreamCommand`): `subscribe` com `sub` e o token de sessão da pessoa (painel ou Activity), `unsubscribe`, `resync` (no máximo um `snapshot` a cada 2 s por assinatura) e `ping`/`pong`. O `sub` é sorteado pelo servidor do painel (22 a 64 caracteres de `A-Za-z0-9_-`, 128 bits ou mais) e **nunca é usado de novo**: repetido enquanto aberto, a assinatura antiga e a nova acabam. Depois de fechado, a nova não abre (`session_ended`). Ao fechar a aba o painel manda `unsubscribe` e descarta qualquer quadro de um `sub` que não conhece.
 
-        **Do bot para o painel** (`PlayerStreamFrame`): `to` diz a quais assinaturas o quadro vai; o resto é a mensagem para a aba. `snapshot` no começo, depois do `resync` e quando a pessoa entra em outra call; `patch` com as seções que mudaram, inteiras, e `seq` um a mais; `me` quando muda o que a pessoa pode fazer ou o voto dela (sem `seq`); `detached` quando ela não vê mais a call (a tela limpa tudo), e a assinatura continua: um `snapshot` chega se ela voltar. `bot_offline` é trocado por outro `detached` se o bot volta e ela não está em nenhuma call com player. Enquanto a pessoa não vê um player, o `detached` volta quando `can_queue` ou `queue_refusal` muda. Só depois de `session_ended` a assinatura acaba. `error` com `code: limit`: a assinatura não foi aberta (3 por sessão, 5 por pessoa, 500 por conexão).
+        **Do bot para o painel** (`PlayerStreamFrame`): `to` diz a quais assinaturas o quadro vai; o resto é a mensagem para a aba. `snapshot` no começo, depois do `resync` e quando a pessoa entra em outra call; `patch` com as seções que mudaram, inteiras, e `seq` um a mais; `me` quando muda o que a pessoa pode fazer ou o voto dela (sem `seq`); `detached` quando ela não vê mais a call (a tela limpa tudo), e a assinatura continua: um `snapshot` chega se ela voltar. `bot_offline` é trocado por outro `detached` se o bot volta e ela não está em nenhuma call com player. Enquanto a pessoa não vê um player, o `detached` volta quando `can_queue`, `queue_refusal` ou `invite_url` muda. Só depois de `session_ended` a assinatura acaba. `error` com `code: limit`: a assinatura não foi aberta (3 por sessão, 5 por pessoa, 500 por conexão).
 
         O bot compara o estado uma vez por segundo, e logo depois de cada ação ou voto (com 200 ms ou mais entre duas comparações), e confere a sessão, o banimento, o gateway e a pessoa na call antes de cada envio. Uma aba aberta não conta como uso da sessão. Posição da música: `clock.paused` ? `position_ms` : `position_ms + (agora - at_ms) * rate`, até a duração, com o "agora" tirado de `server_ms`.
 
@@ -3501,7 +3501,7 @@ paths:
 
         Responde como `POST /player/resolve`, com as mesmas recusas, vagas e limite (os dois gastam o mesmo), mas nunca `choice_required`: um vídeo gravado dentro de uma playlist abre a playlist. Se o link gravado é o de uma música só, `item.url` é `null`. Para tocar ou pôr na fila, use os `ref` nas rotas de sempre.
 
-        Um `id` que não existe e o de outro servidor são o mesmo `404`. Quem está fora de uma call recebe `404` no painel, que não tem outro servidor para olhar, e `409 not_in_voice` na Activity. Um link que o player não aceita é `url_refused`, sem o link.
+        Um `id` que não existe e o de outro servidor são o mesmo `404`. Quem está fora de uma call recebe `404` no painel, que não tem outro servidor para olhar, e `409 not_in_voice` na Activity (`409 bot_not_in_server` se o bot saiu do servidor). Um link que o player não aceita é `url_refused`, sem o link.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -7731,18 +7731,23 @@ components:
       description: A pessoa não está numa call com player.
       type: object
       additionalProperties: false
-      required: [state, reason, can_queue, queue_refusal]
+      required: [state, reason, can_queue, queue_refusal, invite_url]
       properties:
         state: {const: detached}
         reason: {enum: [left_call, no_player, moved, bot_offline, session_ended]}
         can_queue: {$ref: "#/components/schemas/PlayerCanQueue"}
         queue_refusal: {$ref: "#/components/schemas/PlayerQueueRefusal"}
+        invite_url: {$ref: "#/components/schemas/PlayerInviteUrl"}
     PlayerCanQueue:
       description: "`POST /player/queue` traria o bot para a call da pessoa agora? É uma prévia para a tela; quem decide é o pedido, que ainda confere a configuração do servidor, o canal de texto e o nó de áudio. No `/player/stream` não vem com `session_ended`, e o `detached` é mandado de novo quando muda (conferido a cada 3 segundos)."
       type: boolean
     PlayerQueueRefusal:
-      description: "Por que `can_queue` é `false`: o código que o pedido receberia. `null` quando ele é `true`."
-      enum: [null, not_in_voice, other_call, ambiguous_call, no_player, no_free_bot, no_voice_permission, call_full, other_bot, bot_unavailable]
+      description: "Por que `can_queue` é `false`: o código que o pedido receberia. `null` quando ele é `true`. `bot_not_in_server`, só na Activity: nenhum bot está no servidor da sessão; com um bot fora do ar é `bot_unavailable`."
+      enum: [null, not_in_voice, bot_not_in_server, other_call, ambiguous_call, no_player, no_free_bot, no_voice_permission, call_full, other_bot, bot_unavailable]
+    PlayerInviteUrl:
+      description: "O convite do bot principal para o servidor da sessão. Só com `queue_refusal: bot_not_in_server`, e `null` também nele quando não há convite a oferecer (por exemplo, o bot principal não é público). Não vem com `session_ended`."
+      type: [string, "null"]
+      pattern: "^https://discord\\.com/oauth2/authorize\\?"
     PlayerState:
       oneOf:
         - $ref: "#/components/schemas/PlayerSnapshot"
@@ -7971,7 +7976,7 @@ components:
         play: {enum: ["yes", "ask", "vote", "no"]}
         reason:
           type: [string, "null"]
-          description: "Só com `play: no`: `not_in_voice`, `ambiguous_call`, `other_call`, `no_player`, `no_free_bot`, `bot_unavailable`, `node_unavailable`, `no_premium`, `has_24h`, `not_dj`, `restricted`, `not_eligible`, `vote_running` ou `vote_cooldown`."
+          description: "Só com `play: no`: `not_in_voice`, `bot_not_in_server`, `ambiguous_call`, `other_call`, `no_player`, `no_free_bot`, `bot_unavailable`, `node_unavailable`, `no_premium`, `has_24h`, `not_dj`, `restricted`, `not_eligible`, `vote_running` ou `vote_cooldown`."
     PlayerLiveRadio:
       type: object
       additionalProperties: false
@@ -8404,7 +8409,7 @@ components:
           properties:
             code:
               description: Código estável do serviço do player ou da API.
-              enum: [conflict, rate_limited, not_in_voice, no_player, nothing_playing, other_call, ambiguous_call, no_voice_permission, call_full, other_bot, track_changed, queue_changed, busy, unchanged, already_voted, queue_full, not_seekable, radio_active, radio_confirm_required, radio_unavailable, no_text_channel, no_free_bot, undo_expired, forbidden, out_of_range, url_refused, no_results, engine_unavailable, stage_locked, cooldown, node_unavailable, bot_unavailable]
+              enum: [conflict, rate_limited, not_in_voice, bot_not_in_server, no_player, nothing_playing, other_call, ambiguous_call, no_voice_permission, call_full, other_bot, track_changed, queue_changed, busy, unchanged, already_voted, queue_full, not_seekable, radio_active, radio_confirm_required, radio_unavailable, no_text_channel, no_free_bot, undo_expired, forbidden, out_of_range, url_refused, no_results, engine_unavailable, stage_locked, cooldown, node_unavailable, bot_unavailable]
             details:
               type: object
               additionalProperties: false
@@ -8514,6 +8519,7 @@ components:
         reason: {enum: [left_call, no_player, moved, bot_offline, session_ended]}
         can_queue: {$ref: "#/components/schemas/PlayerCanQueue"}
         queue_refusal: {$ref: "#/components/schemas/PlayerQueueRefusal"}
+        invite_url: {$ref: "#/components/schemas/PlayerInviteUrl"}
     PlayerFrameError:
       type: object
       additionalProperties: false

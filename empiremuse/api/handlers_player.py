@@ -17,7 +17,7 @@ from empiremuse.api.base import AUTH_SESSION, ApiHandler
 from empiremuse.api.data import IDEMPOTENCY_HEADER, DataHandler
 from empiremuse.api.errors import BOT_UNAVAILABLE, SESSION_EXPIRED, ApiError, not_found, validation_failed
 from empiremuse.api.idempotency import Reply
-from empiremuse.api.live import detached_reason
+from empiremuse.api.live import detached_fields, detached_reason
 from empiremuse.api.player_results import action_reply, enqueue_reply, refusal
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
@@ -100,7 +100,7 @@ class PlayerHandler(ApiHandler):
         )
 
     def _detached(self, reason: str) -> None:
-        self.write({"state": "detached", "reason": reason, **self.ctx.player_search.queueing(actor_of(self.session))})
+        self.write({"state": "detached", "reason": reason, **detached_fields(self.ctx, actor_of(self.session))})
 
 
 class PlayerWriteHandler(DataHandler):

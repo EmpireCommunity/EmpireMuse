@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY, is_session_token, peek_session
+from empiremuse.panel.authz import invite_url
 from empiremuse.panel.ratelimit import RateLimiter
 from empiremuse.panel.sessions import Session, session_hash, sessions_available
 from empiremuse.player.call import Call, bot_channel, look, others_in_queue, read_guild_data, resolve_call
@@ -36,6 +37,7 @@ from empiremuse.player.snapshot import (
     read_scene,
     same_clock,
 )
+from empiremuse.utils.guild_ban import bans_of
 from empiremuse.utils.user_ban import user_bans_of
 
 logger = logging.getLogger(__name__)
@@ -64,6 +66,7 @@ _REASONS = {
     "ambiguous_call": "moved",
     "no_player": "no_player",
     "not_in_voice": "left_call",
+    "bot_not_in_server": "left_call",
     "other_call": "left_call",
 }
 
@@ -89,9 +92,22 @@ def frame(head: dict[str, Any], sections: dict[str, str]) -> str:
     return dumps(head)[:-1] + body + "}"
 
 
+def detached_fields(ctx: Any, actor: Actor) -> dict[str, Any]:
+    """O que acompanha o ``detached``: a prévia do "+" e, sem bot no servidor da sessão, o convite do principal (``None`` se ele não é
+    público ou se o servidor está banido, de onde ele sairia ao entrar; a resposta não diz qual)."""
+    fields, url = ctx.player_search.queueing(actor), None
+    main = ctx.pool.main_bot if fields["queue_refusal"] == "bot_not_in_server" else None
+    bans = bans_of(ctx.pool)
+    banned = bans is not None and actor.guild_id is not None and bans.is_banned(actor.guild_id)
+    if main is not None and not banned and main.appinfo is not None and main.appinfo.bot_public:
+        client_id = str(main.application_id or main.user.id)
+        url = invite_url(client_id, str(actor.guild_id), ctx.pool.config["INVITE_PERMISSIONS"])
+    return {**fields, "invite_url": url}
+
+
 def detached_reason(code: str, before: Optional[Call] = None, user_id: int = 0) -> str:
     """O motivo do ``detached`` a partir do código de ``resolve_call`` ou, para quem via uma call (``before``), do que mudou nela."""
-    if before is None or code in ("bot_unavailable", "ambiguous_call"):
+    if before is None or code in ("bot_unavailable", "ambiguous_call", "bot_not_in_server"):
         return _REASONS[code]
     changed = look(before, user_id)
     if changed != "other_call":
@@ -111,7 +127,7 @@ class Subscription:
     guild_id: Optional[int]  # o servidor da Activity; no painel decide a voz vista pelos gateways
     call: Optional[Call] = None
     told: Optional[str] = None
-    adding: Optional[dict[str, Any]] = None  # o ``PlayerSearch.queueing`` mandado com ele
+    adding: Optional[dict[str, Any]] = None  # o ``detached_fields`` mandado com ele
     adding_at: float = float("-inf")
     needs_snapshot: bool = False
     snapshot_at: float = float("-inf")
@@ -435,10 +451,10 @@ class LiveLink:
 
     def _queueing(self, sub: Subscription) -> dict[str, Any]:
         surface = "panel" if sub.guild_id is None else "activity"
-        return self.ctx.player_search.queueing(Actor(sub.user_id, surface, sub.guild_id))
+        return detached_fields(self.ctx, Actor(sub.user_id, surface, sub.guild_id))
 
     def _adding_changed(self, sub: Subscription) -> bool:
-        """A pessoa entrou numa call sem player ou saiu dela, ou um bot ficou livre."""
+        """A pessoa entrou numa call sem player ou saiu dela, um bot ficou livre ou entrou no servidor."""
         if self.ctx.clock() - sub.adding_at < ADDING_EVERY_S:
             return False
         sub.adding_at = self.ctx.clock()
