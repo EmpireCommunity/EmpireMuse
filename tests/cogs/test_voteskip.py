@@ -27,7 +27,7 @@ class Player(PlayerEventsMixin, WorldPlayer):
 
     nexts = 0
 
-    async def process_next(self, inter=None, force_np=False):
+    async def process_next(self, inter=None, force_np=False, start_paused=False):
         self.nexts += 1
         self.current = self.last_track = self.queue.popleft() if self.queue else None
 

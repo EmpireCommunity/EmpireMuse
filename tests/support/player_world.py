@@ -76,7 +76,7 @@ class Player(PlayerTasteMixin):
         self.done.append("track_end")
         self.votes = SongVotes()
 
-    async def process_next(self, inter=None, force_np=False):
+    async def process_next(self, inter=None, force_np=False, start_paused=False):
         self.done.append("next")
         self.current = self.last_track = self.queue.popleft() if self.queue else None
 

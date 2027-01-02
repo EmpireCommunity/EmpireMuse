@@ -422,7 +422,7 @@ def real_idle(world):
     async def update_player(*_, **__):
         await answered.wait()
 
-    async def process_next(inter=None, force_np=False):
+    async def process_next(inter=None, force_np=False, start_paused=False):
         if player.idle_task is not None:
             player.idle_task.cancel()
         player.idle_task, player.track_load_task = None, NS(done=lambda: True)

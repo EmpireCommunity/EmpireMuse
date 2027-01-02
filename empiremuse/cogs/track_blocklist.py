@@ -12,9 +12,9 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.rules.i18n import fit
-from empiremuse.rules.isrc import valid_isrc
+from empiremuse.rules.node_links import SPOTIFY
 from empiremuse.rules.player_links import read_track_link
-from empiremuse.rules.track_block import COPYRIGHT, REASONS, link_key, track_key
+from empiremuse.rules.track_block import COPYRIGHT, REASONS, link_key, main_key, trusted_isrc
 from empiremuse.utils.confirm_view import ConfirmView
 from empiremuse.utils.music.converters import md_code
 from empiremuse.utils.music.errors import GenericError, PoolException
@@ -86,9 +86,7 @@ class TrackBlocklistCog(commands.Cog, name="TrackBlocklist"):
         found, _ = await music.find_tracks(url, ctx, ctx.author, source=False)
         if hasattr(found, "tracks") or len(found) != 1:
             raise GenericError(tr("track_block.bad_target"))
-        info = found[0].info
-        key = track_key(info.get("sourceName"), info.get("identifier")) or link_key(info.get("uri"))
-        if key is None:
+        if (key := main_key(found[0].info)) is None:
             raise GenericError(tr("track_block.bad_target"))
         return found[0], key
 
@@ -96,7 +94,7 @@ class TrackBlocklistCog(commands.Cog, name="TrackBlocklist"):
         if reason not in REASONS:
             raise GenericError(tr("track_block.bad_reason", reasons=", ".join(REASONS)))
         track, key = await self._find(ctx, tr, target)
-        isrc = valid_isrc(track.info.get("isrc")) or ""
+        isrc = trusted_isrc(track.info)
 
         async def run(inter: disnake.MessageInteraction) -> None:
             await inter.response.defer()
@@ -130,17 +128,26 @@ class TrackBlocklistCog(commands.Cog, name="TrackBlocklist"):
             await self.blocklist.add(key, isrc, reason)
         except BlocklistUnavailable:
             return tr("track_block.failed")
-        return tr("track_block.added", key=key, count=await self.blocklist.skip_playing())
+        skipped = await self.blocklist.skip_playing()
+        lines = [tr("track_block.added", key=key, count=skipped.done)]
+        if skipped.missed:
+            lines.append(tr("track_block.missed", count=skipped.missed))
+        if not isrc and not key.startswith(f"{SPOTIFY}:"):
+            lines.append(tr("track_block.spotify_too"))
+        return "\n".join(lines)
 
     async def _remove(self, ctx: CustomContext, tr: Any, target: str) -> str:
         """Pela chave da lista ou pelo link. O link que já diz o id não é aberto: a música pode nem existir mais no site."""
-        known = {record.key for record in self.blocklist.listed()}
+        known = {record.key: record for record in self.blocklist.listed()}
         key = target if target in known else link_key(target) or (await self._find(ctx, tr, target))[1]
         try:
             removed = await self.blocklist.remove(key)
         except BlocklistUnavailable:
             return tr("track_block.failed")
-        return tr("track_block.removed" if removed else "track_block.not_listed", key=key)
+        text = tr("track_block.removed" if removed else "track_block.not_listed", key=key)
+        isrc = known[key].isrc if key in known else ""
+        others = [f"`{record.key}`" for record in self.blocklist.listed() if isrc and record.isrc == isrc]
+        return "\n".join([text, tr("track_block.still_blocked", keys=", ".join(others))]) if others else text
 
     def _listed(self, tr: Any) -> str:
         records = self.blocklist.listed()

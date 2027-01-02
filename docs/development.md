@@ -123,17 +123,17 @@ Antes de apagar, cada bot pergunta ao Discord pelo servidor: só "não existe" o
 
 O comando `bloqueio` (só prefixo, só dono, responde o bot principal) tira uma música do bot inteiro:
 
-- `bloqueio adicionar LINK [copyright|illegal|other]`: mostra título, artista, ID e ISRC e pede confirmação. Ao confirmar, a música é pulada onde estiver tocando.
-- `bloqueio remover LINK` ou `bloqueio remover ID`: o ID é o da lista. Use-o quando o site já tirou a música do ar.
+- `bloqueio adicionar LINK [copyright|illegal|other]`: mostra título, artista, ID e ISRC e pede confirmação. Ao confirmar, a música é pulada onde estiver tocando (um player pausado continua pausado, na próxima). A resposta diz quantos players pularam e quantos não responderam; para estes, use o comando de novo.
+- `bloqueio remover LINK` ou `bloqueio remover ID`: o ID é o da lista. Use-o quando o site já tirou a música do ar. Se outro registro tem o mesmo ISRC, a resposta diz que a música continua bloqueada.
 - `bloqueio lista`: as 20 mais recentes e o total.
 
-**O que é bloqueado:** só o ID exato (fonte e identificador) e, quando a faixa traz um, o ISRC. Título e artista nunca contam. O YouTube e o SoundCloud quase nunca informam o ISRC: bloqueie o link de cada site citado no aviso.
+**O que é bloqueado:** só o ID exato (fonte e identificador) e, quando a faixa traz um, o ISRC. Título e artista nunca contam. O ISRC só entra na lista quando vem do Spotify, Deezer, TIDAL ou Apple Music; no SoundCloud quem envia a faixa o escreve, e um falso bloquearia a música de outra pessoa. O YouTube não o informa: bloqueie o link de cada site citado no aviso. No SoundCloud o ID é `soundcloud:<perfil>/<faixa>`, do link público: se a faixa mudar de endereço, bloqueie o novo. Um link direto para um arquivo de áudio é recusado, porque o endereço pode trazer uma assinatura e outro parâmetro o mudaria.
 
-**Onde vale:** pedidos, playlists, filas salvas, autoplay, estações, repetição, "voltar" e a retomada depois de um reinício. Se uma música do Spotify ou do Last.fm tocaria por um vídeo bloqueado, ela também é pulada. Quem pede recebe "Esta música não está disponível no EmpireMuse.", sem o motivo.
+**Onde vale:** pedidos, playlists, filas salvas, autoplay, estações, repetição, "voltar" e a retomada depois de um reinício. Quando o bot escolhe o áudio de uma música do Spotify ou do Last.fm e ele é um vídeo bloqueado, ela também é pulada. **Num nó com a fonte do Spotify (LavaSrc)** quem escolhe o vídeo é o nó, e o bot só vê o ID do Spotify: bloqueie também o link do Spotify (a resposta do comando lembra). Quem pede recebe "Esta música não está disponível no EmpireMuse.", sem o motivo.
 
 **Fora do alcance:** a rádio ao vivo (ICY). O fluxo não diz o ID da música que toca; para ela, bloqueie ou troque a estação.
 
-**Sem o banco na subida** o bot toca tudo, avisa no log (`Músicas bloqueadas: a lista ainda não foi lida`) e tenta de novo a cada minuto; quando a lista chega, as bloqueadas que tocam são puladas. Se o nó de áudio não responde qual é o áudio de uma faixa, ela toca e sai um aviso. O log leva só IDs. O `hardreset` e a retenção de servidores não apagam a lista.
+**Sem o banco na subida** o bot toca tudo, avisa no log (`Músicas bloqueadas: a lista ainda não foi lida`) e tenta de novo a cada minuto; quando a lista chega, as bloqueadas que tocam são puladas. Se o nó de áudio não responde qual é o áudio de uma faixa, ela toca e sai um aviso. O log leva só IDs; do SoundCloud e do Bandcamp, em que o ID tem o nome da música, só o nome do site. O `hardreset` e a retenção de servidores não apagam a lista.
 
 ### Suporte e Códigos de Erro (`ERR-XXXXXX`)
 

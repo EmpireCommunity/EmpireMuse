@@ -341,15 +341,37 @@ class TestBlockedByTheOwner:
 
         assert drawn == {"boa"} and not await ResolvedTracks(db).failed(Track("A", "ruim"))  # pode ser desbloqueada
 
+    @pytest.mark.regression
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("size", [2, 40])
-    async def test_only_blocked_songs_end_like_an_empty_station_without_a_burst(self, size):
+    async def test_a_run_of_blocked_songs_backs_off_and_never_ends_a_radio_that_still_has_songs(self):
+        """Com 20 de 40 bloqueadas, cinco seguidas saem com frequência: a rádio espera e segue do mesmo pool, sem reler a fonte."""
+        for seed in range(30):
+            db = FakeDb()
+            ports, _ = await self.ports_with(db, *[f"m{n}" for n in range(20)])
+            pool = [Track(f"A{n}", f"m{n}") for n in range(40)]
+            ports.session = CustomSession(pool, ResolvedTracks(db), random.Random(seed))
+            ports.prepare, ports.sleep = AsyncMock(), AsyncMock()
+            ports.refresh_panel, ports.searching = lambda: None, False
+
+            drawn = {(await ports._draw())[0].title for _ in range(20)}
+
+            assert not drawn & {f"m{n}" for n in range(20)}
+            ports.prepare.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_only_blocked_songs_end_like_an_empty_station_without_a_burst(self):
         db = FakeDb()
-        names = [f"m{n}" for n in range(size)]
+        names = [f"m{n}" for n in range(12)]
         ports, calls = await self.ports_with(db, *names)
-        session = CustomSession([Track(f"A{n}", name) for n, name in enumerate(names)], ResolvedTracks(db))
+        ports.session = CustomSession([Track(f"A{n}", name) for n, name in enumerate(names)], ResolvedTracks(db))
+        before = []
+
+        async def sleep(_seconds):
+            before.append(calls.resolve)
+
+        ports.sleep, ports.refresh_panel = sleep, lambda: None
 
         with pytest.raises(NoPlayableTracks):
-            await session.next_playable(ports._resolve)
+            await ports._draw()
 
-        assert calls.resolve == min(size, FAIL_STREAK_MAX)
+        assert before == [FAIL_STREAK_MAX, 2 * FAIL_STREAK_MAX] and calls.resolve == 12  # cada uma, uma vez

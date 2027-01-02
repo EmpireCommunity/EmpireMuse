@@ -71,7 +71,7 @@ async def _pn_pre_checks(self, req):
     return False
 
 
-async def go_idle(self) -> None:
+async def go_idle(self, *, start_paused=False) -> None:
     """Para o player e entra no modo ocioso (o ``IDLE_TIMEOUT`` de sempre), sem pedir autoplay. Player fechado: nada (m5). Sem música não
     há o que parar nem espera nenhuma: com o player vazio, começa o temporizador no mesmo passo."""
     if getattr(self, "is_closing", False):
@@ -85,7 +85,7 @@ async def go_idle(self) -> None:
             return  # uma música começou a carregar nesse meio: o temporizador já não a alcançaria, e encerraria a sessão com ela tocando
     if self.queue:
         # entrou na fila enquanto a última parava ou o autoplay procurava: ninguém mais a começaria
-        await self.process_next()
+        await self.process_next(start_paused=start_paused)
         return
     now = disnake.utils.utcnow()
     self.idle_start_timestamp = int(now.timestamp())
@@ -170,7 +170,7 @@ async def _pn_next_track(self, req):
                         self.locked = False
                         await asyncio.sleep(AUTOQUEUE_FAILURE_WAIT_S)
                         if not self.current and (self.autoplay or self.keep_connected):
-                            await self.process_next()
+                            await self.process_next(start_paused=req.start_paused)
                         return True
                     if _taken_over(self):
                         return await _pn_restart_after_takeover(self, req)
@@ -179,7 +179,7 @@ async def _pn_next_track(self, req):
                         return await _pn_next_track(self, req)
 
                 if not track:
-                    await go_idle(self)
+                    await go_idle(self, start_paused=req.start_paused)
                     return True
 
             except Exception:
@@ -187,12 +187,12 @@ async def _pn_next_track(self, req):
                 track = None
 
     if not track:
-        await self.process_next()
+        await self.process_next(start_paused=req.start_paused)
         return True
 
     if is_live(track) and (mode is None or track is not mode.track):
         # uma faixa ao vivo velha (a ficha dela já foi revogada) nunca toca de novo nem volta à fila [m1]
-        await self.process_next()
+        await self.process_next(start_paused=req.start_paused)
         return True
 
     if mode is not None and track is not mode.track:
@@ -262,7 +262,7 @@ async def _pn_sources(self, req):
                 self.locked = False
                 self.native_yt = True
 
-                await self.process_next()
+                await self.process_next(start_paused=req.start_paused)
                 return True
 
             if not track.id:
@@ -283,7 +283,7 @@ async def _pn_sources(self, req):
 
                 self.locked = False
 
-                await self.process_next()
+                await self.process_next(start_paused=req.start_paused)
                 return True
 
     req.error_code = error_code
@@ -309,7 +309,7 @@ async def _pn_native(self, req):
                     self.played.append(track)
                     self.locked = False
                     self.native_yt = True
-                    await self.process_next()
+                    await self.process_next(start_paused=req.start_paused)
                     return True
 
                 try:
@@ -400,7 +400,7 @@ async def _pn_native(self, req):
                         await asyncio.sleep(3)
                         self.locked = False
                         self.native_yt = True
-                        await self.process_next()
+                        await self.process_next(start_paused=req.start_paused)
                         return True
 
                 else:
@@ -444,7 +444,7 @@ async def _pn_encoded(self, req):
 
             self.locked = False
 
-            await self.process_next()
+            await self.process_next(start_paused=req.start_paused)
             return True
     return False
 
@@ -500,7 +500,7 @@ async def _pn_start(self, req):
             # caminho alternativo, o de outra plataforma), o mesmo que ``play`` calcula: é ele que volta nos eventos da faixa da estação
             self.bot.pool.radio.jukebox.station_track_sent(self, track, encoded_track or track.id)
         await self.play(track, start=start_position, temp_id=encoded_track)
-        if getattr(req, "start_paused", False):
+        if req.start_paused:
             await self.set_pause(True)
 
     self.song_started(track)

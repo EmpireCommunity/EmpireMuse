@@ -59,7 +59,14 @@ async def started(here, start_position=0):
     """A próxima música, pela etapa real; o nó avisa que ela começou."""
     world = here.worlds[0]
     sent = world.player.node.update_player.await_count
-    request = NS(track=here.track, encoded_track=None, force_np=False, inter=None, start_position=start_position)
+    request = NS(
+        track=here.track,
+        encoded_track=None,
+        force_np=False,
+        inter=None,
+        start_position=start_position,
+        start_paused=False,
+    )
     await playback_steps._pn_start(world.player, request)
     if world.player.node.update_player.await_count > sent:
         await here.event(world, wavelink.TrackStart, track=here.track)
@@ -105,7 +112,14 @@ async def back_from_saving_resources(here, world):
     await here.event(world, wavelink.TrackEnd, track=here.track, reason="STOPPED")
     await playback_steps._pn_start(
         world.player,
-        NS(track=here.track, encoded_track=None, force_np=False, inter=None, start_position=world.player.position),
+        NS(
+            track=here.track,
+            encoded_track=None,
+            force_np=False,
+            inter=None,
+            start_position=world.player.position,
+            start_paused=False,
+        ),
     )
 
 

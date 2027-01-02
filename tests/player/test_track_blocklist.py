@@ -14,6 +14,7 @@ from empiremuse.player.control_lock import ControlLock
 from empiremuse.utils.db import LocalDatabase
 from empiremuse.utils.music.models import LavalinkPlayer, LavalinkTrack, PartialTrack, playback_steps, player_events
 from empiremuse.utils.music.models.next_song import choose_song
+from empiremuse.utils.radio.jukebox_station import StationNext
 from empiremuse.utils.track_blocklist import BLOCKLIST_DB, BlocklistUnavailable, TrackBlocklist
 from tests.support.taste_world import TasteWorld, link_of
 
@@ -87,7 +88,7 @@ class Room:
         async def resolve(_self, track, force=False):
             uid = track.identifier.removeprefix("sp")
             self.resolved.append(uid)
-            track.id = f"enc:{uid}"
+            track.id = None if uid == "nada" else f"enc:{uid}"
 
         async def idling(_self):
             self.idle += 1
@@ -147,6 +148,32 @@ async def test_an_isrc_blocks_the_same_recording_on_another_site_but_never_the_s
     await here.next()
 
     assert here.node.played == ["enc:b"]
+
+
+async def test_a_player_that_saves_resources_does_not_take_a_blocked_song(room, monkeypatch):
+    """Sem ninguém na call o nó não recebe nada: só a primeira conferência vê a faixa."""
+    here = room(video("ruim"), video("boa"), auto_pause=True)
+    here.node.on_event = AsyncMock()
+    monkeypatch.setattr(LavalinkPlayer, "start_auto_skip", lambda self: None)
+    await here.block("ruim")
+
+    await here.next()
+
+    assert here.player.current.identifier == "boa" and here.node.played == []
+
+
+async def test_a_blocked_song_of_a_station_leaves_its_pool(room):
+    here = room(station=NS())
+    drawn = by_name("ruim", autoplay=True)
+    jukebox = NS(station_track_failed=Mock(), next_station_track=AsyncMock())
+    jukebox.next_station_track.side_effect = [(StationNext.TRACK, drawn), (StationNext.SUPERSEDED, None)]
+    here.pool.radio = NS(jukebox=jukebox)
+    await here.block("ruim")
+
+    await here.next()
+
+    jukebox.station_track_failed.assert_called_once_with(here.player, drawn)
+    assert here.node.played == []
 
 
 @pytest.mark.parametrize("loop", [False, "current", "queue"])
@@ -274,13 +301,13 @@ async def test_only_ids_reach_the_log(room, caplog):
     caplog.set_level(logging.DEBUG, logger="empiremuse")
     here = room(video("ruim"), by_name("ruim"), video("boa"))
     await here.block("ruim")
-    await here.blocklist.add("http:https://site.example/a.mp3?token=segredo", "", "other")
+    await here.blocklist.add("soundcloud:artista-segredo/nome", "", "other")
 
     await here.next()
     await here.blocklist.remove("youtube:ruim")
 
     assert "youtube:ruim" in caplog.text
-    assert not [word for word in (NAME, "Artista", "segredo", "site.example") if word in caplog.text]
+    assert not [word for word in (NAME, "Artista", "segredo") if word in caplog.text]
 
 
 async def test_live_radio_is_out_of_scope(room, monkeypatch):
@@ -301,11 +328,11 @@ async def test_blocking_skips_the_song_where_it_plays_now(room, loop):
     await here.next()
     await here.block("ruim")
 
-    assert await here.blocklist.skip_playing() == 1
+    assert await here.blocklist.skip_playing() == (1, 0)
     await here.settle()
 
     assert here.node.played == ["enc:ruim", "enc:boa"] and here.player.current.identifier == "boa"
-    assert await here.blocklist.skip_playing() == 0
+    assert await here.blocklist.skip_playing() == (0, 0)
 
 
 async def test_a_song_that_plays_through_a_blocked_audio_is_skipped_too(room):
@@ -313,7 +340,7 @@ async def test_a_song_that_plays_through_a_blocked_audio_is_skipped_too(room):
     await here.next()
     await here.block("ruim")
 
-    assert await here.blocklist.skip_playing() == 1
+    assert await here.blocklist.skip_playing() == (1, 0)
 
 
 async def test_a_24h_radio_passes_to_the_next_without_keeping_the_song(room):
@@ -321,19 +348,56 @@ async def test_a_24h_radio_passes_to_the_next_without_keeping_the_song(room):
     await here.next()
     await here.block("ruim")
 
-    assert await here.blocklist.skip_playing() == 1
+    assert await here.blocklist.skip_playing() == (1, 0)
     await here.settle()
 
     assert here.node.played == ["enc:ruim", "enc:boa"] and not here.player.queue
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("radio", [{}, {"radio_id": "900:7"}])
+async def test_blocking_a_paused_song_leaves_the_player_paused_on_the_next(room, radio):
+    here = room(video("ruim"), video("boa"), **radio)
+    await here.next()
+    await here.player.set_pause(True)
+    await here.block("ruim")
+
+    await here.blocklist.skip_playing()
+    await here.settle()
+
+    assert here.player.current.identifier == "boa" and here.player.paused
+    assert here.node.sent[-1] == {"paused": True}
 
 
 async def test_one_broken_player_does_not_keep_the_others_playing(room):
     here = room(video("ruim"), video("boa"))
     await here.next()
     await here.block("ruim")
-    here.bot.music.players = {1: NS(control_lock=None), 7: here.player}
+    here.bot.music.players = {1: NS(), 7: here.player}
 
-    assert await here.blocklist.skip_playing() == 1
+    assert await here.blocklist.skip_playing() == (1, 1)
+
+
+async def test_a_busy_player_that_still_plays_the_song_is_counted_as_missed(room, monkeypatch):
+    here = room(video("ruim"))
+    await here.next()
+    monkeypatch.setattr("empiremuse.utils.track_blocklist.LOCK_WAIT_S", 0.01)
+
+    async with here.player.control_lock.hold(1):
+        assert await here.blocklist.skip_playing() == (0, 0)  # toca outra coisa: nem espera a vez
+        await here.block("ruim")
+        assert await here.blocklist.skip_playing() == (0, 1)
+
+
+@pytest.mark.parametrize("state", ["locked", "network_paused", "is_closing"])
+async def test_a_player_that_is_not_playing_the_song_now_is_left_alone(room, state):
+    here = room(video("ruim"), video("boa"))
+    await here.next()
+    await here.block("ruim")
+    setattr(here.player, state, True)
+
+    assert await here.blocklist.skip_playing() == (0, 0)
+    assert len(here.player.queue) == 1 and here.player.current.identifier == "ruim"
 
 
 # ---------------------------------------------------------------------- a retomada da sessão
@@ -362,6 +426,34 @@ async def test_a_resumed_session_drops_the_blocked_song_and_keeps_the_queue_and_
     if version == 4:
         assert here.node.played == ["enc:boa"]
         assert here.node.sent[-1].get("paused") is paused
+
+
+@pytest.mark.regression
+async def test_a_song_without_audio_does_not_end_the_pause(room):
+    here = room(by_name("nada"), video("boa"))
+
+    await here.player.process_next(start_paused=True)
+    await here.settle()
+
+    assert here.node.played == ["enc:boa"] and here.player.paused
+
+
+@pytest.mark.regression
+async def test_waiting_for_a_node_does_not_end_the_pause(room, monkeypatch):
+    here = room(video("boa"))
+    down = NS(is_available=False, identifier="fora", players={7: here.player})
+    here.player.node, here.player._new_node_task = down, None
+    here.player.tr, here.player._voice_state = (lambda key, **fields: key), None
+    here.bot.music.get_best_node = lambda ignore_node=None: here.node
+
+    async def change_node(self, identifier=None):
+        self.node = here.node
+
+    monkeypatch.setattr(LavalinkPlayer, "change_node", change_node)
+    await here.player.process_next(start_paused=True)
+    await here.settle()
+
+    assert here.node.played == ["enc:boa"] and here.player.paused
 
 
 async def test_a_resumed_session_of_an_allowed_song_goes_on_from_where_it_was(room):

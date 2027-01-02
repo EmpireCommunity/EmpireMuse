@@ -68,6 +68,10 @@ class BlockedByOwner(Exception):
     """A faixa achada está na lista de bloqueadas do dono: sai do sorteio desta rádio, sem ir ao cache negativo (ela pode ser desbloqueada)."""
 
 
+class BlockedStreak(Exception):
+    """``FAIL_STREAK_MAX`` bloqueadas seguidas, com músicas ainda no pool: quem chama recua ``REBUILD_BACKOFF_S`` e segue do mesmo pool, sem reler a fonte."""
+
+
 class StreakLimit(Exception):
     """``FAIL_STREAK_MAX`` falhas seguidas (ou nada mais para sortear): quem chama recua ``REBUILD_BACKOFF_S``, reconstrói o pool e segue."""
 
@@ -243,7 +247,7 @@ class CustomSession:
 
     async def next_playable(self, resolve: Resolve) -> tuple[Track, Any]:
         """Sorteia e resolve até achar uma faixa tocável. ``StreakLimit`` quando a sequência de falhas chega a ``FAIL_STREAK_MAX`` ou não há o que sortear;
-        ``NoPlayableTracks`` quando o que sai é só música bloqueada: a estação fica como uma vazia, sem reconstruir o pool a cada 20 s."""
+        ``BlockedStreak`` quando o mesmo número de sorteadas está bloqueado; ``NoPlayableTracks`` quando a última do pool também está."""
         skipped: set[tuple[str, str]] = set()  # sorteadas nesta chamada que estavam no cache negativo
         blocked = 0
         while True:
@@ -257,8 +261,10 @@ class CustomSession:
             except BlockedByOwner:
                 blocked += 1
                 self.pool = [t for t in self.pool if track_key(t) != track_key(pick)]
-                if not self.pool or blocked >= FAIL_STREAK_MAX:
+                if not self.pool:
                     raise NoPlayableTracks from None
+                if blocked >= FAIL_STREAK_MAX:
+                    raise BlockedStreak from None
                 continue
             except TransientResolve:
                 self.streak += 1  # conta na sequência (no limite o runner recua), sem marcar a faixa por 24 h para todos os servidores

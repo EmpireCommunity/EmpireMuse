@@ -529,7 +529,9 @@ async def test_a_station_track_played_through_an_alternative_is_recognized_when_
     player.auto_pause = False
     player.loop = "current"  # sem o "Tocando agora" neste teste
     player.controller_mode = True
-    req = NS(track=track, encoded_track="enc:alternativa", force_np=False, inter=None, start_position=0)
+    req = NS(
+        track=track, encoded_track="enc:alternativa", force_np=False, inter=None, start_position=0, start_paused=False
+    )
     await playback_steps._pn_start(player, req)
     await steps._he_track_end(
         player, NS(node=NS(identifier="LOCAL"), track={"encoded": "enc:alternativa"}, reason="FINISHED")
@@ -783,7 +785,9 @@ async def test_a_fast_failure_of_the_alternative_during_play_still_drops_the_tra
     player.auto_pause = False
     player.loop = "current"
     player.controller_mode = True
-    req = NS(track=track, encoded_track="enc:alternativa", force_np=False, inter=None, start_position=0)
+    req = NS(
+        track=track, encoded_track="enc:alternativa", force_np=False, inter=None, start_position=0, start_paused=False
+    )
     await playback_steps._pn_start(player, req)
     assert len(active.session.pool) == size - 1 and active.pick_dropped
 

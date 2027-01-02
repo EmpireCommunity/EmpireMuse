@@ -94,7 +94,7 @@ class PlayerPlaybackMixin:
                 self._new_node_task.cancel()
             except Exception:
                 pass
-            self._new_node_task = self.bot.loop.create_task(self._wait_for_new_node())
+            self._new_node_task = self.bot.loop.create_task(self._wait_for_new_node(start_paused=start_paused))
             return
 
         try:
@@ -183,7 +183,7 @@ class PlayerPlaybackMixin:
                     logger.exception("Falha em _process_next")
             await asyncio.sleep(10)
             self.locked = False
-            await self.process_next()
+            await self.process_next(start_paused=start_paused)
 
     async def play(self, track: Union[LavalinkTrack], *, replace: bool = True, start: int = 0, end: int = 0, **kwargs):
         if replace or not self.is_playing:

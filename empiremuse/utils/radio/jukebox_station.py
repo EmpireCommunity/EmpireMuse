@@ -31,7 +31,9 @@ from empiremuse.utils.radio.custom_source import (
     CustomSession,
     EmptyStation,
     Loaded,
+    REBUILD_BACKOFF_S,
     BlockedByOwner,
+    BlockedStreak,
     NoPlayableTracks,
     StreakLimit,
     TransientResolve,
@@ -457,7 +459,14 @@ class JukeboxStationMixin:
             return None
 
         try:
-            pick, partial = await active.session.next_playable(resolve)
+            while True:
+                try:
+                    pick, partial = await active.session.next_playable(resolve)
+                    break
+                except BlockedStreak:  # ainda há músicas: espera e segue (um pedido na fila cancela esta espera)
+                    await self.sleep(REBUILD_BACKOFF_S)
+                if player.station is not active:
+                    return self._after_station(player), None
         except StreakLimit, NoPlayableTracks:
             await self._end_from_hook(player, active, ended=True)  # 5 seguidas sem tocar encerram a estação (§2.6)
             return self._after_station(player), None

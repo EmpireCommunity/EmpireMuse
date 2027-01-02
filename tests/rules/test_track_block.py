@@ -22,6 +22,19 @@ VIDEO = "dQw4w9WgXcQ"
             {"sourceName": "deezer", "identifier": "", "uri": "https://www.deezer.com/br/track/781592622"},
             {"deezer:781592622"},
         ),
+        # no SoundCloud o identificador é o endereço do áudio, que muda: vale o link público
+        (
+            {
+                "sourceName": "soundcloud",
+                "identifier": "U:https://api-v2.soundcloud.com/media/soundcloud:tracks:1/x/stream/hls",
+                "uri": "https://soundcloud.com/Artista/Faixa-1?in=outro/sets/lista",
+            },
+            {"soundcloud:artista/faixa-1"},
+        ),
+        (
+            {"sourceName": "http", "identifier": "https://x.example/a.mp3?token=s", "uri": "https://x.example/a.mp3"},
+            set(),
+        ),
         ({"sourceName": "last.fm", "identifier": "", "uri": "https://www.last.fm/music/A/_/B"}, set()),
         ({"sourceName": "youtube", "identifier": None, "isrc": "curto"}, set()),
     ],
@@ -38,7 +51,9 @@ def test_a_track_is_known_by_its_exact_ids_only(info, keys):
         ("https://open.spotify.com/intl-pt/track/4uLU6hMCjMI75M1A2tKUQC", "spotify:4uLU6hMCjMI75M1A2tKUQC"),
         ("https://music.apple.com/br/album/nome/1440833081?i=1440833098", "applemusic:1440833098"),
         ("https://tidal.com/browse/track/77646169", "tidal:77646169"),
-        ("https://soundcloud.com/artista/faixa", None),  # o link não traz o id
+        ("https://m.soundcloud.com/Artista/Faixa?utm=x", "soundcloud:artista/faixa"),
+        ("https://soundcloud.com/artista/faixa/s-segredo", None),
+        ("https://artista.bandcamp.com/track/faixa", None),  # o link não traz o id
         ("https://open.spotify.com/album/4uLU6hMCjMI75M1A2tKUQC", None),
         ("https://exemplo.com/track/1", None),
         (None, None),

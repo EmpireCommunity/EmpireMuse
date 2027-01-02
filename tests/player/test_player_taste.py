@@ -114,7 +114,7 @@ async def test_the_song_that_starts_enters_the_memory_and_brings_the_next():
     player.play, player.invoke_np, player.process_hint = AsyncMock(), AsyncMock(), Mock()
     player.start_message_updater_task, player.auto_pause, player.controller_mode = Mock(), False, True
     player.is_last_message = lambda: True
-    req = NS(track=now, encoded_track=None, force_np=False, inter=None, start_position=0)
+    req = NS(track=now, encoded_track=None, force_np=False, inter=None, start_position=0, start_paused=False)
 
     await playback_steps._pn_start(player, req)
     await world.settle()

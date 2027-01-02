@@ -10,7 +10,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from cachetools import LRUCache
 
@@ -29,6 +29,11 @@ LOCK_WAIT_S = 10.0
 
 class BlocklistUnavailable(Exception):
     """O banco não respondeu: nada mudou."""
+
+
+class Skipped(NamedTuple):
+    done: int
+    missed: int  # tocavam a música e não responderam: podem ainda estar tocando
 
 
 class TrackBlocklist:
@@ -121,7 +126,8 @@ class TrackBlocklist:
 
     async def refuses_sent(self, node: Any, track: Any, encoded: object) -> bool:
         """O mesmo, e também o áudio que vai ao nó: uma faixa do Spotify pode tocar um vídeo bloqueado do YouTube. Quem diz o que o áudio é
-        é o nó. Se ele não responde a faixa toca: a lista nunca para o player."""
+        é o nó. Se ele não responde a faixa toca: a lista nunca para o player. Num nó com a fonte do Spotify (LavaSrc) o vídeo é escolhido lá dentro
+        e aqui só se vê o id do Spotify: a faixa de lá precisa do próprio bloqueio."""
         if not self._keys or is_live(track):
             return False
         if self.refuses(track):
@@ -143,29 +149,34 @@ class TrackBlocklist:
 
     # ------------------------------------------------------------------ o que já toca
 
-    async def skip_playing(self) -> int:
-        """Pula a música bloqueada em cada player que a toca agora; devolve em quantos."""
+    async def skip_playing(self) -> Skipped:
+        """Pula a música bloqueada em cada player que a toca agora."""
         players = [player for bot in self._pool.get_all_bots() for player in list(bot.music.players.values())]
         done = await asyncio.gather(*(self._skip(player) for player in players), return_exceptions=True)
         for error in done:
             if isinstance(error, Exception):
                 logger.warning("Músicas bloqueadas: um player não pulou (%s)", type(error).__name__)
-        return sum(result is True for result in done)
+        return Skipped(sum(result is True for result in done), sum(isinstance(result, Exception) for result in done))
+
+    async def _plays_blocked(self, player: Any) -> bool:
+        track = player.current
+        # travado ou pausado por rede: a faixa ainda volta pelo ``process_next``, que a recusa
+        if track is None or player.is_closing or player.locked or getattr(player, "network_paused", False):
+            return False
+        return await self.refuses_sent(player.node, track, player.current_encoded) and player.current is track
 
     async def _skip(self, player: Any) -> bool:
         from empiremuse.player import effects  # os passos do player importam este módulo
 
+        if not await self._plays_blocked(player):  # quem toca outra coisa não espera a vez nem conta como falha
+            return False
         async with player.control_lock.hold(LOCK_WAIT_S):
-            track = player.current
-            # travado ou pausado por rede: a faixa ainda volta pelo ``process_next``, que a recusa
-            if track is None or player.is_closing or player.locked or getattr(player, "network_paused", False):
-                return False
-            if not await self.refuses_sent(player.node, track, player.current_encoded) or player.current is not track:
+            if not await self._plays_blocked(player):
                 return False
             if getattr(player, "radio_id", None) is not None:  # a rádio 24 h não tem histórico nem repetição
-                await player.process_next()
+                await player.process_next(start_paused=player.paused)
             else:
-                await effects.end_song(player)
+                await effects.end_song(player, start_paused=player.paused)
             return True
 
 

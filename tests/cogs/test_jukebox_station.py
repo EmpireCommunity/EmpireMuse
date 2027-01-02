@@ -17,7 +17,7 @@ from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.utils.music import jukebox_ui
 from empiremuse.utils.music.models import playback_steps
-from empiremuse.utils.radio.custom_source import FAIL_STREAK_MAX
+from empiremuse.utils.radio.custom_source import FAIL_STREAK_MAX, BlockedStreak
 from empiremuse.utils.radio.jukebox_radio import Refused
 from empiremuse.utils.radio.jukebox_station import STATION_MARK, StationNext, is_station_track
 from empiremuse.utils.radio.station_chooser import BACK_VALUE, StationChooser
@@ -669,20 +669,42 @@ async def test_a_failed_load_without_a_player_waits_before_loading_again(world, 
 
 
 @pytest.mark.critical
+@pytest.mark.regression
 @pytest.mark.asyncio
-async def test_a_station_with_only_blocked_songs_ends_like_an_empty_one(world):
-    """Cada sorteio custa uma busca: cinco bloqueadas seguidas bastam para a estação acabar, e o player segue."""
+@pytest.mark.parametrize("playable", [0, 1])
+async def test_a_station_waits_between_runs_of_blocked_songs_and_ends_only_without_any_other(world, playable):
+    """Cada sorteio custa uma busca: depois de cinco bloqueadas seguidas a estação espera, e só acaba quando não sobra nenhuma."""
     player = await started(world)
-    decoded = []
+    active, decoded, waits = player.station, [], []
+    size = len(active.session.pool)
 
     async def build_track(encoded):
         decoded.append(encoded)
-        return NS(info={"sourceName": "youtube", "identifier": "ruim"})
+        return NS(info={"sourceName": "youtube", "identifier": "boa" if len(decoded) > size - playable else "ruim"})
 
-    player.node.build_track = build_track
+    async def sleep(_seconds):
+        waits.append(len(decoded))
+
+    player.node.build_track, world.radio.sleep = build_track, sleep
     world.pool.database = NS(update_data=AsyncMock())
     world.pool.track_blocklist = TrackBlocklist(world.pool)
     await world.pool.track_blocklist.add("youtube:ruim", "", "copyright")
 
-    assert await world.radio.next_station_track(player, player.station) == (StationNext.ENDED, None)
-    assert player.station is None and len(decoded) == FAIL_STREAK_MAX
+    outcome, _ = await world.radio.next_station_track(player, active)
+
+    assert outcome is (StationNext.TRACK if playable else StationNext.ENDED) and len(decoded) == size
+    assert waits == list(range(FAIL_STREAK_MAX, size, FAIL_STREAK_MAX))
+
+
+@pytest.mark.asyncio
+async def test_a_station_replaced_during_the_wait_gives_no_track(world):
+    player = await started(world)
+    active = player.station
+    active.session.next_playable = AsyncMock(side_effect=BlockedStreak)
+
+    async def sleep(_seconds):
+        player.station = None
+
+    world.radio.sleep = sleep
+
+    assert await world.radio.next_station_track(player, active) == (StationNext.ENDED, None)

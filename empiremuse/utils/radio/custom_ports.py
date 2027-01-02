@@ -22,6 +22,7 @@ from empiremuse.utils.radio.custom_source import (
     REBUILD_BACKOFF_S,
     RETRY_AFTER_S,
     BlockedByOwner,
+    BlockedStreak,
     CustomSession,
     Loaded,
     EmptyStation,
@@ -265,16 +266,21 @@ class CustomRadioPorts(DiscordRadioPorts):
                     ):  # no máximo 2 adiantados ao mesmo tempo em todas as rádios do processo
                         return await session.next_playable(self._resolve)
                 return await session.next_playable(self._resolve)
+            except BlockedStreak:
+                await self._rebuild(reload=False)
             except StreakLimit:
                 await self._rebuild()
 
-    async def _rebuild(self) -> None:
+    async def _rebuild(self, *, reload: bool = True) -> None:
         """Recua, relê a estação e as listas (o cache de 24 h vale) e recomeça com histórico e sequência zerados; o pool que continua tendo faixas é a
-        fonte boa. Pool vazio, ou a fonte (Deezer, Last.fm) fora sem lista velha, é fonte quebrada: ``NoPlayableTracks``."""
+        fonte boa. Pool vazio, ou a fonte (Deezer, Last.fm) fora sem lista velha, é fonte quebrada: ``NoPlayableTracks``.
+        ``reload=False``: só recua, a menos que a estação tenha mudado na espera."""
         self.searching = True
         self.refresh_panel()
         try:
             await self.sleep(REBUILD_BACKOFF_S)
+            if not reload and self.session is not None:
+                return
             try:
                 await self.prepare()
             except (EmptyStation, FeedUnavailable, PlaylistsUnavailable) as error:
