@@ -7745,7 +7745,7 @@ components:
       description: "Por que `can_queue` é `false`: o código que o pedido receberia. `null` quando ele é `true`. `bot_not_in_server`, só na Activity: nenhum bot está no servidor da sessão; com um bot fora do ar é `bot_unavailable`."
       enum: [null, not_in_voice, bot_not_in_server, other_call, ambiguous_call, no_player, no_free_bot, no_voice_permission, call_full, other_bot, bot_unavailable]
     PlayerInviteUrl:
-      description: "O convite do bot principal para o servidor da sessão. Só com `queue_refusal: bot_not_in_server`, e `null` também nele se o bot principal não é público. Não vem com `session_ended`."
+      description: "O convite do bot principal para o servidor da sessão. Só com `queue_refusal: bot_not_in_server`, e `null` também nele quando não há convite a oferecer (por exemplo, o bot principal não é público). Não vem com `session_ended`."
       type: [string, "null"]
       pattern: "^https://discord\\.com/oauth2/authorize\\?"
     PlayerState:

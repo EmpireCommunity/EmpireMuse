@@ -1747,6 +1747,7 @@ class BotCore(commands.AutoShardedBot):
         self.bot_ready = False
         self._shards_up: set[int] = set()  # lido por ``gateway_up``
         self._shards_connecting: set[int] = set()  # caíram e ainda esperam o READY ou o RESUMED
+        self._shards_listed: set[int] = set()  # com o READY ou o RESUMED desta conexão; lido por ``guilds_known``
         self.uptime = disnake.utils.utcnow()
         self.env_owner_ids = set()
         self.dm_cooldown = commands.CooldownMapping.from_cooldown(rate=2, per=30, type=commands.BucketType.member)
@@ -1776,6 +1777,13 @@ class BotCore(commands.AutoShardedBot):
         velho e nenhuma ação de player é aceita (PT-04)."""
         return (guild_id >> 22) % (self.shard_count or 1) in self._shards_up
 
+    def guilds_known(self, guild_id: int) -> bool:
+        """Um servidor fora do cache está mesmo sem o bot? O READY traz todos os servidores do shard. ``gateway_up`` não responde isto: um
+        shard sem servidores nunca tem ``shard_ready``."""
+        shard_id = (guild_id >> 22) % (self.shard_count or 1)
+        shard = self.get_shard(shard_id)
+        return self.bot_ready and shard_id in self._shards_listed and shard is not None and not shard.is_closed()
+
     async def _shard_is_up(self, shard_id: int, guild_id: Optional[int] = None) -> None:
         """O shard voltou, ou um servidor dele chegou com ele já de pé (``guild_id``): os votos parados nele são contados de novo."""
         only = guild_id if shard_id in self._shards_up else None
@@ -1789,6 +1797,7 @@ class BotCore(commands.AutoShardedBot):
 
     async def on_shard_connect(self, shard_id: int):  # o READY, antes da espera dos servidores
         self._shards_connecting.discard(shard_id)
+        self._shards_listed.add(shard_id)
 
     async def on_shard_ready(self, shard_id: int):
         self._shards_connecting.discard(shard_id)
@@ -1796,10 +1805,12 @@ class BotCore(commands.AutoShardedBot):
 
     async def on_shard_resumed(self, shard_id: int):
         self._shards_connecting.discard(shard_id)
+        self._shards_listed.add(shard_id)
         await self._shard_is_up(shard_id)
 
     async def on_shard_disconnect(self, shard_id: int):
         self._shards_up.discard(shard_id)
+        self._shards_listed.discard(shard_id)
         self._shards_connecting.add(shard_id)
 
     async def _guild_arrived(self, guild: disnake.Guild) -> None:

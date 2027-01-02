@@ -147,6 +147,7 @@ class World:
             user=NS(id=BOT_ID),
             identifier="a",
             gateway_up=lambda guild_id: self.gateway,
+            guilds_known=lambda guild_id: self.gateway,
             bot_ready=True,
             music=NS(players={}),
             get_data=AsyncMock(

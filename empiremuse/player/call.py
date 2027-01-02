@@ -104,15 +104,22 @@ def in_voice(pool: BotPool, guild_id: int, user_id: int) -> bool:
     )
 
 
-def away_code(pool: BotPool, guild_id: Optional[int]) -> str:
-    """O código de quem não é visto numa call. ``guild_id``: o servidor da sessão da Activity (``None`` no painel). ``bot_not_in_server`` só
-    com todos os bots no ar: um bot que não subiu ou caiu pode ser o que está lá. Um servidor indisponível continua no cache e conta."""
+def pool_in_guild(pool: BotPool, guild_id: int) -> Optional[bool]:
+    """Algum bot do pool está no servidor? ``False`` só com todos os bots no ar; ``None`` sem como saber: um bot que não subiu ou caiu pode
+    ser o que está lá. Um servidor indisponível continua no cache e conta."""
     bots = pool.get_all_bots()
-    if guild_id is None or any(bot.get_guild(guild_id) is not None for bot in bots):
+    if any(bot.get_guild(guild_id) is not None for bot in bots):
+        return True
+    if not bots or pool.failed_bots or not all(bot.guilds_known(guild_id) for bot in bots):
+        return None
+    return False
+
+
+def away_code(pool: BotPool, guild_id: Optional[int]) -> str:
+    """O código de quem não é visto numa call. ``guild_id``: o servidor da sessão da Activity (``None`` no painel)."""
+    if guild_id is None or (present := pool_in_guild(pool, guild_id)):
         return "not_in_voice"
-    if not bots or pool.failed_bots or not all(bot.bot_ready and bot.gateway_up(guild_id) for bot in bots):
-        return "bot_unavailable"
-    return "bot_not_in_server"
+    return "bot_unavailable" if present is None else "bot_not_in_server"
 
 
 def person_guild(pool: BotPool, user_id: int) -> Optional[int]:

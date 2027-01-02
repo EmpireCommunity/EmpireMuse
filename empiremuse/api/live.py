@@ -37,6 +37,7 @@ from empiremuse.player.snapshot import (
     read_scene,
     same_clock,
 )
+from empiremuse.utils.guild_ban import bans_of
 from empiremuse.utils.user_ban import user_bans_of
 
 logger = logging.getLogger(__name__)
@@ -93,10 +94,12 @@ def frame(head: dict[str, Any], sections: dict[str, str]) -> str:
 
 def detached_fields(ctx: Any, actor: Actor) -> dict[str, Any]:
     """O que acompanha o ``detached``: a prévia do "+" e, sem bot no servidor da sessão, o convite do principal (``None`` se ele não é
-    público)."""
+    público ou se o servidor está banido, de onde ele sairia ao entrar; a resposta não diz qual)."""
     fields, url = ctx.player_search.queueing(actor), None
     main = ctx.pool.main_bot if fields["queue_refusal"] == "bot_not_in_server" else None
-    if main is not None and main.appinfo is not None and main.appinfo.bot_public:
+    bans = bans_of(ctx.pool)
+    banned = bans is not None and actor.guild_id is not None and bans.is_banned(actor.guild_id)
+    if main is not None and not banned and main.appinfo is not None and main.appinfo.bot_public:
         client_id = str(main.application_id or main.user.id)
         url = invite_url(client_id, str(actor.guild_id), ctx.pool.config["INVITE_PERMISSIONS"])
     return {**fields, "invite_url": url}
