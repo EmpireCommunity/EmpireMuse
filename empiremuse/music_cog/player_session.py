@@ -396,7 +396,8 @@ class PlayerSessionMixin:
         if len(tracks) < 3:
             raise GenericError(await guild_text(bot, guild, "legacy.session.save_min"))
 
-        await store_saved_queue(inter.author.id, tracks, inter.guild_id, disnake.utils.utcnow(), inter.guild)
+        async with bot.pool.user_locks.lock(inter.author.id):  # a vez do apagamento e da cifra da subida
+            await store_saved_queue(inter.author.id, tracks, inter.guild_id, disnake.utils.utcnow(), inter.guild)
 
         await inter.response.defer(ephemeral=True)
 

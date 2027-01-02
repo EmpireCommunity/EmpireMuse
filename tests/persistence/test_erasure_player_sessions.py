@@ -18,15 +18,16 @@ from empiremuse.cogs import player_resume
 from empiremuse.rules.erasure import ErasureStatus
 from empiremuse.serialization import session as session_codec
 from empiremuse.serialization.files import write_private_atomic
-from empiremuse.utils import erasure
+from empiremuse.utils import erasure, sealed_files
 from empiremuse.utils.client import BotPool
 from empiremuse.utils.music import session_store
 from empiremuse.utils.music.models.next_song import FORGOTTEN
 from tests.support.erasure_world import ALVO, montar_mundo
 from tests.support.formatos_reais import BOT_ID, SERVIDOR, MongoEmMemoria, cog_de_sessoes, faixa_youtube
+from tests.support.sealed import session_at
 from tests.support.sessoes import sessao_minima
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.critical, pytest.mark.regression]
+pytestmark = [pytest.mark.asyncio, pytest.mark.critical, pytest.mark.regression, pytest.mark.usefixtures("disk_key")]
 
 OUTRO = 1100000000000000099
 OUTRO_SERVIDOR = 1100000000000000077
@@ -91,7 +92,7 @@ class Mundo:
             copias += await session_store.read_mongo_sessions(self.mongo, str(BOT_ID))
         for guild_id in sorted({dados["_id"] for dados in copias}):
             bak = session_store.sessions_dir(BOT_ID) / f"{guild_id}.json.bak"
-            copias.append(session_store.decode_session(bak.read_bytes(), expected_id=guild_id))
+            copias.append(session_at(bak, BOT_ID, guild_id))
         return copias
 
     async def apagar(self):
@@ -163,7 +164,7 @@ async def test_a_write_failure_is_reported_and_the_session_stays_whole(kind, mon
     async def falha_mongo(**_kwargs):
         raise OSError("sem conexão")
 
-    monkeypatch.setattr(session_store, "write_private_atomic", falha)
+    monkeypatch.setattr(sealed_files, "write_private_atomic", falha)
     if mundo.mongo is not None:
         mundo.mongo.update_data = falha_mongo
 
@@ -226,7 +227,7 @@ async def test_a_stored_session_of_a_bot_outside_the_pool_is_marked_or_reported(
 
     pasta = session_store.sessions_dir(OUTRO_BOT)
     for nome in (f"{SERVIDOR}.json", f"{SERVIDOR}.json.bak"):
-        assert marcadas(session_store.decode_session((pasta / nome).read_bytes(), expected_id=SERVIDOR)) == ESPERADO
+        assert marcadas(session_at(pasta / nome, OUTRO_BOT, SERVIDOR)) == ESPERADO
     if store == "mongo":
         assert relatorio.status is ErasureStatus.PARTIAL and KEY in relatorio.failed
     else:
@@ -269,7 +270,7 @@ async def test_a_bak_that_alone_holds_the_tracks_is_marked(monkeypatch, tmp_path
 
     relatorio = await mundo.apagar()
 
-    bak = session_store.decode_session((pasta / f"{SERVIDOR}.json.bak").read_bytes(), expected_id=SERVIDOR)
+    bak = session_at(pasta / f"{SERVIDOR}.json.bak", BOT_ID, SERVIDOR)
     assert relatorio.status is ErasureStatus.OK and relatorio.counts[KEY] == 1
     assert marcadas(bak) == ESPERADO
 

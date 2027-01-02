@@ -65,6 +65,7 @@ async def test_count_mode_writes_only_the_marks_and_logs_only_totals(pool, caplo
         assert not any(secret in line for line in lines)
 
 
+@pytest.mark.usefixtures("disk_key")
 @pytest.mark.parametrize("sessions_in_database", [False, True])
 async def test_the_deletion_takes_the_server_out_of_every_store_and_nothing_of_the_neighbour(
     pool, caplog, sessions_in_database

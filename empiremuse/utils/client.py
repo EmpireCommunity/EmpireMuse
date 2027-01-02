@@ -63,7 +63,7 @@ from empiremuse.rules.skins import JUKEBOX_IDS, SKIN_ALIASES, resolve_skin_alias
 from empiremuse.updater.notice import on_pool_ready
 from empiremuse.updater.state import read_pending
 from empiremuse.i18n import get_i18n
-from empiremuse.utils import branding, command_sync
+from empiremuse.utils import branding, command_sync, sealed_files
 from empiremuse.version import image_version
 from empiremuse.utils.safe_error import HTTPStatusError, safe_error
 from empiremuse.utils.db import MongoDatabase, LocalDatabase, get_prefix, DBModel, global_db_models
@@ -73,9 +73,16 @@ from empiremuse.utils.owner_gate import log_owner_gate_boot
 from empiremuse.utils.user_locks import UserLocks
 from empiremuse.utils.guild_retention import GuildRetention, sweep_forever
 from empiremuse.utils.user_connections import UserConnections, expire_forever
-from empiremuse.utils.data_cipher import ALLOW_UNREADABLE_ENV, LEGACY_PLAINTEXT_ENV, DataCipher, InvalidDataKey
+from empiremuse.utils.data_cipher import (
+    ALLOW_UNREADABLE_ENV,
+    KEY_ENV,
+    LEGACY_PLAINTEXT_ENV,
+    DataCipher,
+    InvalidDataKey,
+)
 from empiremuse.utils.data_migration import run_migration
 from empiremuse.utils.data_secrets import boot_check, plan_store, plans_trust
+from empiremuse.utils.seal_pass import run_seal_pass
 from empiremuse.utils.secret_fields import SecretCodec
 from empiremuse.utils.secret_store import secret_store
 from empiremuse.utils.app_profile import sync_app_profile
@@ -286,6 +293,7 @@ class BotPool:
     playlist_icons_task: Optional[asyncio.Task] = None
     connections_task: Optional[asyncio.Task] = None
     data_secrets_task: Optional[asyncio.Task] = None
+    seal_task: Optional[asyncio.Task] = None
     helper_watch_tasks: tuple[asyncio.Task, ...] | set[asyncio.Task] = ()
 
     add_fav_embed_cooldown = commands.CooldownMapping.from_cooldown(rate=1, per=15, type=commands.BucketType.user)
@@ -828,6 +836,8 @@ class BotPool:
             retention_task.cancel()
         if (data_secrets_task := getattr(self, "data_secrets_task", None)) is not None:
             data_secrets_task.cancel()
+        if (seal_task := getattr(self, "seal_task", None)) is not None:
+            seal_task.cancel()
         for task in list(self.helper_watch_tasks):
             task.cancel()
         if self.jukebox_panel:
@@ -1233,6 +1243,7 @@ class BotPool:
         except InvalidDataKey as error:
             boot.step("Chave dos dados", "fail", str(error))  # a mensagem cita só a variável, nunca o valor
             return False
+        sealed_files.install(cipher)
         codec = SecretCodec(cipher)
         for database in (self.mongo_database, self.local_database):
             if database is not None:
@@ -1253,6 +1264,11 @@ class BotPool:
             ]
             codec.trust_plaintext = plans_trust(plans)  # antes de qualquer leitura: texto puro só vale num banco legado
             self.data_secrets_task = self.loop.create_task(run_migration(plans, codec))
+            self.seal_task = self.loop.create_task(run_seal_pass(self))
+        elif decision.start:
+            logger.warning(
+                "%s não configurada: filas salvas e sessões do player ficam em texto puro no disco.", KEY_ENV
+            )
         return decision.start
 
     def _open_fixed_relay(self, boot: BootReport, lavalink_servers: dict, start_local: bool) -> bool:

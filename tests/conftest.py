@@ -18,6 +18,7 @@ import threading
 
 import pytest
 
+from tests.support.sealed import KEY, use_key
 from tests.support.runtime_guard import DEV_RUNTIME_DIRNAME, REAL_PROJECT_DIR, hide_path
 
 # Isolamento entre módulos de teste: a PRIMEIRA importação de ``empiremuse.cogs.music`` apaga ``empiremuse.music_cog.*`` de ``sys.modules``
@@ -53,6 +54,19 @@ def _pt_br_fallback_locale(request, monkeypatch):
 @pytest.fixture(autouse=True)
 def _hide_dev_runtime(monkeypatch):
     hide_path(monkeypatch, REAL_PROJECT_DIR / DEV_RUNTIME_DIRNAME)
+
+
+@pytest.fixture(autouse=True)
+def _no_disk_key_left_behind():
+    """A cifra dos arquivos do disco é do processo: a de um teste (ou de um ``_setup_data_secrets``) não passa para o seguinte."""
+    yield
+    use_key(None)
+
+
+@pytest.fixture(params=["plain", "sealed"])
+def disk_key(request):
+    """O teste roda duas vezes: sem chave (arquivos em texto puro) e com chave (cifrados)."""
+    use_key(KEY if request.param == "sealed" else None)
 
 
 BIBLIOTECAS_COM_NIVEL_FIXO = (

@@ -2,7 +2,8 @@
 
 Formatos (ver ``empiremuse.serialization.session``):
 
-* disco: ``local_database/player_sessions_json/<bot>/<servidor>.json`` (atômico, 0600) e a cópia ``<servidor>.json.bak``;
+* disco: ``local_database/player_sessions_json/<bot>/<servidor>.json`` (atômico, 0600) e a cópia ``<servidor>.json.bak``,
+  cifrados quando há chave (``empiremuse.utils.sealed_files``);
 * Mongo: coleção ``player_sessions_json`` do banco do bot, um documento ``{_id, v, data}`` por servidor, com ``data`` =
   ``base64(zlib(JSON))``.
 
@@ -25,10 +26,11 @@ from typing import Any
 
 from empiremuse import paths
 from empiremuse.serialization.codec import pack, unpack
-from empiremuse.serialization.files import read_capped, write_private_atomic
 from empiremuse.serialization import session as session_codec
 from empiremuse.serialization.schema import DEPTH, PATTERN, VERSION, SchemaError
 from empiremuse.serialization.session import MAX_BYTES, decode_session
+from empiremuse.utils.data_cipher import DecryptFailed, associated_data
+from empiremuse.utils.sealed_files import read_stored, write_stored
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,11 @@ def sessions_root() -> Path:
 
 def sessions_dir(bot_id: int | str) -> Path:
     return sessions_root() / str(bot_id)
+
+
+def session_aad(bot_id: int | str, guild_id: int | str) -> bytes:
+    """O mesmo para o JSON e a cópia ``.bak``."""
+    return associated_data("session", int(bot_id), str(int(guild_id)))
 
 
 def _names(folder: Path, *, dirs: bool) -> list[str]:
@@ -72,7 +79,9 @@ def stored_guild_ids(bot_id: int | str) -> list[int]:
 
 
 def _reason(error: Exception) -> str:
-    """O motivo que vai ao log: o código do esquema ou o tipo da falha, nunca a mensagem (pode ter dado de fora)."""
+    """O motivo que vai ao log: o da cifra, o código do esquema ou o tipo da falha, nunca a mensagem (pode ter dado de fora)."""
+    if isinstance(error, DecryptFailed):
+        return error.reason
     return getattr(error, "code", type(error).__name__)
 
 
@@ -109,9 +118,10 @@ def encode_for_disk(bot_id: int | str, guild_id: int | str, copy_of_data: dict) 
 def write_session_file(bot_id: int | str, guild_id: int | str, raw: bytes) -> None:
     """Grava o JSON da sessão e a cópia ``.bak``; falha ao gravar o JSON levanta ``OSError`` e deixa o antigo."""
     path = sessions_dir(bot_id) / f"{int(guild_id)}.json"
-    write_private_atomic(path, raw)
+    aad = session_aad(bot_id, guild_id)
+    write_stored(path, raw, aad)
     try:
-        write_private_atomic(path.with_name(f"{path.name}.bak"), raw)
+        write_stored(path.with_name(f"{path.name}.bak"), raw, aad)
     except OSError as error:
         logger.warning("Cópia da sessão não gravada: servidor %s, motivo %s", guild_id, _reason(error))
 
@@ -129,8 +139,9 @@ def read_local_sessions(bot_id: int | str) -> list[dict]:
             if not JSON_NAME.fullmatch(entry.name) or not entry.is_file(follow_symlinks=False):
                 continue
             guild_id = int(entry.name[:-5])
-            sessions.append(decode_session(read_capped(Path(entry.path), MAX_BYTES), expected_id=guild_id))
-        except (OSError, SchemaError) as error:
+            raw = read_stored(Path(entry.path), MAX_BYTES, session_aad(bot_id, guild_id))
+            sessions.append(decode_session(raw, expected_id=guild_id))
+        except (OSError, SchemaError, DecryptFailed) as error:
             logger.warning("Sessão do player ignorada: arquivo %s, motivo %s", entry.name[:25], _reason(error))
     return sessions
 
@@ -139,21 +150,30 @@ def mark_local_session(bot_id: int | str, guild_id: int | str, change: Callable[
     """Aplica ``change`` ao JSON da sessão e à cópia ``.bak``, cada um lido de novo; grava (atômico) os que mudaram e devolve quantos.
 
     Quem chama segura a vez da sessão. Arquivo ausente é pulado; arquivo que o esquema recusa também (a retomada não o lê), com aviso.
-    Falha de E/S levanta ``OSError`` e deixa o arquivo como estava."""
+    Arquivo cifrado que não abre pode ter faixas da pessoa: fica como está, o outro é marcado e ``DecryptFailed`` levanta no fim. Falha de
+    E/S levanta ``OSError`` e deixa o arquivo como estava."""
     guild = int(guild_id)
+    aad = session_aad(bot_id, guild)
+    unopened: DecryptFailed | None = None
     path = sessions_dir(bot_id) / f"{guild}.json"
     changed = 0
     for target in (path, path.with_name(f"{path.name}.bak")):
         try:
-            data = decode_session(read_capped(target, MAX_BYTES), expected_id=guild)
+            data = decode_session(read_stored(target, MAX_BYTES, aad), expected_id=guild)
         except FileNotFoundError:
             continue
         except SchemaError as error:
             logger.warning("Sessão do player não marcada: servidor %s, motivo %s", guild, error.code)
             continue
+        except DecryptFailed as error:
+            logger.warning("Sessão do player não marcada: servidor %s, motivo %s", guild, error.reason)
+            unopened = error
+            continue
         if change(data):
-            write_private_atomic(target, session_codec.encode_session(data))
+            write_stored(target, session_codec.encode_session(data), aad)
             changed += 1
+    if unopened is not None:
+        raise unopened
     return changed
 
 

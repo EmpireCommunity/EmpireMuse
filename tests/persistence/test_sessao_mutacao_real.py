@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import disnake
 import pytest
 
+from empiremuse.utils import sealed_files
 from empiremuse.utils.music import session_store
 from tests.support.formatos_reais import BOT_ID, INSTANTE, SERVIDOR, cog_de_sessoes
 from tests.support.avisos_no_log import avisos
@@ -41,26 +42,28 @@ def cog_com_mongo(**config):
     return cog_de_sessoes(mongo=mongo, **config), mongo
 
 
-def falhar_quando(monkeypatch, nome, quando, erro):
-    """Troca ``session_store.<nome>`` por uma cópia que levanta ``erro`` quando ``quando(*args)`` e, senão, chama o original."""
-    original = getattr(session_store, nome)
+def falhar_quando(monkeypatch, modulo, nome, quando, erro):
+    """Troca ``<modulo>.<nome>`` por uma cópia que levanta ``erro`` quando ``quando(*args)`` e, senão, chama o original."""
+    original = getattr(modulo, nome)
 
     def trocada(*args, **kwargs):
         if quando(*args, **kwargs):
             raise erro
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(session_store, nome, trocada)
+    monkeypatch.setattr(modulo, nome, trocada)
 
 
 # ============================================================================ disco: gravação, leitura e remoção
 
 
+@pytest.mark.usefixtures("disk_key")
 class TestDiscoComErroInjetado:
     @pytest.mark.asyncio
     async def test_falha_so_na_copia_bak_nao_derruba_a_gravacao_e_o_aviso_nao_vaza(self, tmp_path, monkeypatch, caplog):
         falhar_quando(
             monkeypatch,
+            sealed_files,
             "write_private_atomic",
             lambda caminho, *_: caminho.name.endswith(".bak"),
             OSError(f"disco cheio {SEGREDO}"),

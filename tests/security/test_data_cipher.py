@@ -619,6 +619,7 @@ def _pool(tmp_path, config: dict, raw_users: tuple[dict, ...] = ()):
     import asyncio
 
     from empiremuse.utils.client import BotPool
+    from empiremuse.utils.user_locks import UserLocks
 
     pool: Any = BotPool.__new__(BotPool)
     pool.config = {"MONGO": "", **config}
@@ -626,8 +627,30 @@ def _pool(tmp_path, config: dict, raw_users: tuple[dict, ...] = ()):
     pool.local_database = LocalDatabase(str(tmp_path / "db"))
     for doc in raw_users:
         pool.local_database._connect["global"]["users"].insert_one(doc)
+    pool.user_locks = UserLocks()
     pool.loop = asyncio.new_event_loop()
     return pool
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_pool_boot_seals_the_files_with_a_key_and_warns_once_without(tmp_path, monkeypatch, caplog, configured):
+    """T-1258: as filas salvas e as sessões no disco."""
+    monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path / "runtime"))
+    queue = tmp_path / "runtime" / "local_database" / "saved_queues_json" / "users" / "45.json"
+    queue.parent.mkdir(parents=True)
+    queue.write_bytes(b"{}")
+    pool = _pool(tmp_path, {KEY_ENV: KEY_A_B64 if configured else ""})
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert pool._setup_data_secrets(_Boot())
+        if configured:
+            pool.loop.run_until_complete(pool.seal_task)
+    finally:
+        pool.loop.close()
+
+    assert queue.read_bytes().startswith(b"enc:v1:" if configured else b"{}")
+    warnings = [record for record in caplog.records if "texto puro no disco" in record.getMessage()]
+    assert len(warnings) == (0 if configured else 1) and (pool.seal_task is None) is not configured
 
 
 @pytest.mark.parametrize(

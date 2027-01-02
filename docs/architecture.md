@@ -469,12 +469,13 @@ O pacote `empiremuse/serialization/` centraliza a validação de esquema, codifi
 **Módulos auxiliares em `empiremuse/utils/music/`**:
 - **`legacy_notice.py`**: aviso na subida (`log_ignored_legacy_data`) dos dados do formato antigo que o bot não lê mais (`local_database/player_sessions/`, `local_database/saved_queues_v1/` e os caches `.pkl`); só conta e nomeia arquivos, sem abrir nem apagar;
 - **`saved_queue.py`**: leitura e gravação das filas salvas em `saved_queues_json/users/<id>.json` (`load_saved_queue`, `store_saved_queue`, `saved_queue_path`, `has_saved_queue`); o `saved_queues_v1/users/<id>.pkl` do formato antigo não é lido nem conta como fila salva;
+- **`utils/sealed_files.py` e `utils/seal_pass.py`** (fora de `music/`): a cifra das filas salvas e das sessões no disco com a chave dos dados (`read_stored`, `write_stored`) e a passada da subida que cifra o que ficou em texto puro ou na chave antiga ([ADR-0009](adr/0009-tokens-cifrados-no-banco.md), "Arquivos no disco"). Sessões no MongoDB seguem sem cifra;
 - **`json_cache.py`**: persistência e leitura de caches estruturados em JSON (`save_json_cache`, `load_json_cache`) com permissão `0600` em disco e gravação atômica;
 - **`skin_store.py`**: leitura única das skins personalizadas do documento da guilda (`load_custom_skins`, `LoadedSkins`): valida cada dicionário e ignora, com aviso, o texto do formato antigo (que permanece no documento);
 - **`session_store.py`**: persistência de sessões do player em formato JSON no disco (`sessions_dir`) e no MongoDB (`NEW_COLLECTION = "player_sessions_json"`), com leitura via cursor assíncrono (`iter_data`); as sessões do formato antigo não são lidas. Em `PlayerSession` (`empiremuse/cogs/player_resume.py`), a retomada (`resume_player`) só utiliza canais pertencentes ao servidor da própria sessão (canais de outro servidor são ignorados) e não grava `voice_state` nem `extra_info` (descartados silenciosamente na persistência e na leitura).
 
 **Novas pastas e coleções com sufixo `_json`**:
-- No armazenamento local em disco (`local_database/`): diretórios dedicados `saved_queues_json/users/<id do usuário>.json` e `player_sessions_json/<id do bot>/<id do servidor>.json` (com a respectiva cópia de segurança `.json.bak`), ambos com escrita atômica e permissão restrita `0600` (`write_private_atomic`);
+- No armazenamento local em disco (`local_database/`): diretórios dedicados `saved_queues_json/users/<id do usuário>.json` e `player_sessions_json/<id do bot>/<id do servidor>.json` (com a respectiva cópia de segurança `.json.bak`), ambos com escrita atômica, permissão restrita `0600` (`write_private_atomic`) e conteúdo cifrado quando há `EMPIREMUSE_DATA_KEY`;
 - No MongoDB: coleção `player_sessions_json` sob o banco do bot;
 
 Outros arquivos locais: `.app_commands_sync_data/<id>.json` (hash e hora da última sincronização de comandos confirmada pelo Discord,
