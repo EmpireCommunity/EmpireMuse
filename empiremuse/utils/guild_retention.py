@@ -1,11 +1,12 @@
 """Os dados de um servidor sem nenhum bot do pool: a marca de saída, a contagem de ``GUILD_DATA_RETENTION_DAYS`` e o apagamento.
 
-Uma volta por dia, só com todos os bots prontos. ``global.guild_departures`` guarda, por servidor, quando a ausência foi vista e qual pool a
-viu. Sem ``GUILD_DATA_ERASE`` a volta só conta: nada além das marcas é gravado. Com ela, cada servidor vencido tem a ausência provada de
+Uma volta por dia, só com todos os bots prontos. ``global.guild_departures`` guarda, por servidor, quando a ausência foi vista e os bots
+que a viram. Sem ``GUILD_DATA_ERASE`` a volta só conta: nada além das marcas é gravado. Com ela, cada servidor vencido tem a ausência provada de
 novo (cada bot pergunta ao Discord) antes de sair, por id exato. O que falhar fica com a marca, e a volta seguinte retoma.
 
 Ficam, de propósito: ``banned_guilds``, ``premium``, o registro de uso e os logs (prazo próprio), o servidor ``blocked`` em ``cover_guilds`` e o
-primeiro servidor de uma capa bloqueada. Fora do alcance: as sessões do formato antigo e ``<bot>.guilds`` de um bot que saiu da configuração.
+primeiro servidor de uma capa bloqueada. Fora do alcance, com limpeza à mão (``docs/development.md``): as sessões do formato antigo, ``<bot>.guilds``
+e as sessões no MongoDB de um bot que saiu da configuração, e o que ficou no ``local_database`` de antes do MongoDB.
 """
 
 from __future__ import annotations
@@ -23,16 +24,16 @@ from empiremuse.player.call import pool_in_guild
 from empiremuse.rules.erasure import GLOBAL_DB
 from empiremuse.rules.guild_retention import (
     Step,
+    bot_ids,
     decide,
     favorite_guild,
     guild_key,
     plan_batch,
-    pool_fingerprint,
     radio_guild,
 )
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music import session_store
-from empiremuse.utils.music.playlist_cover_store import CoverStore
+from empiremuse.utils.music.playlist_cover_store import BLOCKLIST, GUILDS, REFS, STATES, CoverStore
 from empiremuse.utils.radio.custom_favorites import CUSTOM_FAVORITES_DB
 from empiremuse.utils.radio.favorites import FAVORITES_DB
 from empiremuse.utils.radio.store import RADIOS_DB, STATIONS_COLLECTION, RadioNotFound
@@ -73,6 +74,17 @@ STORES = (
 COVERS = Store("covers", GLOBAL_DB, "covers", _by_id)  # as quatro coleções do ``CoverStore``, que as lê e limpa
 BOT_GUILDS, SESSIONS, SESSION_FILES = "bot_guilds", "sessions", "session_files"  # um ``Store`` por bot
 
+# As outras coleções do banco global: sem dados por servidor, com prazo próprio, ou guardadas de propósito (ADR-0010)
+NOT_ERASED = frozenset(
+    (
+        "global default users panel_sessions user_playlists user_connections radio_user radio_control radio_resolved radio_hits "
+        "stations_health migrations track_counts track_hidden cover_usage "
+        "usage_events banned_users banned_guilds premium "
+        "migration_backup config_backup"  # de instalações antigas: limpeza à mão (docs/development.md)
+    ).split()
+)
+KNOWN = NOT_ERASED | {store.collection for store in STORES} | {STATES, REFS, BLOCKLIST, GUILDS, MARKS_DB}
+
 Found = dict[Store, dict[int, list[str]]]  # por coleção e servidor, os ids exatos
 
 
@@ -80,15 +92,17 @@ class GuildRetention:
     def __init__(self, pool: BotPool, *, wall_clock: Callable[[], float] = time.time) -> None:
         self.pool = pool
         self._wall_clock = wall_clock
+        self._alive_at = wall_clock()  # a última volta completa, ou o último aviso de que não há uma
 
     # ------------------------------------------------------------------ a volta
 
     async def sweep(self) -> bool:
         """Uma volta. ``False``: o pool não está pronto, e nada foi lido nem gravado. Uma falha de leitura levanta antes de qualquer decisão."""
-        bots = self.pool.get_all_bots()
-        if not bots or self.pool.failed_bots or not all(bot.bot_ready for bot in bots):
+        pool_bots = self.pool.get_all_bots()
+        if not pool_bots or self.pool.failed_bots or not all(bot.bot_ready for bot in pool_bots):
             return False
-        pool_id = pool_fingerprint(bot.user.id for bot in bots)
+        bots = bot_ids(bot.user.id for bot in pool_bots)
+        await self._warn_unknown()
         found = await self._scan()
         marks = await self._marks()
         owners = {guild_id for guilds in found.values() for guild_id in guilds}
@@ -98,23 +112,51 @@ class GuildRetention:
                 if guild_id not in owners:
                     await self._drop_mark(guild_id)
                     continue
-                step = steps[guild_id] = self._decide(guild_id, marks.get(guild_id), pool_id)
+                step = steps[guild_id] = self._decide(guild_id, marks.get(guild_id), bots)
                 if step is Step.CLEAR:
                     await self._drop_mark(guild_id)
                 elif step is Step.MARK:
-                    await self._ask("update_data", guild_id, {"left_at": self._now_ms(), "pool": pool_id}, cached=False)
+                    await self._save_mark(guild_id, {"left_at": self._now_ms(), "bots": bots})
+                elif step in (Step.WAIT, Step.DUE) and marks[guild_id]["bots"] != bots:
+                    await self._save_mark(guild_id, {"bots": bots})  # o pool mudou: a contagem segue
             await asyncio.sleep(0)  # o banco local grava no laço de eventos: os outros entram entre os servidores
         due = sorted((g for g, step in steps.items() if step is Step.DUE), key=lambda g: marks[g]["left_at"])
         self._log_totals(found, steps, len(due))
         if due and self.pool.config.get("GUILD_DATA_ERASE") is True:
-            await self._erase_due(due, len(owners), found, pool_id)
+            await self._erase_due(due, len(owners), found, bots)
+        self._alive_at = self._wall_clock()
         return True
 
-    def _decide(self, guild_id: int, mark: Optional[Mapping[str, Any]], pool_id: str) -> Step:
+    def warn_if_stalled(self) -> None:
+        """Depois de uma volta que não saiu: um aviso a cada ``SWEEP_INTERVAL_S`` sem nenhuma completa, só com totais."""
+        if (now := self._wall_clock()) - self._alive_at < SWEEP_INTERVAL_S:
+            return
+        self._alive_at = now
+        bots = self.pool.get_all_bots()
+        logger.warning(
+            "Retenção dos servidores: nenhuma volta completa há 24 h (%d bots, %d prontos, %d que não subiram)",
+            len(bots),
+            sum(bool(bot.bot_ready) for bot in bots),
+            len(self.pool.failed_bots),
+        )
+
+    async def _warn_unknown(self) -> None:
+        """Uma coleção nova que não está em nenhuma lista ficaria guardada para sempre sem ninguém saber."""
+        try:
+            names = await self.pool.database.collection_names(GLOBAL_DB)
+        except Exception as error:  # noqa: BLE001 - é só um aviso: a volta segue
+            logger.warning("Retenção dos servidores: coleções não listadas (%s)", type(error).__name__)
+            return
+        if unknown := sorted(name for name in names if name not in KNOWN and not name.startswith("system.")):
+            logger.warning(
+                "Retenção dos servidores: coleções fora das listas (STORES ou NOT_ERASED): %s", ", ".join(unknown)
+            )
+
+    def _decide(self, guild_id: int, mark: Optional[Mapping[str, Any]], bots: list[str]) -> Step:
         return decide(
             pool_in_guild(self.pool, guild_id),
             mark,
-            pool=pool_id,
+            bots=bots,
             now_ms=self._now_ms(),
             days=self.pool.config["GUILD_DATA_RETENTION_DAYS"],
         )
@@ -139,63 +181,54 @@ class GuildRetention:
 
     # ------------------------------------------------------------------ o apagamento
 
-    async def _erase_due(self, due: list[int], stored: int, found: Found, pool_id: str) -> None:
+    async def _erase_due(self, due: list[int], stored: int, found: Found, bots: list[str]) -> None:
         batch = plan_batch(due, stored)
         if not batch:
             logger.error(
                 "Retenção dos servidores: %d vencidos de %d com dados parece engano; nada foi apagado", len(due), stored
             )
             return
-        erased: dict[int, tuple[Counter[str], list[str]]] = {}
         for guild_id in batch:
             mine = {store: guilds[guild_id] for store, guilds in found.items() if guild_id in guilds}
-            if (result := await self._erase(guild_id, mine, pool_id)) is not None:
-                erased[guild_id] = result
-        if not erased:
-            return
-        try:
-            left = await self._scan()
-        except Exception as error:  # noqa: BLE001 - sem a releitura nenhuma marca sai
-            logger.warning("Retenção dos servidores: releitura falhou (%s)", type(error).__name__)
-            left = None
-        for guild_id, (counts, failed) in erased.items():
-            clean = left is not None and not failed and not any(guild_id in guilds for guilds in left.values())
-            if clean:
-                async with self.pool.servers.guild_lock(guild_id):
-                    await self._drop_mark(guild_id)
-            # ``empiremuse_emit``: o agregador de logs junta WARNING de mesmo template, e cada servidor precisa da linha dele
-            logger.warning(
-                "guild_erasure guild=%s status=%s %s failed=%s",
-                guild_id,
-                "OK" if clean else "PENDING",
-                _counts(counts),
-                ",".join(failed) or "-",
-                extra={"empiremuse_emit": True},
-            )
+            if await self._proven_gone(guild_id):
+                await self._erase(guild_id, mine, bots)
 
-    async def _erase(
-        self, guild_id: int, mine: Mapping[Store, list[str]], pool_id: str
-    ) -> Optional[tuple[Counter[str], list[str]]]:
-        """Quantos documentos saíram de cada coleção e as que falharam; ``None`` se a ausência não foi provada agora (nada foi tocado)."""
-        if not await self._proven_gone(guild_id):
-            return None
-        async with self.pool.servers.guild_lock(guild_id):
-            # relida: quem voltou e saiu de novo durante as perguntas recomeça a contagem
-            mark = await self._ask("find_doc", guild_id)
-            if self._decide(guild_id, mark, pool_id) is not Step.DUE:
-                return None
-            self._forget(guild_id)
-            counts: Counter[str] = Counter()
-            failed: list[str] = []
-            for store, ids in mine.items():
-                try:
-                    await self._delete(store, guild_id, ids)
-                    counts[store.label] += len(ids)
-                except Exception as error:  # noqa: BLE001 - uma coleção que falha não segura as outras; a marca fica
-                    logger.warning("Retenção dos servidores: falha em %s (%s)", store.label, type(error).__name__)
-                    failed.append(store.label)
-            self._forget(guild_id)
-        return counts, failed
+    async def _erase(self, guild_id: int, mine: Mapping[Store, list[str]], bots: list[str]) -> None:
+        """Apaga, relê e tira a marca. Nunca levanta por falha, para não esconder os outros servidores nem repetir a volta antes da hora; a linha
+        de auditoria sai sempre que algo pode ter sido tocado, também num corte (o desligamento)."""
+        counts: Counter[str] = Counter()
+        failed: list[str] = []
+        status: Optional[str] = "PENDING"
+        try:
+            async with self.pool.servers.guild_lock(guild_id):
+                # relida: quem voltou e saiu de novo durante as perguntas recomeça a contagem
+                if self._decide(guild_id, await self._ask("find_doc", guild_id), bots) is not Step.DUE:
+                    status = None
+                    return
+                for store, ids in mine.items():
+                    try:
+                        await self._delete(store, guild_id, ids)
+                        counts[store.label] += len(ids)
+                    except Exception as error:  # noqa: BLE001 - uma coleção que falha não segura as outras; a marca fica
+                        logger.warning("Retenção dos servidores: falha em %s (%s)", store.label, type(error).__name__)
+                        failed.append(store.label)
+                self._forget(guild_id)
+                if not failed and not any(guild_id in guilds for guilds in (await self._scan()).values()):
+                    await self._drop_mark(guild_id)
+                    status = "OK"
+        except Exception as error:  # noqa: BLE001 - só o tipo vai ao log
+            logger.warning("Retenção dos servidores: apagamento não terminado (%s)", type(error).__name__)
+        finally:
+            if status is not None:
+                # ``empiremuse_emit``: o agregador de logs junta WARNING de mesmo template, e cada servidor precisa da linha dele
+                logger.warning(
+                    "guild_erasure guild=%s status=%s %s failed=%s",
+                    guild_id,
+                    status,
+                    _counts(counts),
+                    ",".join(failed) or "-",
+                    extra={"empiremuse_emit": True},
+                )
 
     async def _proven_gone(self, guild_id: int) -> bool:
         """Cada bot do pool pergunta ao Discord: só "não existe" ou "sem acesso" de todos prova a ausência."""
@@ -222,7 +255,10 @@ class GuildRetention:
             async with self.pool.radio.store.station_lock(guild_id):
                 await database.delete_many(ids, **where)
         elif store.label == COVERS.label:
-            await (getattr(self.pool, "playlist_covers", None) or CoverStore(database)).forget_guild(guild_id)
+            if (covers := getattr(self.pool, "playlist_covers", None)) is not None:
+                await covers.forget_guild(guild_id)
+            else:
+                await CoverStore(database).forget_guild(guild_id, self._wall_clock())
         elif store.label in (SESSIONS, SESSION_FILES):
             await self._delete_session(store, guild_id)
         else:
@@ -256,12 +292,12 @@ class GuildRetention:
     async def _scan(self) -> Found:
         """Tudo o que está guardado por servidor. Qualquer falha levanta: uma leitura parcial nunca vira "não há nada"."""
         database, mongo = self.pool.database, self.pool.mongo_database
-        bot_ids = [str(bot.user.id) for bot in self.pool.get_all_bots()]
+        bots = [str(bot.user.id) for bot in self.pool.get_all_bots()]
         found: Found = {}
-        for store in (*STORES, *(Store(BOT_GUILDS, bot_id, DBModel.guilds, _by_id) for bot_id in bot_ids)):
+        for store in (*STORES, *(Store(BOT_GUILDS, bot_id, DBModel.guilds, _by_id) for bot_id in bots)):
             found[store] = await self._read(database, store)
         if mongo is not None:
-            for bot_id in bot_ids:
+            for bot_id in bots:
                 store = Store(SESSIONS, session_store.NEW_COLLECTION, bot_id, _by_id)  # um banco, uma coleção por bot
                 found[store] = await self._read(mongo, store)
         for bot_id, guilds in (await asyncio.to_thread(self._session_files)).items():
@@ -302,6 +338,9 @@ class GuildRetention:
             if (guild_id := guild_key(doc.get("_id"))) is not None
         }
 
+    async def _save_mark(self, guild_id: int, fields: dict[str, Any]) -> None:
+        await self._ask("update_data", guild_id, fields, cached=False)
+
     async def _drop_mark(self, guild_id: int) -> None:
         await self._ask("delete_many", [str(guild_id)])
 
@@ -321,4 +360,6 @@ async def sweep_forever(retention: GuildRetention, *, sleep: Callable[[float], A
         except Exception as error:  # noqa: BLE001 - só o tipo vai ao log
             logger.warning("Retenção dos servidores: a volta falhou (%s)", type(error).__name__)
             done = False
+        if not done:
+            retention.warn_if_stalled()
         await sleep(SWEEP_INTERVAL_S if done else RETRY_S)

@@ -5,7 +5,6 @@ Só biblioteca padrão e sem I/O: o relógio entra por parâmetro. Quem varre e 
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from enum import StrEnum
@@ -58,9 +57,9 @@ def favorite_guild(value: object) -> Optional[int]:
     return pair[0] if (pair := _pair(value)) is not None else None
 
 
-def pool_fingerprint(bot_ids: Iterable[int]) -> str:
-    """Quem é este pool: outro conjunto de bots não herda a contagem."""
-    return hashlib.sha256(",".join(str(i) for i in sorted(bot_ids)).encode()).hexdigest()[:16]
+def bot_ids(ids: Iterable[int]) -> list[str]:
+    """Os bots do pool como a marca os guarda."""
+    return [str(i) for i in sorted(ids)]
 
 
 class Step(StrEnum):
@@ -71,14 +70,18 @@ class Step(StrEnum):
     DUE = "due"
 
 
-def decide(present: Optional[bool], mark: Optional[Mapping[str, Any]], *, pool: str, now_ms: int, days: int) -> Step:
-    """``present`` é a resposta de ``pool_in_guild``: só ``False`` prova a ausência. Marca de outro pool ou com uma data que não pode ser
-    (futura, texto, ausente, velha demais) recomeça agora: na dúvida o prazo aumenta, nunca diminui."""
+def decide(
+    present: Optional[bool], mark: Optional[Mapping[str, Any]], *, bots: Sequence[str], now_ms: int, days: int
+) -> Step:
+    """``present`` é a resposta de ``pool_in_guild``: só ``False`` prova a ausência. Marca sem nenhum bot em comum com ``bots`` (outro
+    pool) ou com uma data que não pode ser (futura, texto, ausente, velha demais) recomeça agora: na dúvida o prazo aumenta."""
     if present is None:
         return Step.KEEP
     if present:
         return Step.KEEP if mark is None else Step.CLEAR
-    left_at = mark.get("left_at") if mark is not None and mark.get("pool") == pool else None
+    seen = mark.get("bots") if mark is not None else None
+    same_pool = isinstance(seen, list) and any(bot in seen for bot in bots)
+    left_at = mark.get("left_at") if mark is not None and same_pool else None
     if isinstance(left_at, bool) or not isinstance(left_at, int) or not FIRST_MARK_MS <= left_at <= now_ms:
         return Step.MARK
     return Step.DUE if now_ms - left_at >= days * MS_PER_DAY else Step.WAIT

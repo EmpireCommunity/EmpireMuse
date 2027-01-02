@@ -750,7 +750,7 @@ class PlaylistCoverService:
     async def forget_guild(self, guild_id: int) -> None:
         """Os dados do servidor saem do banco e da memória (a retenção dos servidores sem bots)."""
         async with self._state_lock:  # a varredura nunca traz de volta um estado que só esta memória tem
-            await self.store.forget_guild(guild_id)
+            await self.store.forget_guild(guild_id, self._clock())
             self.states = {sid: s for sid, s in self.states.items() if s.guild_id != guild_id}
             if self.guilds.get(guild_id) != BLOCKED:
                 self.guilds.pop(guild_id, None)

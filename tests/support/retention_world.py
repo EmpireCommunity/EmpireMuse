@@ -120,6 +120,11 @@ class RetentionPool(Pool):
     async def sweep(self):
         return await self.guild_retention.sweep()
 
+    async def stored_of(self, guild_id):
+        """O que a volta acha deste servidor, por coleção."""
+        found = await self.guild_retention._scan()
+        return {store: guilds[guild_id] for store, guilds in found.items() if guild_id in guilds}
+
     async def overdue(self, *guild_ids):
         """Os servidores com dados e a contagem já vencida."""
         for guild_id in guild_ids:

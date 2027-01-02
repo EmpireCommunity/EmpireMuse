@@ -7,13 +7,13 @@ from empiremuse.rules.guild_retention import (
     MAX_PER_SWEEP,
     MS_PER_DAY,
     Step,
+    bot_ids,
     decide,
     favorite_guild,
     guild_key,
     parse_days,
     parse_erase,
     plan_batch,
-    pool_fingerprint,
     radio_guild,
 )
 from empiremuse.rules.playlist_cover import state_guild, state_id
@@ -25,11 +25,11 @@ TERM = 90 * MS_PER_DAY
 
 
 def step(present, mark):
-    return decide(present, mark, pool="p", now_ms=NOW, days=90)
+    return decide(present, mark, bots=["1", "2"], now_ms=NOW, days=90)
 
 
-def mark(left_at, pool="p"):
-    return {"left_at": left_at, "pool": pool}
+def mark(left_at, bots=("1", "2")):
+    return {"left_at": left_at, "bots": list(bots)}
 
 
 @pytest.mark.parametrize(
@@ -42,7 +42,11 @@ def mark(left_at, pool="p"):
         (False, None, Step.MARK),
         (False, mark(NOW - TERM + 1), Step.WAIT),
         (False, mark(NOW - TERM), Step.DUE),
-        (False, mark(NOW - TERM, pool="outro"), Step.MARK),
+        (False, mark(NOW - TERM, bots=["2", "3"]), Step.DUE),
+        (False, mark(NOW - TERM, bots=["3", "12"]), Step.MARK),
+        (False, mark(NOW - TERM, bots=[]), Step.MARK),
+        (False, {"left_at": NOW - TERM}, Step.MARK),
+        (False, {"left_at": NOW - TERM, "bots": "12"}, Step.MARK),
     ],
 )
 def test_only_a_proven_absence_of_this_pool_past_the_term_is_due(present, stored, expected):
@@ -54,7 +58,7 @@ def test_only_a_proven_absence_of_this_pool_past_the_term_is_due(present, stored
 )
 def test_a_mark_with_an_absurd_date_starts_again(left_at):
     assert step(False, mark(left_at)) is Step.MARK
-    assert step(False, {"pool": "p"}) is Step.MARK
+    assert step(False, {"bots": ["1"]}) is Step.MARK
 
 
 @pytest.mark.parametrize(
@@ -80,8 +84,8 @@ def test_the_whole_key_gives_the_server():
     assert state_guild("12") is None and state_guild("12:jukebox:curto") is None
 
 
-def test_the_pool_is_its_set_of_bots():
-    assert pool_fingerprint([2, 1]) == pool_fingerprint([1, 2]) != pool_fingerprint([1]) != pool_fingerprint([12])
+def test_the_mark_keeps_the_bots_in_order():
+    assert bot_ids([12, 2]) == ["2", "12"]
 
 
 @pytest.mark.parametrize(

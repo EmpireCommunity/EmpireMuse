@@ -192,15 +192,20 @@ class CoverStore:
         found += [(gid, key) for key, doc in blocked.items() for gid in _gids(doc.get("guilds"))]
         return found
 
-    async def forget_guild(self, guild_id: int) -> None:
-        """Tira o servidor de todas as coleções daqui, menos os dois registros de ``traces``."""
+    async def forget_guild(self, guild_id: int, now: float) -> None:
+        """Tira o servidor de todas as coleções daqui, menos os dois registros de ``traces``. Sair de ``guilds`` é uma mudança de uso: o prazo da
+        origem conta de ``now``."""
         blocked = await self.blocklist()
         await self.delete_states(
             [doc["_id"] for doc in await self._all(STATES) if state_guild(doc.get("_id")) == guild_id]
         )
         for key, record in (await self.refs()).items():
             erased = record.first_guild == guild_id and key not in blocked
-            new = record._replace(guilds=record.guilds - {guild_id}, first_guild=0 if erased else record.first_guild)
+            new = record._replace(
+                guilds=record.guilds - {guild_id},
+                first_guild=0 if erased else record.first_guild,
+                changed_at=now if guild_id in record.guilds else record.changed_at,
+            )
             if new != record:
                 await self.save_ref(key, new)
         for key, doc in blocked.items():

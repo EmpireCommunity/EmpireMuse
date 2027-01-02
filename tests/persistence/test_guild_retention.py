@@ -52,7 +52,7 @@ async def test_count_mode_writes_only_the_marks_and_logs_only_totals(pool, caplo
 
     assert await pool.sweep()
     marks = await untouched(pool, before)
-    assert list(marks) == [str(GID)] and set(marks[str(GID)]) == {"left_at", "pool"}
+    assert list(marks) == [str(GID)] and set(marks[str(GID)]) == {"left_at", "bots"}
     assert marks[str(GID)]["left_at"] == NOW_S * 1000  # a contagem nunca começa no passado
 
     pool.later(91)
@@ -188,7 +188,7 @@ async def test_no_access_to_the_server_proves_the_absence_too(pool):
 # ---------------------------------------------------------------------- T2, T8: a marca
 
 
-@pytest.mark.parametrize("bad", [{"pool": "outro"}, {"left_at": 5}, {"left_at": "ontem"}, {"left_at": 10**15}])
+@pytest.mark.parametrize("bad", [{"bots": ["901"]}, {"left_at": 5}, {"left_at": "ontem"}, {"left_at": 10**15}])
 async def test_a_mark_of_another_pool_or_with_an_absurd_date_restarts_now(pool, bad):
     await pool.bot()
     await pool.overdue(GID)
@@ -198,6 +198,34 @@ async def test_a_mark_of_another_pool_or_with_an_absurd_date_restarts_now(pool, 
 
     assert await pool.sweep()
     assert await untouched(pool, before) == {str(GID): {**mark, "left_at": pool.time * 1000}}
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("change", ["added", "removed", "disjoint"])
+async def test_the_count_survives_a_change_of_bots_while_one_of_them_stays(pool, change):
+    """Um bot novo ou a menos só troca os ids da marca; sem nenhum em comum é outro pool, e a contagem recomeça."""
+    await pool.bot()
+    if change == "removed":
+        await pool.bot(950)
+    await pool.seed(GID)
+    assert await pool.sweep()
+    first = (await pool.marks())[str(GID)]
+    pool.later(89)
+    if change == "disjoint":
+        pool.bots.clear()
+    if change == "removed":
+        pool.bots.pop()
+    else:
+        await pool.bot(950)
+
+    assert await pool.sweep()
+    now = (await pool.marks())[str(GID)]
+    assert now["left_at"] == (pool.time * 1000 if change == "disjoint" else first["left_at"])
+    assert now["bots"] == {"added": ["900", "950"], "removed": ["900"], "disjoint": ["950"]}[change]
+
+    pool.later(2)
+    assert await pool.sweep()
+    assert ((await pool.dump())["servers"] == {}) is (change != "disjoint")
 
 
 # ---------------------------------------------------------------------- T4: o servidor volta
@@ -252,15 +280,14 @@ async def test_a_deletion_that_started_finishes_and_the_server_starts_clean(pool
 async def test_a_late_write_keeps_the_mark_and_the_next_sweep_takes_it(pool, monkeypatch, caplog):
     await pool.bot()
     await pool.overdue(GID)
-    erase = pool.guild_retention._erase
+    forget = pool.guild_retention._forget
 
-    async def then_a_late_save(*args):
-        result = await erase(*args)
-        await pool.put("radio_favorites", GID, {"rev": 2})
-        return result
+    def then_a_late_save(guild_id):
+        forget(guild_id)
+        pool.database._connect["global"]["radio_favorites"].insert_one({"_id": str(guild_id), "rev": 2})
 
     with monkeypatch.context() as patch:
-        patch.setattr(pool.guild_retention, "_erase", then_a_late_save)
+        patch.setattr(pool.guild_retention, "_forget", then_a_late_save)
         assert await pool.sweep()
     assert list(await pool.marks()) == [str(GID)] and "status=PENDING" in caplog.text
 
@@ -283,6 +310,77 @@ async def test_a_store_that_fails_keeps_the_mark_and_the_next_sweep_resumes(pool
     pool.radio.store.delete = delete
     assert await pool.sweep()
     assert (await pool.dump())["radios"] == {} and await pool.marks() == {}
+
+
+def audits(caplog):
+    lines = [record.getMessage() for record in caplog.records if "guild_erasure" in record.getMessage()]
+    return [(int(line.split("guild=")[1].split()[0]), line.split("status=")[1].split()[0]) for line in lines]
+
+
+@pytest.mark.regression
+async def test_a_shutdown_in_the_middle_leaves_the_line_of_every_server_touched(pool, caplog):
+    """O primeiro já saiu (linha e marca resolvidas); o que foi cortado fica pendente, e o corte segue."""
+    await pool.bot()
+    await pool.overdue(GID, GID + 1, GID + 2)
+    delete = pool.guild_retention._delete
+
+    async def cut(store, guild_id, ids):
+        if guild_id == GID + 1 and store.label == "radios":
+            raise asyncio.CancelledError
+        await delete(store, guild_id, ids)
+
+    pool.guild_retention._delete = cut
+    with pytest.raises(asyncio.CancelledError):
+        await pool.sweep()
+    assert audits(caplog) == [(GID, "OK"), (GID + 1, "PENDING")]
+    assert sorted(await pool.marks()) == [str(GID + 1), str(GID + 2)]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("step", ["find_doc", "delete_many"])
+async def test_a_database_error_on_one_server_never_hides_the_others(pool, monkeypatch, caplog, step):
+    """A volta conta como feita: repetir em dez minutos furaria o teto por volta."""
+    await pool.bot()
+    await pool.overdue(GID, GID + 1)
+    ask = pool.guild_retention._ask
+
+    async def failing(method, *args, **kwargs):
+        if method == step and str(GID) in (str(args[0]), args[0][0] if isinstance(args[0], list) else ""):
+            raise OSError("segredo")
+        return await ask(method, *args, **kwargs)
+
+    monkeypatch.setattr(pool.guild_retention, "_ask", failing)
+    assert await pool.sweep() is True
+    assert audits(caplog) == [(GID, "PENDING"), (GID + 1, "OK")] and "segredo" not in caplog.text
+    assert list(await pool.marks()) == [str(GID)]
+
+
+async def test_a_store_that_failed_keeps_the_mark_even_with_nothing_left(pool, caplog):
+    await pool.bot()
+    await pool.overdue(GID)
+    delete = pool.guild_retention._delete
+
+    async def deletes_and_fails(store, guild_id, ids):
+        await delete(store, guild_id, ids)
+        if store.label == "servers":
+            raise OSError
+
+    pool.guild_retention._delete = deletes_and_fails
+    assert await pool.sweep()
+    assert audits(caplog) == [(GID, "PENDING")] and list(await pool.marks()) == [str(GID)]
+
+
+async def test_the_deletion_waits_for_a_write_that_holds_the_server(pool):
+    await pool.bot()
+    await pool.overdue(GID)
+    async with pool.servers.guild_lock(GID):
+        before = await pool.dump()
+        erasing = asyncio.create_task(pool.guild_retention._erase(GID, (await pool.stored_of(GID)), ["900"]))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert not erasing.done() and await pool.dump() == before
+    await erasing
+    assert (await pool.dump())["servers"] == {} and await pool.marks() == {}
 
 
 async def test_without_the_second_read_the_mark_stays(pool, monkeypatch):
@@ -358,7 +456,40 @@ async def test_a_server_with_only_the_moderation_records_left_is_finished(pool):
     bot.fetch_guild.assert_not_awaited()
 
 
+async def test_a_collection_in_no_list_is_named_once_per_sweep(pool, caplog):
+    await pool.bot()
+    await pool.seed(GID)
+    await pool.seed_shared(GID)
+    assert await pool.sweep()
+    assert "fora das listas" not in caplog.text
+
+    await pool.put("nova_por_servidor", GID, {"rev": 1})
+    assert await pool.sweep()
+    (line,) = [r.getMessage() for r in caplog.records if "fora das listas" in r.getMessage()]
+    assert line.endswith(": nova_por_servidor") and str(GID) not in line
+
+    pool.database.collection_names = AsyncMock(side_effect=OSError("segredo"))
+    assert await pool.sweep() and "segredo" not in caplog.text
+
+
 # ---------------------------------------------------------------------- a tarefa e a configuração
+
+
+async def test_a_day_without_a_complete_sweep_is_logged_once_a_day_with_totals_only(pool, caplog):
+    await pool.bot()
+    pool.failed_bots["TOKEN_RESERVE_2"] = "token inválido"
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        pool.time += seconds
+        if len(waits) == 24 * 6 + 10:  # um dia de tentativas a cada 10 minutos, e mais um pouco
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await sweep_forever(pool.guild_retention, sleep=sleep)
+    (line,) = [r.getMessage() for r in caplog.records if r.name == guild_retention.__name__]
+    assert line.endswith("nenhuma volta completa há 24 h (1 bots, 1 prontos, 1 que não subiram)")
 
 
 async def test_the_task_sweeps_once_a_day_and_tries_again_soon_after_a_failure(pool, caplog):

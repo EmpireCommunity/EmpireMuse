@@ -100,22 +100,24 @@ conforme a identidade desejada.
 
 ### Retenção dos dados de um servidor (`GUILD_DATA_RETENTION_DAYS`, `GUILD_DATA_ERASE`)
 
-Uma vez por dia, com todos os bots do pool prontos, o bot procura servidores com dados guardados e nenhum bot do pool (`utils/guild_retention.py`, regras em `rules/guild_retention.py`). Na primeira vez que vê a ausência ele grava uma marca em `global.guild_departures` (só a data e a impressão digital do pool); um bot que entra de novo a tira, e um pool com outros bots recomeça a contagem. Um bot fora do ar nunca conta como ausência.
+Uma vez por dia, com todos os bots do pool prontos, o bot procura servidores com dados guardados e nenhum bot do pool (`utils/guild_retention.py`, regras em `rules/guild_retention.py`). Na primeira vez que vê a ausência ele grava uma marca em `global.guild_departures` (só a data e os ids dos bots do pool); um bot que entra de novo a tira. Trocar parte dos bots não mexe na contagem; ela só recomeça quando nenhum dos bots da marca está mais no pool. Um bot fora do ar nunca conta como ausência: enquanto um deles não sobe não há volta, e um aviso sai a cada 24 h sem nenhuma completa. A decisão está na [ADR-0010](adr/0010-retencao-dos-dados-de-servidor.md).
 
 | Variável | Para quê |
 |---|---|
 | `GUILD_DATA_RETENTION_DAYS` | Dias sem nenhum bot até os dados vencerem: 90 por padrão, de 30 a 365. |
-| `GUILD_DATA_ERASE` | `false` (padrão): só conta, com uma linha de totais no log, sem ids. `true`: apaga os vencidos, no máximo 20 por volta. Não há volta. |
+| `GUILD_DATA_ERASE` | `false` (padrão): só conta, com uma linha de totais no log, sem ids. `true`: apaga os vencidos, no máximo 20 por volta. Não dá para desfazer. |
 
-Antes de apagar, cada bot pergunta ao Discord pelo servidor: só "não existe" ou "sem acesso" de todos vale. Mais de 20 vencidos que sejam mais da metade dos servidores com dados parece engano: nada é apagado e sai um `ERROR`. O que falhar fica com a marca, e a volta seguinte retoma. Cada servidor apagado deixa uma linha `guild_erasure` com o id dele e as contagens.
+Antes de apagar, cada bot pergunta ao Discord pelo servidor: só "não existe" ou "sem acesso" de todos vale. Mais de 20 vencidos que sejam mais da metade dos servidores com dados parece engano: nada é apagado e sai um `ERROR`. O que falhar fica com a marca, e a volta seguinte retoma. O teto de 20 é por volta, não por dia: cada reinício faz outra volta uns 10 minutos depois da subida. Cada servidor apagado deixa uma linha `guild_erasure` com o id dele, as contagens e `status=OK` ou `PENDING` (o que faltou fica para a próxima volta). Uma coleção do banco global que não está em nenhuma lista do código sai num aviso, só pelo nome.
 
 - **Sai:** `servers`, `guilds` (global e de cada bot do pool), `radios`, `radio_stations`, `radio_favorites`, `radio_custom_favorites`, `playlist_covers`, o servidor em `cover_refs`, `cover_blocklist` e `cover_guilds`, e as sessões do player (MongoDB e disco).
 - **Fica, e a Política de Privacidade precisa dizer:** `banned_guilds`, `premium`, o servidor bloqueado em `cover_guilds` e o primeiro servidor de uma capa bloqueada (registros de moderação e de apoio); o registro de uso e os logs têm prazo próprio.
 
-**Antes de ligar `GUILD_DATA_ERASE`, limpe à mão o que a volta não alcança:**
+**Antes de ligar `GUILD_DATA_ERASE`, leia os totais no log** de pelo menos uma volta (quantos servidores sem nenhum bot, quantos vencidos e quantos documentos) e confira se fazem sentido. **E limpe à mão o que a volta não alcança:**
 
 1. As sessões do formato antigo, que nenhuma versão atual lê: o banco `player_sessions` do MongoDB (uma coleção por bot; não confunda com `player_sessions_json`, o atual) e os arquivos de `local_database/player_sessions/<id do bot>/`.
-2. O banco `<id do bot>` (coleção `guilds`) de um bot que saiu da configuração: o pool não conhece mais o id dele.
+2. De um bot que saiu da configuração, que o pool não conhece mais: o banco `<id do bot>` (coleção `guilds`) e a coleção `<id do bot>` do banco `player_sessions_json`.
+3. Com MongoDB, o que ficou em `local_database/` de quando o bot rodava sem ele: os documentos dos servidores. As sessões do player no disco a volta alcança.
+4. De instalações antigas, as coleções `migration_backup` e `config_backup` do banco `global`.
 
 ### Suporte e Códigos de Erro (`ERR-XXXXXX`)
 
