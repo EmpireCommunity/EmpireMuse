@@ -13,7 +13,8 @@ demais, ou por engano (uma queda lida como saída), não tem volta.
 
 - **Prazo**: 90 dias (`GUILD_DATA_RETENTION_DAYS`, de 30 a 365), contados da primeira vez que o bot vê a ausência, nunca de uma data no passado.
 - **Pool**: a marca (`global.guild_departures`) guarda a data e os ids dos bots. A contagem segue enquanto um desses bots ainda está no pool e
-  recomeça só quando nenhum está: trocar um bot não zera o prazo de todos, e outra instância no mesmo banco não herda a contagem.
+  recomeça só quando nenhum está: trocar um bot não zera o prazo de todos, e outra instância no mesmo banco, sem nenhum bot em comum, não herda
+  a contagem. Uma instância que divide um bot com esta herda, e não conhece os outros bots: só uma por banco pode ter `GUILD_DATA_ERASE=true`.
 - **Prova**: só conta como ausência a resposta certa de todos os bots prontos (`pool_in_guild`). Logo antes de apagar, cada bot pergunta ao
   Discord, e só "não existe" ou "sem acesso" de todos vale; qualquer outra resposta mantém o servidor.
 - **Apagamento**: desligado por padrão (`GUILD_DATA_ERASE=false` só conta). Ligado, é por id exato, no máximo 20 servidores por volta, e nada

@@ -105,7 +105,7 @@ Uma vez por dia, com todos os bots do pool prontos, o bot procura servidores com
 | Variável | Para quê |
 |---|---|
 | `GUILD_DATA_RETENTION_DAYS` | Dias sem nenhum bot até os dados vencerem: 90 por padrão, de 30 a 365. |
-| `GUILD_DATA_ERASE` | `false` (padrão): só conta, com uma linha de totais no log, sem ids. `true`: apaga os vencidos, no máximo 20 por volta. Não dá para desfazer. |
+| `GUILD_DATA_ERASE` | `false` (padrão): só conta, com uma linha de totais no log, sem ids. `true`: apaga os vencidos, no máximo 20 por volta. Não dá para desfazer. Só uma instância por banco pode ter `true`: outra que divide um bot com ela apagaria servidores onde só os bots da primeira estão. |
 
 Antes de apagar, cada bot pergunta ao Discord pelo servidor: só "não existe" ou "sem acesso" de todos vale. Mais de 20 vencidos que sejam mais da metade dos servidores com dados parece engano: nada é apagado e sai um `ERROR`. O que falhar fica com a marca, e a volta seguinte retoma. O teto de 20 é por volta, não por dia: cada reinício faz outra volta uns 10 minutos depois da subida. Cada servidor apagado deixa uma linha `guild_erasure` com o id dele, as contagens e `status=OK` ou `PENDING` (o que faltou fica para a próxima volta). Uma coleção do banco global que não está em nenhuma lista do código sai num aviso, só pelo nome.
 
