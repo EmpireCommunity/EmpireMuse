@@ -33,7 +33,7 @@ from empiremuse.utils.db import DBModel
 from empiremuse.utils.guild_ban import bans_of
 from empiremuse.utils.music.checks import check_requester_channel
 from empiremuse.utils.music.converters import time_format, URL_REG, md_bracketed, md_link, fix_characters
-from empiremuse.utils.others import select_bot_pool, CustomContext, paginator
+from empiremuse.utils.others import select_bot_pool, CustomContext, paginator, report_problem_buttons
 from empiremuse.utils.usage import usage_of
 from empiremuse.version import image_version, running_from_image
 
@@ -760,8 +760,8 @@ class Misc(commands.Cog):
         components = (
             [disnake.ui.Button(custom_id="bot_invite", label="Me adicione no seu servidor")]
             if [b for b in self.bot.pool.bots if b.appinfo and (b.appinfo.bot_public or await b.is_owner(inter.author))]
-            else None
-        )
+            else []
+        ) + await report_problem_buttons(bot, inter.guild)
 
         try:
             await inter.edit_original_message(embed=embed, components=components)

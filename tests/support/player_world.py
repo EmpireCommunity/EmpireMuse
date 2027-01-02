@@ -76,7 +76,7 @@ class Player(PlayerTasteMixin):
         self.done.append("track_end")
         self.votes = SongVotes()
 
-    async def process_next(self, inter=None, force_np=False):
+    async def process_next(self, inter=None, force_np=False, start_paused=False):
         self.done.append("next")
         self.current = self.last_track = self.queue.popleft() if self.queue else None
 
@@ -147,6 +147,7 @@ class World:
             user=NS(id=BOT_ID),
             identifier="a",
             gateway_up=lambda guild_id: self.gateway,
+            guilds_known=lambda guild_id: self.gateway,
             bot_ready=True,
             music=NS(players={}),
             get_data=AsyncMock(
@@ -171,6 +172,8 @@ class World:
         self.player = self.bot.music.players[1] = player(self, track, list(queue), **state)
         self.pool = NS(
             get_all_bots=lambda: [self.bot],
+            main_bot=None,
+            failed_bots={},
             radio=NS(jukebox=None),
             i18n=get_i18n(),
             song_select_cooldown=NS(get_bucket=lambda inter: NS(update_rate_limit=lambda: None)),

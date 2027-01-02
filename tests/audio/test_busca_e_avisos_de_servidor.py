@@ -24,7 +24,7 @@ class TestSearchFailureMessage:
     LEAK = "FriendlyException('segredo-interno-123', cause=java.io.IOException: /srv/lavalink)"
 
     def test_lastfm_mix_failure_has_no_repr(self):
-        from empiremuse.cogs.music import Music
+        from empiremuse.music_cog.tracks import TracksMixin
         from empiremuse.utils.music.errors import GenericError
 
         class Boom:
@@ -34,9 +34,10 @@ class TestSearchFailureMessage:
             async def get_artist_toptracks(self, artist):
                 raise RuntimeError("detalhe-secreto-lastfm")
 
-        cog = SimpleNamespace(bot=SimpleNamespace(pool=SimpleNamespace(last_fm=Boom())))
+        cog = TracksMixin()
+        cog.bot = SimpleNamespace(pool=SimpleNamespace(last_fm=Boom()))
         with pytest.raises(GenericError) as info:
-            run(Music.get_tracks(cog, "artista - faixa", ctx=None, user=SimpleNamespace(id=1), mix=True))
+            run(cog.get_tracks("artista - faixa", ctx=None, user=SimpleNamespace(id=1), mix=True))
         assert "detalhe-secreto-lastfm" not in info.value.text and "RuntimeError" not in info.value.text
 
 

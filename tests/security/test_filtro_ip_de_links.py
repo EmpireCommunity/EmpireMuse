@@ -332,12 +332,14 @@ class TestCogEntryPoint:
     """O ``Music.get_tracks`` (e com ele /play, prefixo, pedido digitado, painel, favoritos): recusa genérica e nada chega ao nó."""
 
     def cog(self):
+        from empiremuse.music_cog.tracks import TracksMixin
+
         translate = lambda key, **kw: {"play.url_refused": "Não consigo carregar esse link."}.get(key, key)  # noqa: E731
         i18n = SimpleNamespace(for_guild=AsyncMock(return_value=translate))
         nodes = SimpleNamespace(values=lambda: pytest.fail("nenhum nó pode ser consultado"))
-        return SimpleNamespace(
-            bot=SimpleNamespace(pool=SimpleNamespace(i18n=i18n, last_fm=None), music=SimpleNamespace(nodes=nodes))
-        )
+        cog = TracksMixin()
+        cog.bot = SimpleNamespace(pool=SimpleNamespace(i18n=i18n, last_fm=None), music=SimpleNamespace(nodes=nodes))
+        return cog
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -356,13 +358,12 @@ class TestCogEntryPoint:
         ],
     )
     async def test_an_unsafe_link_gets_a_generic_message_and_never_reaches_a_node(self, query, caplog):
-        from empiremuse.cogs.music import Music
         from empiremuse.utils.music.errors import GenericError
 
         ctx = SimpleNamespace(guild=SimpleNamespace(id=1, preferred_locale="pt-BR"))
 
         with caplog.at_level(logging.WARNING), pytest.raises(GenericError) as refusal:
-            await Music.get_tracks(self.cog(), query, ctx, SimpleNamespace(id=1))
+            await self.cog().get_tracks(query, ctx, SimpleNamespace(id=1))
 
         assert refusal.value.text == "Não consigo carregar esse link."
         for leak in ("127.0.0.1", "169.254", "localhost", "meta-data", "2333"):
@@ -373,13 +374,12 @@ class TestCogEntryPoint:
 
     @pytest.mark.asyncio
     async def test_the_log_has_only_the_host(self, caplog):
-        from empiremuse.cogs.music import Music
         from empiremuse.utils.music.errors import GenericError
 
         ctx = SimpleNamespace(guild=None)
 
         with caplog.at_level(logging.WARNING), pytest.raises(GenericError):
-            await Music.get_tracks(self.cog(), "http://10.9.8.7:2333/r/TOKEN?token=SEGREDO", ctx, SimpleNamespace(id=1))
+            await self.cog().get_tracks("http://10.9.8.7:2333/r/TOKEN?token=SEGREDO", ctx, SimpleNamespace(id=1))
 
         assert "10.9.8.7" in caplog.text and "SEGREDO" not in caplog.text and "TOKEN" not in caplog.text
 

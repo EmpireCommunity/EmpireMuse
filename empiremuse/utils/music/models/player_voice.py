@@ -697,7 +697,9 @@ class PlayerVoiceMixin:
 
         self.last_stage_title = msg
 
-    async def _wait_for_new_node(self, txt: str = None, ignore_node: wavelink.Node = None):
+    async def _wait_for_new_node(
+        self, txt: str = None, ignore_node: wavelink.Node = None, *, start_paused: bool = False
+    ):
         if self.node.is_available:
             return
 
@@ -768,7 +770,7 @@ class PlayerVoiceMixin:
                 else:  # a retomada da pausa por rede que esperava um nó guarda o seek feito na pausa (zerado em ``_pn_start``)
                     start_position = network_resume_start(self)
 
-                await self.process_next(start_position=start_position)
+                await self.process_next(start_position=start_position, start_paused=start_paused)
 
                 try:
                     if not self.auto_pause:

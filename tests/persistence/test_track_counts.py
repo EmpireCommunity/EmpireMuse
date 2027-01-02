@@ -14,6 +14,7 @@ from empiremuse.i18n import get_i18n
 from empiremuse.utils import track_counts as counts_module
 from empiremuse.utils.hardreset import hard_reset
 from empiremuse.utils.music.models import event_steps
+from empiremuse.utils.track_blocklist import TrackBlocklist
 from empiremuse.utils.track_counts import CountsUnavailable, Hidden, TrackCounts, hidden_target
 from tests.support.counts_stage import DAY, NOON, URL, stages, video
 from tests.support.live_world import tune
@@ -555,6 +556,18 @@ async def test_a_hidden_song_leaves_at_once_and_stays_out_after_a_restart_and_a_
     assert target.key not in [song.item_id for song in await restarted.top()]
     assert await restarted.show(target.key) and not await restarted.show(target.key)
     assert len(await restarted.top()) == 11
+
+
+async def test_a_hardreset_keeps_the_songs_blocked_by_the_owner(stage, tmp_path, monkeypatch):
+    world = stage()
+    ready_for_a_hardreset(world, tmp_path, monkeypatch)
+    await TrackBlocklist(world.pool).add("youtube:x", "", "copyright")
+
+    await hard_reset(world.pool, author_id=1)
+
+    after = TrackBlocklist(world.pool)
+    await after.boot()
+    assert [record.key for record in after.listed()] == ["youtube:x"]
 
 
 async def test_without_the_hidden_list_there_is_no_list(stage, monkeypatch):

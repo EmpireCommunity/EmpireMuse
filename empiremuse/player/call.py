@@ -104,6 +104,24 @@ def in_voice(pool: BotPool, guild_id: int, user_id: int) -> bool:
     )
 
 
+def pool_in_guild(pool: BotPool, guild_id: int) -> Optional[bool]:
+    """Algum bot do pool está no servidor? ``False`` só com todos os bots no ar; ``None`` sem como saber: um bot que não subiu ou caiu pode
+    ser o que está lá. Um servidor indisponível continua no cache e conta."""
+    bots = pool.get_all_bots()
+    if any(bot.get_guild(guild_id) is not None for bot in bots):
+        return True
+    if not bots or pool.failed_bots or not all(bot.guilds_known(guild_id) for bot in bots):
+        return None
+    return False
+
+
+def away_code(pool: BotPool, guild_id: Optional[int]) -> str:
+    """O código de quem não é visto numa call. ``guild_id``: o servidor da sessão da Activity (``None`` no painel)."""
+    if guild_id is None or (present := pool_in_guild(pool, guild_id)):
+        return "not_in_voice"
+    return "bot_unavailable" if present is None else "bot_not_in_server"
+
+
 def person_guild(pool: BotPool, user_id: int) -> Optional[int]:
     """O servidor da call da pessoa, com player ou sem; ``None`` fora de uma call ou com os gateways em desacordo."""
     call = resolve_call(pool, user_id, None)
@@ -171,7 +189,8 @@ def resolve_call(
         return call
     if guild_id is not None and any(voice_channel(bot, guild_id, user_id) is not None for bot in bots):
         return "no_player"
-    return "not_in_voice"
+    # com ``bot_id`` é um comando, que já tem o bot no servidor
+    return away_code(pool, guild_id if bot_id is None else None)
 
 
 def call_songs(pool: BotPool, user_id: int, guild_id: Optional[int], wanted: Collection[str]) -> dict[str, Any]:

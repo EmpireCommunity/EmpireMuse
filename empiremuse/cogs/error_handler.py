@@ -18,7 +18,14 @@ from empiremuse.logs.webhook import minimal_embed, minimal_report_text, user_rep
 from empiremuse.rules.error_code import safe_error_code
 from empiremuse.utils.music.converters import URL_REG, fix_characters
 from empiremuse.utils.music.errors import parse_error, PoolException, error_code_text
-from empiremuse.utils.others import send_message, CustomContext, string_to_file, paginator, check_cmd
+from empiremuse.utils.others import (
+    report_problem_buttons,
+    send_message,
+    CustomContext,
+    string_to_file,
+    paginator,
+    check_cmd,
+)
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotCore
@@ -155,10 +162,10 @@ class ErrorHandler(commands.Cog):
             pass
 
         if not error_msg:
-            components = self.components
-
             if not no_log:
                 code = self.log_unexpected_error(error, f"interação /{getattr(inter.data, 'name', '?')}", inter)
+
+            components = [*self.components, *await report_problem_buttons(self.bot, inter.guild)]
 
             kwargs["embed"] = disnake.Embed(
                 color=color,
@@ -321,9 +328,8 @@ class ErrorHandler(commands.Cog):
             kwargs["content"] = ctx.author.mention
 
         if not error_msg:
-            components = self.components
-
             code = self.log_unexpected_error(error, f"prefixo {getattr(ctx.command, 'name', '?')}", ctx)
+            components = [*self.components, *await report_problem_buttons(self.bot, ctx.guild)]
 
             if ctx.channel.permissions_for(ctx.guild.me).embed_links:
                 kwargs["embed"] = disnake.Embed(

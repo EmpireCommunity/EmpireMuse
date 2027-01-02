@@ -16,6 +16,7 @@ from empiremuse.rules.playlist_cover import (
     GC_MAX_DELETES,
     GUILD_DAILY_BUDGET,
     PLC_CAP,
+    REF_TOMBSTONE_S,
     CoverState,
     IndexEntry,
     name_hash,
@@ -206,6 +207,22 @@ async def test_a_deleted_playlist_leaves_an_orphan_state_that_is_really_deleted(
 
     assert [d async for d in db.iter_data(db_name=STATES, collection=COVERS_DB)] == []
     assert service.live_keys() == frozenset()
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_origin_of_a_cover_outlives_the_last_server_that_was_forgotten(tmp_path):
+    """Tirar o servidor é o fim do uso: o prazo da origem, que é de outro servidor, começa aí e não na última mudança antiga."""
+    service, _db = await make_service(tmp_path, bots=[FakeBot()])
+    await service.store.save_ref(LIVE, RefRecord(frozenset({GID}), OTHER, 1.0, 1.0))
+    await service.load()
+    await service.forget_guild(GID)
+
+    await service.collect()
+    assert await service.origin(LIVE) == RefRecord(frozenset(), OTHER, 1.0, NOW)
+    service._clock.now += REF_TOMBSTONE_S
+    await service.collect()
+    assert await service.origin(LIVE) is None
 
 
 @pytest.mark.asyncio

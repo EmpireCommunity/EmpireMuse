@@ -71,6 +71,7 @@ from empiremuse.utils.erasure import ErasureService, ErasureTombstones, settle_b
 from empiremuse.utils.erasure_grants import OwnerGrants
 from empiremuse.utils.owner_gate import log_owner_gate_boot
 from empiremuse.utils.user_locks import UserLocks
+from empiremuse.utils.guild_retention import GuildRetention, sweep_forever
 from empiremuse.utils.user_connections import UserConnections, expire_forever
 from empiremuse.utils.data_cipher import ALLOW_UNREADABLE_ENV, LEGACY_PLAINTEXT_ENV, DataCipher, InvalidDataKey
 from empiremuse.utils.data_migration import run_migration
@@ -88,6 +89,7 @@ from empiremuse.utils.radio.notice import refuse_radio_only
 from empiremuse.utils.jukebox_panel import JukeboxPanel
 from empiremuse.utils.servers import ServerStore
 from empiremuse.rules.usage import KIND_PREFIX, KIND_SLASH
+from empiremuse.utils.track_blocklist import TrackBlocklist, blocklist_of
 from empiremuse.utils.track_counts import TrackCounts
 from empiremuse.utils.usage import UsageRecorder, usage_of
 from empiremuse.utils.music.audio_sources.deezer import DeezerClient
@@ -274,6 +276,7 @@ class BotPool:
     mixes: Any = None  # os mixes da home, montados em segundo plano quando a API abre com ``PLAYER_DISCOVER``
     guild_bans: Optional[GuildBans] = None
     user_bans: Optional[UserBans] = None
+    track_blocklist: Optional[TrackBlocklist] = None
     servers: Optional[ServerStore] = None
     jukebox_panel: Optional[JukeboxPanel] = None
     radio: RadioHub
@@ -354,10 +357,12 @@ class BotPool:
         self.usage = UsageRecorder(self)
         self.track_counts = TrackCounts(self, enabled=bool(self.config["PLAYER_DISCOVER"]))
         self.guild_bans = GuildBans(self)
+        self.track_blocklist = TrackBlocklist(self)
         self.user_bans = UserBans(self, owners=frozenset(parse_owner_ids(self.config["OWNER_IDS"])))
         self.i18n = get_i18n()
         self.i18n.pool = self
         self.servers = ServerStore(self)
+        self.guild_retention = GuildRetention(self)  # os dados dos servidores sem nenhum bot do pool
         self.jukebox_panel = JukeboxPanel(self)
         self.deezer_gate = DeezerGate()  # tudo o que o bot pergunta ao Deezer por conta própria
         self.radio = RadioHub(self)
@@ -771,7 +776,7 @@ class BotPool:
 
     async def run_bots(self, bots: List[BotCore]):
         # D2: a lista de banidos carrega ANTES de conectar ao gateway; sem banco o bot abre assim mesmo (nova tentativa em segundo plano)
-        await self.user_bans.boot()
+        await asyncio.gather(self.user_bans.boot(), blocklist_of(self).boot())
         if (erasure := getattr(self, "erasure", None)) is not None:
             await erasure.resume_pending()  # apagamentos que o desligamento cortou, também antes do gateway
         await asyncio.gather(*[self.start_bot(bot) for bot in bots])
@@ -805,6 +810,8 @@ class BotPool:
     async def _close_services(self):
         if self.user_bans:
             self.user_bans.stop()
+        if (blocklist := getattr(self, "track_blocklist", None)) is not None:
+            blocklist.stop()
         if self.heartbeat_task:  # encerrando: o container não deve mais parecer saudável
             self.heartbeat_task.cancel()
         if self.logs_task:
@@ -817,6 +824,8 @@ class BotPool:
             self.playlist_icons_task.cancel()
         if (connections_task := getattr(self, "connections_task", None)) is not None:
             connections_task.cancel()
+        if (retention_task := getattr(self, "guild_retention_task", None)) is not None:
+            retention_task.cancel()
         if (data_secrets_task := getattr(self, "data_secrets_task", None)) is not None:
             data_secrets_task.cancel()
         for task in list(self.helper_watch_tasks):
@@ -1701,6 +1710,7 @@ class BotPool:
         self.playlist_icons_task = self.loop.create_task(self.migrate_playlist_icons())
         # com o recurso desligado também: a conta guardada antes continua com prazo
         self.connections_task = self.loop.create_task(expire_forever(UserConnections(self)))
+        self.guild_retention_task = self.loop.create_task(sweep_forever(self.guild_retention))
         # Em tarefa de fundo (nunca atrasa a subida) e guardada no pool para o shutdown cancelar como as outras.
         self.version_check_task = self.loop.create_task(check_new_version())
 
@@ -1747,6 +1757,7 @@ class BotCore(commands.AutoShardedBot):
         self.bot_ready = False
         self._shards_up: set[int] = set()  # lido por ``gateway_up``
         self._shards_connecting: set[int] = set()  # caíram e ainda esperam o READY ou o RESUMED
+        self._shards_listed: set[int] = set()  # com o READY ou o RESUMED desta conexão; lido por ``guilds_known``
         self.uptime = disnake.utils.utcnow()
         self.env_owner_ids = set()
         self.dm_cooldown = commands.CooldownMapping.from_cooldown(rate=2, per=30, type=commands.BucketType.member)
@@ -1776,6 +1787,13 @@ class BotCore(commands.AutoShardedBot):
         velho e nenhuma ação de player é aceita (PT-04)."""
         return (guild_id >> 22) % (self.shard_count or 1) in self._shards_up
 
+    def guilds_known(self, guild_id: int) -> bool:
+        """Um servidor fora do cache está mesmo sem o bot? O READY traz todos os servidores do shard. ``gateway_up`` não responde isto: um
+        shard sem servidores nunca tem ``shard_ready``."""
+        shard_id = (guild_id >> 22) % (self.shard_count or 1)
+        shard = self.get_shard(shard_id)
+        return self.bot_ready and shard_id in self._shards_listed and shard is not None and not shard.is_closed()
+
     async def _shard_is_up(self, shard_id: int, guild_id: Optional[int] = None) -> None:
         """O shard voltou, ou um servidor dele chegou com ele já de pé (``guild_id``): os votos parados nele são contados de novo."""
         only = guild_id if shard_id in self._shards_up else None
@@ -1789,6 +1807,7 @@ class BotCore(commands.AutoShardedBot):
 
     async def on_shard_connect(self, shard_id: int):  # o READY, antes da espera dos servidores
         self._shards_connecting.discard(shard_id)
+        self._shards_listed.add(shard_id)
 
     async def on_shard_ready(self, shard_id: int):
         self._shards_connecting.discard(shard_id)
@@ -1796,10 +1815,12 @@ class BotCore(commands.AutoShardedBot):
 
     async def on_shard_resumed(self, shard_id: int):
         self._shards_connecting.discard(shard_id)
+        self._shards_listed.add(shard_id)
         await self._shard_is_up(shard_id)
 
     async def on_shard_disconnect(self, shard_id: int):
         self._shards_up.discard(shard_id)
+        self._shards_listed.discard(shard_id)
         self._shards_connecting.add(shard_id)
 
     async def _guild_arrived(self, guild: disnake.Guild) -> None:
@@ -1817,6 +1838,8 @@ class BotCore(commands.AutoShardedBot):
 
     async def on_guild_join(self, guild: disnake.Guild):
         await self._guild_arrived(guild)
+        if (retention := getattr(self.pool, "guild_retention", None)) is not None:
+            await retention.returned(guild.id)
 
     async def edit_voice_channel_status(self, status: Optional[str], *, channel_id: int, reason: Optional[str] = None):
         # Obtido do discord.py: https://github.com/Rapptz/discord.py/blob/9ce733321b445db245924bfd21fedf20a01a570b/discord/http.py#L1166

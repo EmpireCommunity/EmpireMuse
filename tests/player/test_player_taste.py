@@ -114,7 +114,7 @@ async def test_the_song_that_starts_enters_the_memory_and_brings_the_next():
     player.play, player.invoke_np, player.process_hint = AsyncMock(), AsyncMock(), Mock()
     player.start_message_updater_task, player.auto_pause, player.controller_mode = Mock(), False, True
     player.is_last_message = lambda: True
-    req = NS(track=now, encoded_track=None, force_np=False, inter=None, start_position=0)
+    req = NS(track=now, encoded_track=None, force_np=False, inter=None, start_position=0, start_paused=False)
 
     await playback_steps._pn_start(player, req)
     await world.settle()
@@ -465,7 +465,7 @@ async def test_the_resumed_song_enters_the_memory_and_a_session_without_one_does
     resumed = Mock()
     node = NS(update_player=AsyncMock())
     player = NS(current=current, queue=deque(), autoplay=False, current_encoded="x", volume=100, filters={}, node=node)
-    player.connect, player.guild, player.song_resumed = AsyncMock(), NS(id=1), resumed
+    player.connect, player.guild, player.song_resumed, player.bot = AsyncMock(), NS(id=1), resumed, NS(pool=None)
     cog = NS(voice_check=AsyncMock())
 
     await PlayerSession.update_player(cog, player, NS(id=5), pause=False, position=0, has_members=True)

@@ -10,6 +10,8 @@ from empiremuse.player.refs import RefStore
 from empiremuse.player.results import Actor, Refused
 from empiremuse.player.search import REQUEST_MAX_S, RESOLVE_WAIT_S, SEARCH_WAIT_S, PlayerSearch
 from empiremuse.player.seats import Seats
+from empiremuse.utils.db import LocalDatabase
+from empiremuse.utils.track_blocklist import TrackBlocklist
 from empiremuse.utils.url_guard import UnsafeUrl
 from tests.support.audio_node import AudioNode, Listing
 from tests.support.live_world import LiveWorld, join_pools, tune
@@ -272,7 +274,7 @@ def test_quem_nao_esta_em_call_nao_busca_e_quem_esta_sem_player_busca_pelo_bot_l
 
     assert room.do.engines(Actor(1)) == ["youtube", "soundcloud"]
     assert room.do.engines(Actor(99)) == Refused("not_in_voice")
-    assert room.do.engines(Actor(1, "activity", 77)) == Refused("not_in_voice")
+    assert room.do.engines(Actor(1, "activity", 77)) == Refused("bot_not_in_server")
     room.worlds[0].gateway = False
     assert room.do.engines(Actor(1)) == Refused("bot_unavailable")
 
@@ -423,3 +425,25 @@ def test_o_texto_e_o_link_nao_vao_ao_log(caplog):
 
     assert caplog.records
     assert "secreta" not in caplog.text and "dQw4w9WgXcQ" not in caplog.text
+
+
+def test_uma_musica_bloqueada_pelo_dono_nao_aparece_na_busca_nem_pelo_link(tmp_path):
+    def found(uid):
+        track = tune(uid, url=f"https://www.youtube.com/watch?v={uid}")
+        track.info.update(sourceName="youtube", identifier=uid)
+        return track
+
+    async def run():
+        bad, good = found("dQw4w9WgXcQ"), found("aaaaaaaaaaa")
+        room = Room(node=AudioNode("ytsearch", sources=("youtube",), answers={"ytsearch": [bad, good], VIDEO: [bad]}))
+        room.pool.database = LocalDatabase(str(tmp_path))
+        room.pool.track_blocklist = TrackBlocklist(room.pool)
+        await room.pool.track_blocklist.add("youtube:dQw4w9WgXcQ", "", "copyright")
+
+        searched = await room.do.search(Actor(1), "música", ["youtube"])
+        opened = await room.do.resolve(Actor(1), VIDEO)
+
+        assert [item["title"] for item in searched["results"][0]["items"]] == [good.title]
+        assert opened == Refused("no_results", {"reason": "unavailable"})  # sem dizer que é um bloqueio
+
+    asyncio.run(run())

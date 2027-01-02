@@ -128,7 +128,7 @@ class TestTiposDasExcecoes:
             process_next=AsyncMock(),
             set_command_log=MagicMock(),
         )
-        req = SimpleNamespace(encoded_track="enc", track=faixa)
+        req = SimpleNamespace(encoded_track="enc", track=faixa, start_paused=False)
         return self_, req
 
     async def test_the_warning_names_the_exception_types_not_the_characters(self, monkeypatch, caplog, capsys):

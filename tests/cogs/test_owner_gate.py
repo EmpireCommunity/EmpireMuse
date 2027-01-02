@@ -25,6 +25,7 @@ from empiremuse.cogs import (
     player_resume,
     playlist_covers,
     server_manager,
+    track_blocklist,
     track_counts,
     user_bans,
 )
@@ -83,7 +84,7 @@ def passes(scenario: str, who: str) -> bool:
 ADMIN_COMMANDS = {
     "getlavaservers", "restartlavalink", "updatelavalink", "reloadconfig", "reloadskins", "reload", "update", "panel",
     "setguildprefix", "cleardm", "shell", "setbanner", "setavatar", "hardreset", "ytoauth", "servers", "saveplayers",
-    "userbans", "capas", "maistocadas",
+    "userbans", "capas", "maistocadas", "bloqueio",
 }  # fmt: skip
 COG_MODULES = (
     legacy_cmds,
@@ -94,6 +95,7 @@ COG_MODULES = (
     user_bans,
     playlist_covers,
     track_counts,
+    track_blocklist,
 )
 
 
@@ -418,7 +420,7 @@ async def test_a6_voice_status_keeps_manage_guild_for_everyone_but_the_allowed_u
 EXPECTED_COG_MODULES = {
     "app_emojis", "data_erasure", "error_handler", "hardreset", "help_cog", "language", "lastfm", "legacy_cmds", "ll_yt_oauth",
     "misc", "music", "music_settings", "player_resume", "playlist_covers", "radio", "server_manager", "server_playlists",
-    "track_counts", "usage_tracker", "user_bans",
+    "track_blocklist", "track_counts", "usage_tracker", "user_bans",
 }  # fmt: skip
 
 

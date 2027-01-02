@@ -20,3 +20,4 @@ Para propor uma nova decisão técnica ou arquitetural, copie o modelo base [`00
 | [0007](0007-filtro-de-saida-nftables.md) | Filtro de saída no kernel (nftables por uid) para o bot e o Lavalink | Aceito | 2026-12-02 |
 | [0008](0008-filtro-de-saida-compose.md) | Filtro de saída para o bot em container (nftables por MAC, com trava) | Aceito | 2026-12-12 |
 | [0009](0009-tokens-cifrados-no-banco.md) | Tokens de terceiros cifrados no banco (AES-256-GCM, chave fora do banco) | Aceito | 2026-12-23 |
+| [0010](0010-retencao-dos-dados-de-servidor.md) | Retenção dos dados de um servidor sem bots: 90 dias, apagamento desligado por padrão | Aceito | 2027-01-02 |

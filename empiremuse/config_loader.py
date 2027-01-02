@@ -16,6 +16,7 @@ from empiremuse.rules.app_profile import (
     DEFAULT_TAGS,
 )
 from empiremuse.rules.cover import DEFAULT_COVER_HOSTS, normalize_cover_hosts
+from empiremuse.rules.guild_retention import DEFAULT_DAYS, parse_days, parse_erase
 from empiremuse.rules.relay_port import RelayPortError, parse_relay_port
 from empiremuse.rules.usage import clamp_retention_days
 from empiremuse.utils import branding
@@ -60,6 +61,7 @@ DEFAULT_CONFIG = {
     "PRESENCE_INTERVAL": 900,
     "SOURCE_REPO": branding.SOURCE_REPO_GIT,
     "SUPPORT_SERVER": branding.SUPPORT_SERVER_URL,
+    "REPORT_PROBLEM_URL": branding.REPORT_PROBLEM_URL,
     # Perfil da aplicação no Discord, gravado por cada bot ao iniciar. Vazio = não mexer no campo. A descrição aceita {prefix},
     # {bots}, {panel_url} e {support_url} (linha cujo marcador fica vazio sai) e \n escrito à mão como quebra de linha.
     "APP_DESCRIPTION": DEFAULT_DESCRIPTION,
@@ -75,6 +77,8 @@ DEFAULT_CONFIG = {
     "LOG_RETENTION_HOLD": False,
     "METRICS_INTERVAL": 300,
     "USAGE_RETENTION_DAYS": 30,
+    "GUILD_DATA_RETENTION_DAYS": DEFAULT_DAYS,
+    "GUILD_DATA_ERASE": False,
     "KILL_ON_429": True,
     "PREFIXED_POOL_TIMEOUT": 4,
     "ENABLE_COMMANDS_COOLDOWN": True,
@@ -393,6 +397,14 @@ def load_config():
 
     # Retenção do registro de uso: valor inválido ou menor que 1 usa o padrão (30), nunca derruba a inicialização.
     CONFIG["USAGE_RETENTION_DAYS"] = clamp_retention_days(CONFIG["USAGE_RETENTION_DAYS"])
+
+    # Dados dos servidores sem bots: um valor ilegível usa o padrão (e o padrão nunca apaga), com um aviso que não traz o valor.
+    for i, parse in (("GUILD_DATA_RETENTION_DAYS", parse_days), ("GUILD_DATA_ERASE", parse_erase)):
+        raw = DEFAULT_CONFIG[i] if CONFIG[i] in ("", None) else CONFIG[i]
+        if (parsed := parse(raw)) is None:
+            logger.warning("%s inválido: vale o padrão (%s).", i, DEFAULT_CONFIG[i])
+            parsed = DEFAULT_CONFIG[i]
+        CONFIG[i] = parsed
 
     # converter strings que requer valor bool/nulo.
     for i in [

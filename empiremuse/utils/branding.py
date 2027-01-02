@@ -83,6 +83,7 @@ LAVALINK_PLUGIN_SHA256 = {
 }
 LAVALINK_SERVER_LIST_URL = RAW_BASE_URL + "/data/lavalink_servers.ini"
 SUPPORT_SERVER_URL = "https://empirecommunity.org/discord"
+REPORT_PROBLEM_URL = "https://muse.empirecommunity.org/terms-of-service#contact"
 EMBED_COLOR_HEX = "8B5CF6"  # violeta da paleta Nebulosa
 UPSTREAM_NAME = "MuseHeart-MusicBot"
 UPSTREAM_AUTHOR = "zRitsu"

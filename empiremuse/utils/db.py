@@ -444,6 +444,10 @@ class LocalDatabase(BaseDB):
         table.update_one({"_id": id_}, {"$set": {k: v for k, v in doc.items() if k != "_id"}})
         return True
 
+    async def collection_names(self, database: str) -> list[str]:
+        """Os nomes das coleções de ``database``."""
+        return list(self._connect[database].list_collection_names())
+
     async def wipe(self, databases: Iterable[str], keep: frozenset[tuple[str, str]]) -> dict[str, int]:
         """Apaga toda tabela dos bancos ``databases`` (e dos ``<banco>_events`` dos eventos), menos as de ``keep`` = ``(banco, tabela)``.
 
@@ -738,6 +742,10 @@ class MongoDatabase(BaseDB):
         except DuplicateKeyError as error:
             raise UniqueIndexViolation from error
         return result.matched_count == 1
+
+    async def collection_names(self, database: str) -> list[str]:
+        """Os nomes das coleções de ``database``."""
+        return list(await self._connect[database].list_collection_names())
 
     async def wipe(self, databases: Iterable[str], keep: frozenset[tuple[str, str]]) -> dict[str, int]:
         """Apaga toda coleção dos bancos ``databases``, menos as de ``keep`` = ``(banco, coleção)``; devolve ``{"banco.coleção": documentos}``.

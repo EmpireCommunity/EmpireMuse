@@ -17,7 +17,15 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple, Optional
 
-from empiremuse.rules.playlist_cover import CoverState, is_cover_key, is_plc_name, state_from_doc, state_to_doc
+from empiremuse.rules.guild_retention import guild_key
+from empiremuse.rules.playlist_cover import (
+    CoverState,
+    is_cover_key,
+    is_plc_name,
+    state_from_doc,
+    state_guild,
+    state_to_doc,
+)
 
 COVERS_DB = "global"
 STATES = "playlist_covers"
@@ -33,7 +41,7 @@ BLOCK_REASONS = frozenset({"abuse", "nsfw", "illegal", "copyright", "other"})
 
 class RefRecord(NamedTuple):
     guilds: frozenset[int]
-    first_guild: int
+    first_guild: int  # 0: os dados do servidor foram apagados
     first_at: float
     changed_at: float
 
@@ -48,17 +56,21 @@ def _gid(value: object) -> Optional[int]:
     return None
 
 
+def _gids(value: object) -> frozenset[int]:
+    items = value if isinstance(value, list) else []
+    return frozenset(g for g in (_gid(item) for item in items) if g is not None)
+
+
 def _time(value: object) -> float:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else 0.0
 
 
 def ref_from_doc(doc: Mapping[str, Any]) -> Optional[RefRecord]:
-    guilds = doc.get("guilds")
-    first = _gid(doc.get("first_guild"))
+    guilds, first = doc.get("guilds"), doc.get("first_guild")
+    first = 0 if first == 0 and not isinstance(first, bool) else _gid(first)
     if not isinstance(guilds, list) or first is None:
         return None
-    parsed = frozenset(g for g in (_gid(item) for item in guilds) if g is not None)
-    return RefRecord(parsed, first, _time(doc.get("first_at")), _time(doc.get("changed_at")))
+    return RefRecord(_gids(guilds), first, _time(doc.get("first_at")), _time(doc.get("changed_at")))
 
 
 def ref_to_doc(record: RefRecord) -> dict:
@@ -163,6 +175,44 @@ class CoverStore:
 
     async def remove_guild(self, guild_id: int) -> int:
         return await self._delete([int(guild_id)], GUILDS)
+
+    # ------------------------------------------------------------------ dados de um servidor sem bots
+
+    async def traces(self) -> list[tuple[int, str]]:
+        """``(servidor, documento)`` de tudo o que ``forget_guild`` tira: o bloqueio do servidor e o primeiro servidor de uma capa bloqueada
+        são registros de moderação e não entram."""
+        blocked = await self.blocklist()
+        found = [(gid, doc["_id"]) for doc in await self._all(STATES) if (gid := state_guild(doc.get("_id")))]
+        for doc in await self._all(GUILDS):
+            if (gid := guild_key(doc.get("_id"))) and doc.get("status") != BLOCKED:
+                found.append((gid, str(gid)))
+        for key, record in (await self.refs()).items():
+            first = frozenset() if key in blocked else frozenset({record.first_guild}) - {0}
+            found += [(gid, key) for gid in record.guilds | first]
+        found += [(gid, key) for key, doc in blocked.items() for gid in _gids(doc.get("guilds"))]
+        return found
+
+    async def forget_guild(self, guild_id: int, now: float) -> None:
+        """Tira o servidor de todas as coleções daqui, menos os dois registros de ``traces``. Sair de ``guilds`` é uma mudança de uso: o prazo da
+        origem conta de ``now``."""
+        blocked = await self.blocklist()
+        await self.delete_states(
+            [doc["_id"] for doc in await self._all(STATES) if state_guild(doc.get("_id")) == guild_id]
+        )
+        for key, record in (await self.refs()).items():
+            erased = record.first_guild == guild_id and key not in blocked
+            new = record._replace(
+                guilds=record.guilds - {guild_id},
+                first_guild=0 if erased else record.first_guild,
+                changed_at=now if guild_id in record.guilds else record.changed_at,
+            )
+            if new != record:
+                await self.save_ref(key, new)
+        for key, doc in blocked.items():
+            if guild_id in (guilds := _gids(doc.get("guilds"))):
+                await self._save(key, {"guilds": sorted(guilds - {guild_id})}, BLOCKLIST)
+        if (await self.guilds()).get(guild_id) != BLOCKED:
+            await self.remove_guild(guild_id)
 
     # ------------------------------------------------------------------ uso por aplicação
 

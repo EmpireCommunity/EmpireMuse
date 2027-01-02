@@ -21,6 +21,7 @@ from empiremuse.utils.music.errors import (
     log_unexpected_error,
 )
 from empiremuse.utils.others import PlayerControls, string_to_file
+from empiremuse.utils.track_blocklist import blocklist_of
 from empiremuse.wavelink import TrackStart, TrackEnd
 
 if TYPE_CHECKING:
@@ -70,7 +71,7 @@ async def _pn_pre_checks(self, req):
     return False
 
 
-async def go_idle(self) -> None:
+async def go_idle(self, *, start_paused=False) -> None:
     """Para o player e entra no modo ocioso (o ``IDLE_TIMEOUT`` de sempre), sem pedir autoplay. Player fechado: nada (m5). Sem música não
     há o que parar nem espera nenhuma: com o player vazio, começa o temporizador no mesmo passo."""
     if getattr(self, "is_closing", False):
@@ -84,7 +85,7 @@ async def go_idle(self) -> None:
             return  # uma música começou a carregar nesse meio: o temporizador já não a alcançaria, e encerraria a sessão com ela tocando
     if self.queue:
         # entrou na fila enquanto a última parava ou o autoplay procurava: ninguém mais a começaria
-        await self.process_next()
+        await self.process_next(start_paused=start_paused)
         return
     now = disnake.utils.utcnow()
     self.idle_start_timestamp = int(now.timestamp())
@@ -169,7 +170,7 @@ async def _pn_next_track(self, req):
                         self.locked = False
                         await asyncio.sleep(AUTOQUEUE_FAILURE_WAIT_S)
                         if not self.current and (self.autoplay or self.keep_connected):
-                            await self.process_next()
+                            await self.process_next(start_paused=req.start_paused)
                         return True
                     if _taken_over(self):
                         return await _pn_restart_after_takeover(self, req)
@@ -178,7 +179,7 @@ async def _pn_next_track(self, req):
                         return await _pn_next_track(self, req)
 
                 if not track:
-                    await go_idle(self)
+                    await go_idle(self, start_paused=req.start_paused)
                     return True
 
             except Exception:
@@ -186,12 +187,12 @@ async def _pn_next_track(self, req):
                 track = None
 
     if not track:
-        await self.process_next()
+        await self.process_next(start_paused=req.start_paused)
         return True
 
     if is_live(track) and (mode is None or track is not mode.track):
         # uma faixa ao vivo velha (a ficha dela já foi revogada) nunca toca de novo nem volta à fila [m1]
-        await self.process_next()
+        await self.process_next(start_paused=req.start_paused)
         return True
 
     if mode is not None and track is not mode.track:
@@ -201,6 +202,33 @@ async def _pn_next_track(self, req):
 
     req.track = track
     return False
+
+
+BLOCKED_IN_A_ROW_MAX = 5  # recomendações bloqueadas seguidas até o autoplay parar, como se não tivesse achado nada
+
+
+async def _pn_blocked(self, req, *, resolved=False) -> bool:
+    """A faixa bloqueada pelo dono sai aqui, antes de tocar, e a vez passa à próxima. Ela já saiu da fila e não volta (nem ao histórico), então
+    uma fila ou repetição só com bloqueadas acaba como uma vazia. ``resolved``: confere o áudio achado, com o id da faixa pedida já aceito."""
+    track, blocklist = req.track, blocklist_of(self.bot.pool)
+    if resolved:
+        if not await blocklist.refuses_sent(self.node, track, req.encoded_track or track.id):
+            return False
+    elif not blocklist.refuses(track):
+        return False
+    logger.info("Música bloqueada não tocada (servidor %s)", self.guild_id)
+    if getattr(self, "station", None) is not None:
+        self.bot.pool.radio.jukebox.station_track_failed(self, track)
+    skip_autoplay = req.skip_autoplay
+    if track.autoplay:
+        self.blocked_in_a_row = getattr(self, "blocked_in_a_row", 0) + 1
+        if self.blocked_in_a_row >= BLOCKED_IN_A_ROW_MAX:
+            self.blocked_in_a_row, skip_autoplay = 0, True
+    self.locked = False
+    await self.process_next(
+        inter=req.inter, force_np=req.force_np, skip_autoplay=skip_autoplay, start_paused=req.start_paused
+    )
+    return True
 
 
 async def _pn_sources(self, req):
@@ -234,7 +262,7 @@ async def _pn_sources(self, req):
                 self.locked = False
                 self.native_yt = True
 
-                await self.process_next()
+                await self.process_next(start_paused=req.start_paused)
                 return True
 
             if not track.id:
@@ -255,7 +283,7 @@ async def _pn_sources(self, req):
 
                 self.locked = False
 
-                await self.process_next()
+                await self.process_next(start_paused=req.start_paused)
                 return True
 
     req.error_code = error_code
@@ -281,7 +309,7 @@ async def _pn_native(self, req):
                     self.played.append(track)
                     self.locked = False
                     self.native_yt = True
-                    await self.process_next()
+                    await self.process_next(start_paused=req.start_paused)
                     return True
 
                 try:
@@ -372,7 +400,7 @@ async def _pn_native(self, req):
                         await asyncio.sleep(3)
                         self.locked = False
                         self.native_yt = True
-                        await self.process_next()
+                        await self.process_next(start_paused=req.start_paused)
                         return True
 
                 else:
@@ -416,7 +444,7 @@ async def _pn_encoded(self, req):
 
             self.locked = False
 
-            await self.process_next()
+            await self.process_next(start_paused=req.start_paused)
             return True
     return False
 
@@ -430,6 +458,7 @@ async def _pn_start(self, req):
     track = req.track
 
     self.last_track = track
+    self.blocked_in_a_row = 0
 
     self.is_previows_music = False
 
@@ -471,6 +500,8 @@ async def _pn_start(self, req):
             # caminho alternativo, o de outra plataforma), o mesmo que ``play`` calcula: é ele que volta nos eventos da faixa da estação
             self.bot.pool.radio.jukebox.station_track_sent(self, track, encoded_track or track.id)
         await self.play(track, start=start_position, temp_id=encoded_track)
+        if req.start_paused:
+            await self.set_pause(True)
 
     self.song_started(track)
 

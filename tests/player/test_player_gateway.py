@@ -75,6 +75,7 @@ class Pool:
     def __init__(self):
         self.bots, self.config, self.loop = [], {"OWNER_IDS": "", "YOUTUBE_TRACK_COOLDOWN": 0}, None
         self.radio = NS(jukebox=None)
+        self.main_bot, self.failed_bots = None, {}
         self.now = 1000.0
         self.service = self.player_control = PlayerControlService(self, now=lambda: self.now)
 

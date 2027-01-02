@@ -13,7 +13,7 @@ from typing import Any, Optional
 from empiremuse.api.errors import BOT_UNAVAILABLE, SESSION_EXPIRED, ApiError, not_found
 from empiremuse.api.handlers_player import PlayerFindHandler
 from empiremuse.api.signing import PURPOSE_SERVER_PLAYLISTS, derive_key
-from empiremuse.player.call import in_voice, person_guild
+from empiremuse.player.call import away_code, in_voice, person_guild
 from empiremuse.player.results import Refused
 from empiremuse.player.snapshot import plain
 from empiremuse.rules.limits import PLAYLIST_DESCRIPTION_MAX, PLAYLIST_NAME_MAX
@@ -90,9 +90,8 @@ class ServerPlaylistOpenHandler(ServerPlaylistsRoute):
         if self.session_alive() and self.guild_id() != guild_id:
             raise not_found()
         if guild_id is not None and not in_voice(self.ctx.pool, guild_id, self.actor().user_id):
-            answer = Refused(
-                "not_in_voice"
-            )  # na Activity o servidor é fixo: quem saiu da call também não recebe a lista
+            # na Activity o servidor é fixo: quem saiu da call também não recebe a lista
+            answer = Refused(away_code(self.ctx.pool, self.actor().guild_id))
         self.answer(answer)  # confere a sessão
 
 

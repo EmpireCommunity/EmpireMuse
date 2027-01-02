@@ -34,6 +34,7 @@ from empiremuse.rules.spotify_links import song_link
 from empiremuse.utils.music.cover_fetch import CoverError, CoverFetcher, cover_url
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.models import LavalinkPlaylist, LavalinkTrack
+from empiremuse.utils.track_blocklist import blocklist_of
 from empiremuse.utils.url_guard import SAVED_LINK_THREADS, UnsafeUrl, ensure_public_url, log_refusal, saved_link_lookup
 
 logger = logging.getLogger(__name__)
@@ -228,7 +229,10 @@ class PlayerSearch:
             return FAILED, []
         if found is None:
             return FAILED, []
-        return OK, list(getattr(found, "tracks", found))[:RESULTS_PER_ENGINE]
+        return OK, self._allowed(getattr(found, "tracks", found))[:RESULTS_PER_ENGINE]
+
+    def _allowed(self, tracks: Iterable[Any]) -> list[Any]:
+        return blocklist_of(self._pool).only_allowed(list(tracks))
 
     @staticmethod
     async def _request(asking: Coroutine[Any, Any, Any], running: Running) -> Any:
@@ -412,6 +416,8 @@ class PlayerSearch:
         tracks = list(getattr(found, "tracks", found or ()))
         if not tracks:
             return Refused("no_results")
+        if not (tracks := self._allowed(tracks)):
+            return Refused("no_results", {"reason": "unavailable"})
         return Found(plain(found.name) if hasattr(found, "tracks") else None, tracks)
 
     async def _from_spotify(self, bot: Any, url: str, user_id: int) -> Any:
