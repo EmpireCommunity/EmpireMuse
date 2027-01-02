@@ -112,7 +112,7 @@ async def test_a_live_track_left_in_the_queue_after_radio_mode_ended_is_never_sa
 @pytest.mark.asyncio
 async def test_a_stale_live_track_popped_from_the_queue_never_plays_again():
     player = NS(queue=deque([live_track()]), radio_mode=None, radio_id=None, process_next=AsyncMock())
-    req = NS(track=None)
+    req = NS(track=None, start_paused=False)
     assert await playback_steps._pn_next_track(player, req) is True
     assert req.track is None and not player.queue
     player.process_next.assert_awaited_once()
@@ -1461,7 +1461,7 @@ async def test_resuming_a_radio_session_never_calls_the_autoplay(monkeypatch, ve
     cog = PlayerSession.__new__(PlayerSession)
     cog.voice_check = AsyncMock()
     await cog._start_resumed(player, NS(id=2), False, 0, True, radio_session=True)
-    idle.assert_awaited_once_with(player)
+    idle.assert_awaited_once_with(player, start_paused=False)
     player.get_autoqueue_tracks.assert_not_awaited()
     assert player.autoplay and player.keep_connected
 

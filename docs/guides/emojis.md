@@ -79,5 +79,6 @@ mostrar a **capa** dela como ícone: um emoji de aplicação redondo, com aro vi
   da Jukebox daquele servidor é redesenhado.
 - **Onde fica:** coleções próprias do banco global (`playlist_covers`, `cover_refs`, `cover_blocklist`, `cover_guilds` e
   `cover_usage`). A capa não entra na exportação nem na importação de playlists, e gravá-la não mexe no documento das playlists do servidor.
+  A retenção dos servidores sem bots tira o servidor daqui; numa capa bloqueada o primeiro servidor fica, como registro de moderação.
 - **Resposta a incidente:** bloquear a capa apaga o emoji e impede a volta, mas uma cópia já servida pela CDN do Discord pode continuar
   acessível por algum tempo.

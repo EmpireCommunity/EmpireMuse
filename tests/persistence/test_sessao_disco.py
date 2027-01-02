@@ -26,7 +26,7 @@ from tests.support.sessoes import (
 )
 from tests.support.formato_sessao import jogador_completo
 
-pytestmark = pytest.mark.critical
+pytestmark = [pytest.mark.critical, pytest.mark.usefixtures("disk_key")]
 
 OUTRO = SERVIDOR + 7
 

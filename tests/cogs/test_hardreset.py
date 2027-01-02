@@ -13,7 +13,7 @@ from empiremuse.rules.owner_gate import OwnerGateMode
 from empiremuse.utils.db import LocalDatabase
 from empiremuse.utils.music import session_store
 
-pytestmark = pytest.mark.critical
+pytestmark = [pytest.mark.critical, pytest.mark.usefixtures("disk_key")]
 
 BOT_ID = 4242
 OWNER = 1000

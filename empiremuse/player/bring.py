@@ -12,7 +12,7 @@ from typing import Any, Optional, Union
 
 import disnake
 
-from empiremuse.player.call import Call, bot_channel, read_guild_data, voice_channel
+from empiremuse.player.call import Call, away_code, bot_channel, read_guild_data, voice_channel
 from empiremuse.player.results import Actor, Refused
 from empiremuse.utils.music.errors import GenericError
 
@@ -69,7 +69,7 @@ async def bring_player(
 
     seen = [b for b in pool.get_all_bots() if b.user and voice_channel(b, guild_id, actor.user_id) is not None]
     if not seen:
-        return Refused("not_in_voice")
+        return Refused(away_code(pool, actor.guild_id if actor.bot_id is None else None))
     bot = next((b for b in seen if b.user.id == actor.bot_id), None)
     if bot is None:
         bot = pick_request_bot(pool, guild_id, seen[0].get_guild(guild_id).get_member(actor.user_id))

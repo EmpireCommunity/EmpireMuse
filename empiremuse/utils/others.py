@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Union, Optional
 import disnake
 from disnake.ext import commands
 
+from empiremuse.rules.apoiador import support_link
 from empiremuse.rules.i18n import fit
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.app_emojis import APP_EMOJIS
@@ -927,6 +928,17 @@ def queue_track_index(
                     break
 
     return tracklist
+
+
+async def report_problem_buttons(bot: Any, guild: Any) -> list[disnake.ui.Button]:
+    """O botão de ``REPORT_PROBLEM_URL``; nenhum se ele está vazio ou não é um ``https://`` limpo."""
+    url = (bot.config.get("REPORT_PROBLEM_URL") or "").strip()
+    if not support_link(
+        url.partition("#")[0]
+    ):  # a conferência de links não aceita ``#``, e o padrão aponta para uma seção
+        return []
+    tr = await bot.pool.i18n.for_guild(guild)
+    return [disnake.ui.Button(label=tr("legacy.error.report_problem"), url=url, emoji="🚩")]
 
 
 def update_inter(old: Union[disnake.Interaction, CustomContext], new: disnake.Interaction):

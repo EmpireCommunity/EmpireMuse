@@ -19,8 +19,8 @@ def _radio_began(player: Any, epoch: int) -> bool:
     return player.radio_mode is not None and player.radio_epoch != epoch
 
 
-async def end_song(player: Any, ui: Any = None) -> None:
-    """O efeito do ``/skip``: sem repetir a música nem as voltas dela."""
+async def end_song(player: Any, ui: Any = None, *, start_paused: bool = False) -> None:
+    """O efeito do ``/skip``: sem repetir a música nem as voltas dela. ``start_paused``: a próxima começa pausada."""
     if player.loop == "current":
         player.loop = False
     track = player.current or player.last_track
@@ -31,7 +31,7 @@ async def end_song(player: Any, ui: Any = None) -> None:
     if _radio_began(player, epoch):
         return
     player.ignore_np_once = True
-    await player.process_next(inter=ui)
+    await player.process_next(inter=ui, start_paused=start_paused)
 
 
 async def go_back(player: Any, ui: Any = None) -> None:

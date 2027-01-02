@@ -86,6 +86,7 @@ async def test_shutdown_keeps_cleanup_and_saves_after_erasure(monkeypatch, block
     pool.terminating = True
     pool.i18n = pool.lavalink_instance = Mock()
     pool.erasure = SimpleNamespace(drain=AsyncMock(side_effect=lambda: order.append("erase")))
+    pool.seal_task = Mock()
     sessions = SimpleNamespace(save_info=AsyncMock(side_effect=lambda p: order.append(p)))
     bot = SimpleNamespace(
         is_closed=lambda: False,
@@ -106,6 +107,7 @@ async def test_shutdown_keeps_cleanup_and_saves_after_erasure(monkeypatch, block
         pool.panel_sessions = SimpleNamespace(close=AsyncMock(side_effect=lambda: order.append("panel")))
     await pool.shutdown()
     close.assert_awaited_once()
+    pool.seal_task.cancel.assert_called_once()
     pool.lavalink_instance.kill.assert_called_once()
     assert order == ["erase", *([] if blocked else ["panel"]), "save", "bot"]
 

@@ -1,4 +1,4 @@
-"""``hardreset`` (só dono, só prefixo): apaga o banco do bot inteiro, MENOS o premium (``global.premium``), as listas de banimento (``global.banned_users`` e ``global.banned_guilds``) e as músicas escondidas das mais tocadas (``global.track_hidden``), e esquece o que está em memória.
+"""``hardreset`` (só dono, só prefixo): apaga o banco do bot inteiro, MENOS o premium (``global.premium``), as listas de banimento (``global.banned_users`` e ``global.banned_guilds``) e as músicas escondidas das mais tocadas (``global.track_hidden``) e as bloqueadas (``global.track_blocklist``), e esquece o que está em memória.
 
 A ordem importa: para as rádios (senão o ticker as religa e o runner regrava o estado), apaga, esquece os caches e para as rádios de novo
 (uma partida em andamento pode ter terminado no meio). Só os bancos do próprio bot são tocados: ``global``, as sessões e um banco por bot
@@ -17,6 +17,7 @@ from empiremuse.utils.db import DBModel
 from empiremuse.utils.music import session_store
 from empiremuse.utils.music.audio_sources import spotify_profile
 from empiremuse.utils.radio.premium import GLOBAL_DB, PREMIUM_DB
+from empiremuse.utils.track_blocklist import BLOCKLIST_DB
 from empiremuse.utils.track_counts import HIDDEN_DB
 
 if TYPE_CHECKING:
@@ -25,13 +26,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Sobrevivem: o premium, as DUAS listas de banimento (só ``unbanuser`` e o desban de servidor encerram uma sanção; apagar o banco não pode)
-# e as músicas que o dono escondeu das mais tocadas (só ele as mostra de novo).
+# e as músicas que o dono escondeu das mais tocadas ou bloqueou (só ele as mostra de novo).
 KEEP = frozenset(
     {
         (GLOBAL_DB, PREMIUM_DB),
         (GLOBAL_DB, DBModel.banned_users),
         (GLOBAL_DB, DBModel.banned_guilds),
         (GLOBAL_DB, HIDDEN_DB),
+        (GLOBAL_DB, BLOCKLIST_DB),
     }
 )
 SCROBBLES_DB = "scrobbles"  # sempre no banco local, mesmo com o MongoDB (cogs/lastfm.py)
@@ -48,13 +50,19 @@ def _bot_ids(pool: BotPool) -> list[str]:
     return sorted({str(bot.user.id) for bot in pool.get_all_bots() if getattr(bot, "user", None) is not None})
 
 
-def _remove_session_files(bot_ids: list[str]) -> int:
+async def _remove_session_files(pool: BotPool, bot_ids: list[str]) -> int:
+    """Cada sessão sai na vez dela: a cifra da subida não pode regravar depois o que já saiu."""
+    from empiremuse.cogs.player_resume import session_lock  # importação tardia: o cog importa o cliente do bot
+
     removed = 0
     for bot_id in bot_ids:
         folder = session_store.sessions_dir(bot_id)
         if not folder.is_dir():
             continue
         removed += sum(1 for item in folder.iterdir() if item.is_file())
+        for guild_id in session_store.stored_guild_ids(bot_id):
+            async with session_lock(pool, int(bot_id), guild_id):
+                session_store.delete_local_session(bot_id, guild_id)
         shutil.rmtree(folder, ignore_errors=True)
     return removed
 
@@ -95,7 +103,7 @@ async def hard_reset(pool: BotPool, *, author_id: int, now: datetime | None = No
         dropped = await pool.database.wipe(databases, KEEP)
         if local is not None and local is not pool.database:
             dropped.update(await local.wipe([SCROBBLES_DB], frozenset()))
-        files = _remove_session_files(bot_ids)
+        files = await _remove_session_files(pool, bot_ids)
         _forget_memory(pool)
     except BaseException:
         if counts is not None:  # parte pode ter sido apagada: a memória da contagem sai

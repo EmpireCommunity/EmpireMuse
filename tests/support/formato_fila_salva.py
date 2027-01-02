@@ -22,6 +22,7 @@ from empiremuse.i18n.service import get_i18n
 from empiremuse.music_cog import play_command  # depois de ``Music``: importar a Cog recarrega os mixins
 from empiremuse.utils.client import BotPool
 from empiremuse.utils.erasure import ErasureTombstones
+from empiremuse.utils.user_locks import UserLocks
 from tests.support.formatos_reais import (
     DONO,
     INSTANTE,
@@ -96,6 +97,7 @@ def montar_cenario(faixas_atual, faixas_fila):
         pool=SimpleNamespace(
             i18n=get_i18n(),
             erasure_tombstones=ErasureTombstones(),
+            user_locks=UserLocks(),
             process_track_cls=lambda *args, **kwargs: BotPool.process_track_cls(None, *args, **kwargs),
         ),
     )

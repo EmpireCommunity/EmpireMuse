@@ -10,7 +10,7 @@ from empiremuse.cogs import player_resume
 from empiremuse.utils.music import session_store
 from tests.support.formatos_reais import BOT_ID, MongoEmMemoria, cog_de_sessoes, jogador_falso
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.critical, pytest.mark.regression]
+pytestmark = [pytest.mark.asyncio, pytest.mark.critical, pytest.mark.regression, pytest.mark.usefixtures("disk_key")]
 
 
 async def settle():

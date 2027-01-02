@@ -271,6 +271,9 @@ def parse_block_target(text: object) -> Optional[str]:
     return value if is_cover_key(value) else None
 
 
+_STATE_ID = re.compile(r"([1-9][0-9]{0,19}):[^:]+:[0-9a-f]{32}")
+
+
 def _digest(text: str, size: int = 32) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:size]
 
@@ -288,6 +291,12 @@ def url_hash(url: str) -> str:
 def state_id(guild_id: int, scope: str, name: str) -> str:
     """O ``_id`` do documento em ``playlist_covers``: servidor, escopo e nome ``casefold`` (como hash)."""
     return f"{int(guild_id)}:{scope}:{name_hash(name)}"
+
+
+def state_guild(value: object) -> Optional[int]:
+    """O servidor do ``_id`` de ``state_id``, com a chave inteira conferida; ``None`` se não é uma."""
+    match = _STATE_ID.fullmatch(value) if isinstance(value, str) else None
+    return int(match[1]) if match else None
 
 
 def snowflake_ms(emoji_id: int) -> int:

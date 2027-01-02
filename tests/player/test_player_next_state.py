@@ -20,7 +20,7 @@ class LoadingPlayer(Player):
     track_load_task = None
     _new_node_task = None
 
-    async def process_next(self, inter=None, force_np=False):
+    async def process_next(self, inter=None, force_np=False, start_paused=False):
         self.gate = asyncio.Event()
         if self.track_load_task is not None:
             self.track_load_task.cancel()
@@ -147,7 +147,7 @@ async def test_a_second_action_while_the_next_loads_does_not_give_the_ended_song
 async def test_a_player_without_a_node_says_that_the_next_is_pending():
     room = world()
 
-    async def waits_for_a_node(inter=None, force_np=False):
+    async def waits_for_a_node(inter=None, force_np=False, start_paused=False):
         room.player._new_node_task = asyncio.get_running_loop().create_task(asyncio.Event().wait())
 
     room.player.process_next = waits_for_a_node

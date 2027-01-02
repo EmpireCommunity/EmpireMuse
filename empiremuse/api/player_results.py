@@ -14,6 +14,7 @@ STATUS: dict[str, int] = {
     **dict.fromkeys(
         (
             "not_in_voice",
+            "bot_not_in_server",
             "no_player",
             "nothing_playing",
             "other_call",

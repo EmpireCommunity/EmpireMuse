@@ -64,6 +64,14 @@ class TransientResolve(Exception):
     """A busca da faixa falhou (nó fora, limite 429, rede): o defeito não é DELA, então não entra no cache negativo global."""
 
 
+class BlockedByOwner(Exception):
+    """A faixa achada está na lista de bloqueadas do dono: sai do sorteio desta rádio, sem ir ao cache negativo (ela pode ser desbloqueada)."""
+
+
+class BlockedStreak(Exception):
+    """``FAIL_STREAK_MAX`` bloqueadas seguidas, com músicas ainda no pool: quem chama recua ``REBUILD_BACKOFF_S`` e segue do mesmo pool, sem reler a fonte."""
+
+
 class StreakLimit(Exception):
     """``FAIL_STREAK_MAX`` falhas seguidas (ou nada mais para sortear): quem chama recua ``REBUILD_BACKOFF_S``, reconstrói o pool e segue."""
 
@@ -238,8 +246,10 @@ class CustomSession:
     )  # o peso de cada faixa no sorteio; vazio = chance igual
 
     async def next_playable(self, resolve: Resolve) -> tuple[Track, Any]:
-        """Sorteia e resolve até achar uma faixa tocável. ``StreakLimit`` quando a sequência de falhas chega a ``FAIL_STREAK_MAX`` ou não há o que sortear."""
+        """Sorteia e resolve até achar uma faixa tocável. ``StreakLimit`` quando a sequência de falhas chega a ``FAIL_STREAK_MAX`` ou não há o que sortear;
+        ``BlockedStreak`` quando o mesmo número de sorteadas está bloqueado; ``NoPlayableTracks`` quando a última do pool também está."""
         skipped: set[tuple[str, str]] = set()  # sorteadas nesta chamada que estavam no cache negativo
+        blocked = 0
         while True:
             if self.streak >= FAIL_STREAK_MAX:
                 raise StreakLimit
@@ -248,6 +258,14 @@ class CustomSession:
                 raise StreakLimit
             try:
                 resolved = await resolve(pick)
+            except BlockedByOwner:
+                blocked += 1
+                self.pool = [t for t in self.pool if track_key(t) != track_key(pick)]
+                if not self.pool:
+                    raise NoPlayableTracks from None
+                if blocked >= FAIL_STREAK_MAX:
+                    raise BlockedStreak from None
+                continue
             except TransientResolve:
                 self.streak += 1  # conta na sequência (no limite o runner recua), sem marcar a faixa por 24 h para todos os servidores
                 continue

@@ -30,7 +30,7 @@ from tests.support.formato_fila_salva import (
     tres_faixas,
 )
 
-pytestmark = pytest.mark.critical
+pytestmark = [pytest.mark.critical, pytest.mark.usefixtures("disk_key")]
 
 UTC = timezone.utc
 

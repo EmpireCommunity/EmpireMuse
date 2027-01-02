@@ -75,6 +75,45 @@ errada destruiria vínculos. Para recuperar:
    antiga, da chave perdida, é ilegível e nunca é sobrescrita (a passada da subida não roda enquanto ela existir). Sem marca e com valor
    cifrado no banco, texto puro continua sem valer, e a próxima subida grava a marca de novo com a chave nova.
 
+## Arquivos no disco: filas salvas e sessões do player (adendo de 2027-01-02, T-1258)
+
+As filas salvas (`local_database/saved_queues_json/users/<id>.json`) e as sessões do player (`local_database/player_sessions_json/<bot>/<servidor>.json` e
+a cópia `.bak`) são dados pessoais. Com `EMPIREMUSE_DATA_KEY`, elas passam a ser cifradas com a mesma cifra e as mesmas chaves, sem variável nova. O código fica em
+`utils/sealed_files.py` (ler e gravar) e `utils/seal_pass.py` (a passada da subida).
+
+- **Formato**: o arquivo inteiro é um valor `enc:v1:...`. O AAD, de `associated_data()`, diz o tipo e o dono (`saved_queue` e a pessoa; `session`, o bot e o
+  servidor): um arquivo copiado para outro nome não abre. A `.bak` tem o mesmo AAD do JSON.
+- **Leitura**: aceita o cifrado e o JSON em texto puro de antes, que passa pelo mesmo esquema. `EMPIREMUSE_DATA_LEGACY_PLAINTEXT` não vale para estes arquivos,
+  que não guardam credencial. O que não abre é pulado e fica como está, com um WARNING só com o motivo; um arquivo nunca para os outros.
+- **Gravação**: com chave, só bytes cifrados vão ao disco, também no temporário. Uma gravação normal substitui um arquivo que não abre, porque o estado novo é o
+  que vale.
+- **Sem chave**: funciona em texto puro, com um WARNING por subida; a passada só remove os temporários órfãos. Texto puro nunca substitui um arquivo cifrado: essa gravação é recusada, com WARNING.
+- **Tetos**: o texto puro mantém o teto de cada formato; o arquivo cifrado vai até `16 + 4*ceil((teto + 28) / 3)` bytes.
+- **Passada da subida**: em segundo plano, numa thread e com pausas, cifra o texto puro e recifra o da chave antiga, também na `.bak`, e remove os temporários
+  órfãos só dessas duas pastas. Cada troca é atômica e roda na vez do dono (`pool.user_locks` na fila, `session_lock` na sessão), a mesma das gravações, do apagamento
+  de uma pessoa, da exclusão de um servidor e do `hardreset`. Um arquivo apagado nunca volta. O log traz só os totais e os motivos.
+- **Apagamento de uma pessoa**: a fila sai pelo nome do arquivo, abra ou não. Uma sessão que não abre ou que o esquema recusa pode ter faixas dela: o passo fica parcial e pendente, o
+  arquivo fica, e a próxima subida tenta de novo. Com a chave perdida de vez ou o arquivo corrompido, todo apagamento fica parcial até o arquivo ser regravado por um player daquele servidor ou
+  apagado à mão pelo operador.
+
+**Quando a chave antiga pode sair**: `EMPIREMUSE_DATA_KEY_OLD` só pode ser apagada depois de uma subida em que a linha "Filas salvas e sessões no disco" mostre zero
+recifrados, zero ilegíveis e zero falhas, além do que a migração dos tokens já pede.
+
+**Voltar a uma versão anterior**: a versão anterior não lê os arquivos cifrados e pode gravar por cima deles, então as filas salvas e as sessões podem se perder de vez.
+Antes de voltar, copie `local_database/saved_queues_json/` e `local_database/player_sessions_json/` para fora da pasta do bot; restaure a cópia ao subir de novo a versão nova.
+
+**O que continua em texto puro**: as sessões no MongoDB (`player_sessions_json`), os dados antigos que o bot não lê mais (`local_database/saved_queues_v1/`,
+`local_database/player_sessions/` e a coleção `player_sessions`) e, sem chave, estes arquivos também.
+
+| Ameaça | Resposta |
+|---|---|
+| Cópia do disco ou de um backup | Só arquivos cifrados; a chave fica no ambiente do processo. |
+| Chave errada ou ausente na subida | A passada não regrava nem apaga o que não abre, e sem chave uma gravação por cima é recusada. Com a chave certa de volta, abre o que ainda estiver lá. Não volta o que mudou no meio: com a chave errada, uma gravação normal substitui o arquivo; com a errada ou sem chave, um player que termina apaga a sessão daquele servidor, e a pessoa pode apagar os próprios dados. |
+| Queda no meio da passada | Troca atômica: fica o arquivo antigo ou o novo; a próxima subida termina e remove o temporário. |
+| Arquivo de uma pessoa posto no nome de outra | O AAD falha e o arquivo não abre. |
+| Dado apagado que volta pela passada | A passada relê o arquivo na vez do dono e pula o que já saiu. |
+| Texto puro plantado no lugar de um cifrado | Aceito, como antes: passa pelo esquema e não traz credencial. Quem escreve no disco do bot fica fora do escopo. |
+
 ## Modelo de ameaças
 
 | Ameaça | Resposta |

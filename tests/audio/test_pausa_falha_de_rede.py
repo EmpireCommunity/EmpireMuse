@@ -170,7 +170,7 @@ async def test_a_seek_during_the_pause_survives_a_resume_that_waits_for_a_node()
     player.guild.me.voice, player._voice_state, player.auto_pause = object(), None, False
     await PlayerVoiceMixin._wait_for_new_node(player)
 
-    player.process_next.assert_awaited_once_with(start_position=42_000)
+    player.process_next.assert_awaited_once_with(start_position=42_000, start_paused=False)
 
 
 async def test_a_skip_while_the_resume_waits_for_a_node_starts_the_next_track_from_zero():
@@ -195,7 +195,7 @@ async def test_a_skip_while_the_resume_waits_for_a_node_starts_the_next_track_fr
     player.guild.me.voice, player._voice_state, player.auto_pause = object(), None, False
     await PlayerVoiceMixin._wait_for_new_node(player)
 
-    player.process_next.assert_awaited_once_with(start_position=0)
+    player.process_next.assert_awaited_once_with(start_position=0, start_paused=False)
 
 
 @pytest.mark.regression

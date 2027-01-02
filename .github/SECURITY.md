@@ -128,6 +128,7 @@ Pesquisas de segurança feitas de boa-fé e dentro destas regras são bem-vindas
   serviços gerenciados, restrinja os IPs de acesso.
 - Use conexão com TLS quando o banco estiver fora da máquina do bot.
 - Ao usar o banco local, proteja também a pasta `local_database/`, porque ela guarda dados do bot.
+  Com `EMPIREMUSE_DATA_KEY`, as filas salvas e as sessões do player nela são cifradas; o resto, não.
 
 ### Servidor RPC e página web
 

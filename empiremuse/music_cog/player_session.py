@@ -373,6 +373,7 @@ class PlayerSessionMixin:
             bot = inter.bot
             guild = bot.get_guild(inter.guild_id)
 
+        read_at = bot.pool.erasure_tombstones.now()
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
 
         tracks = []
@@ -396,9 +397,14 @@ class PlayerSessionMixin:
         if len(tracks) < 3:
             raise GenericError(await guild_text(bot, guild, "legacy.session.save_min"))
 
-        await store_saved_queue(inter.author.id, tracks, inter.guild_id, disnake.utils.utcnow(), inter.guild)
+        await inter.response.defer(ephemeral=True)  # antes da vez, que pode demorar mais que a interação
 
-        await inter.response.defer(ephemeral=True)
+        async with bot.pool.user_locks.lock(inter.author.id):  # a vez do apagamento e da cifra da subida
+            erased = bot.pool.erasure_tombstones.stale(inter.author.id, read_at)
+            if not erased:
+                await store_saved_queue(inter.author.id, tracks, inter.guild_id, disnake.utils.utcnow(), inter.guild)
+        if erased:
+            raise GenericError(await guild_text(bot, guild, "erasure.erased_while_saving"))
 
         global_data = await self.bot.get_global_data(guild.id, db_name=DBModel.guilds)
 
