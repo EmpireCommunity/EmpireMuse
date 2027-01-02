@@ -71,6 +71,7 @@ from empiremuse.utils.erasure import ErasureService, ErasureTombstones, settle_b
 from empiremuse.utils.erasure_grants import OwnerGrants
 from empiremuse.utils.owner_gate import log_owner_gate_boot
 from empiremuse.utils.user_locks import UserLocks
+from empiremuse.utils.guild_retention import GuildRetention, sweep_forever
 from empiremuse.utils.user_connections import UserConnections, expire_forever
 from empiremuse.utils.data_cipher import ALLOW_UNREADABLE_ENV, LEGACY_PLAINTEXT_ENV, DataCipher, InvalidDataKey
 from empiremuse.utils.data_migration import run_migration
@@ -358,6 +359,7 @@ class BotPool:
         self.i18n = get_i18n()
         self.i18n.pool = self
         self.servers = ServerStore(self)
+        self.guild_retention = GuildRetention(self)  # os dados dos servidores sem nenhum bot do pool
         self.jukebox_panel = JukeboxPanel(self)
         self.deezer_gate = DeezerGate()  # tudo o que o bot pergunta ao Deezer por conta própria
         self.radio = RadioHub(self)
@@ -817,6 +819,8 @@ class BotPool:
             self.playlist_icons_task.cancel()
         if (connections_task := getattr(self, "connections_task", None)) is not None:
             connections_task.cancel()
+        if (retention_task := getattr(self, "guild_retention_task", None)) is not None:
+            retention_task.cancel()
         if (data_secrets_task := getattr(self, "data_secrets_task", None)) is not None:
             data_secrets_task.cancel()
         for task in list(self.helper_watch_tasks):
@@ -1701,6 +1705,7 @@ class BotPool:
         self.playlist_icons_task = self.loop.create_task(self.migrate_playlist_icons())
         # com o recurso desligado também: a conta guardada antes continua com prazo
         self.connections_task = self.loop.create_task(expire_forever(UserConnections(self)))
+        self.guild_retention_task = self.loop.create_task(sweep_forever(self.guild_retention))
         # Em tarefa de fundo (nunca atrasa a subida) e guardada no pool para o shutdown cancelar como as outras.
         self.version_check_task = self.loop.create_task(check_new_version())
 
@@ -1828,6 +1833,8 @@ class BotCore(commands.AutoShardedBot):
 
     async def on_guild_join(self, guild: disnake.Guild):
         await self._guild_arrived(guild)
+        if (retention := getattr(self.pool, "guild_retention", None)) is not None:
+            await retention.returned(guild.id)
 
     async def edit_voice_channel_status(self, status: Optional[str], *, channel_id: int, reason: Optional[str] = None):
         # Obtido do discord.py: https://github.com/Rapptz/discord.py/blob/9ce733321b445db245924bfd21fedf20a01a570b/discord/http.py#L1166

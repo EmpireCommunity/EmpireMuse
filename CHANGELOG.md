@@ -46,6 +46,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - `/play`: a busca da capa de uma playlist do YouTube tem tamanho e prazo limitados; se falhar, a playlist entra na fila sem a capa.
 
 ### Adicionado
+- Retenção dos dados de um servidor (T-1253): uma vez por dia o bot marca os servidores com dados guardados e sem nenhum bot, e conta os que passam de `GUILD_DATA_RETENTION_DAYS` (90 dias). Nada é apagado por padrão; `GUILD_DATA_ERASE=true` apaga os vencidos, depois de cada bot confirmar a ausência com o Discord. Ver `docs/development.md`.
 - Activity (T-1250): sem nenhum bot no servidor da sessão, a API responde `bot_not_in_server` (409) em vez de `not_in_voice`, e o `detached` traz em `invite_url` o convite do bot principal para esse servidor. Com um bot fora do ar a resposta é `bot_unavailable`.
 - Botão "Reportar um problema" no `/about` e na mensagem de erro inesperado (T-1250), com o link de `REPORT_PROBLEM_URL` (padrão: o contato dos Termos). Vazio ou sem `https://`, o botão não aparece.
 - Playlists do servidor no player (T-1240): `GET /api/v1/player/server-playlists` lista as da Jukebox do servidor da pessoa, no painel e na Activity, e `POST /api/v1/player/server-playlists/{id}/open` abre uma, com as regras e o limite de "adicionar por URL". O link não sai na API, e as músicas vão para a fila sem ele. `/meta.features` traz `player-server-playlists`.

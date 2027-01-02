@@ -98,6 +98,25 @@ A lista completa, comentada, está em `.example.env`. O log (`LOG_LEVEL`, `LOG_C
 próprias (self-hosting), certifique-se de configurar `SUPPORT_SERVER` (com seu convite ou vazio) e `EMBED_COLOR`
 conforme a identidade desejada.
 
+### Retenção dos dados de um servidor (`GUILD_DATA_RETENTION_DAYS`, `GUILD_DATA_ERASE`)
+
+Uma vez por dia, com todos os bots do pool prontos, o bot procura servidores com dados guardados e nenhum bot do pool (`utils/guild_retention.py`, regras em `rules/guild_retention.py`). Na primeira vez que vê a ausência ele grava uma marca em `global.guild_departures` (só a data e a impressão digital do pool); um bot que entra de novo a tira, e um pool com outros bots recomeça a contagem. Um bot fora do ar nunca conta como ausência.
+
+| Variável | Para quê |
+|---|---|
+| `GUILD_DATA_RETENTION_DAYS` | Dias sem nenhum bot até os dados vencerem: 90 por padrão, de 30 a 365. |
+| `GUILD_DATA_ERASE` | `false` (padrão): só conta, com uma linha de totais no log, sem ids. `true`: apaga os vencidos, no máximo 20 por volta. Não há volta. |
+
+Antes de apagar, cada bot pergunta ao Discord pelo servidor: só "não existe" ou "sem acesso" de todos vale. Mais de 20 vencidos que sejam mais da metade dos servidores com dados parece engano: nada é apagado e sai um `ERROR`. O que falhar fica com a marca, e a volta seguinte retoma. Cada servidor apagado deixa uma linha `guild_erasure` com o id dele e as contagens.
+
+- **Sai:** `servers`, `guilds` (global e de cada bot do pool), `radios`, `radio_stations`, `radio_favorites`, `radio_custom_favorites`, `playlist_covers`, o servidor em `cover_refs`, `cover_blocklist` e `cover_guilds`, e as sessões do player (MongoDB e disco).
+- **Fica, e a Política de Privacidade precisa dizer:** `banned_guilds`, `premium`, o servidor bloqueado em `cover_guilds` e o primeiro servidor de uma capa bloqueada (registros de moderação e de apoio); o registro de uso e os logs têm prazo próprio.
+
+**Antes de ligar `GUILD_DATA_ERASE`, limpe à mão o que a volta não alcança:**
+
+1. As sessões do formato antigo, que nenhuma versão atual lê: a coleção `player_sessions` do banco de cada bot e `local_database/player_sessions/*.pkl`.
+2. O banco `<id do bot>` (coleção `guilds`) de um bot que saiu da configuração: o pool não conhece mais o id dele.
+
 ### Suporte e Códigos de Erro (`ERR-XXXXXX`)
 
 Em caso de exceções inesperadas em comandos de barra ou prefixados, mensagens da Jukebox (`on_jukebox_message`), eventos de reprodução (`LavalinkPlayer`), painel do dono e na página de erro 500 do painel web, o bot gera um código de identificação único de 6 caracteres hexadecimais no padrão `ERR-XXXXXX` (via `new_error_code` em `empiremuse/rules/error_code.py` usando `secrets.token_hex`, com geração segura garantida por `safe_error_code`). O detalhe técnico da exceção e o traceback completo são registrados unicamente no log do servidor (o webhook de erros, se configurado, recebe só o tipo da exceção e o código); o usuário recebe apenas uma mensagem genérica neutra com o código para informar ao suporte.
@@ -200,7 +219,7 @@ uv pip install --require-hashes -r requirements-dev-lock.txt # pytest, pytest-as
 
 #### Testes de integração do Mongo (`-m integration`)
 
-`tests/persistence/test_mongo_integracao.py` roda o `MongoDatabase` contra um `mongod` real e descartável (round trip, apagar dados, lista de banidos e registro de uso). Sem `MONGO_TEST_URI` o módulo é pulado; o CI sobe um serviço `mongo:8.0.38` e falha se algum desses testes não passar. Para rodar localmente:
+`tests/persistence/test_mongo_integracao.py` roda o `MongoDatabase` contra um `mongod` real e descartável (round trip, apagar dados, retenção dos servidores, lista de banidos e registro de uso). Sem `MONGO_TEST_URI` o módulo é pulado; o CI sobe um serviço `mongo:8.0.38` e falha se algum desses testes não passar. Para rodar localmente:
 
 ```bash
 cid=$(docker run --rm -d -p 127.0.0.1:27018:27017 mongo:8.0.38@sha256:d97fea17ccb8d004cd137be8dab54d70d0df11be69c9f422aefe4484c8414ab7) && {
