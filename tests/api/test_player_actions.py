@@ -250,7 +250,7 @@ class ActionsTest(PlayerWriteCase):
         self.enter(dj_role={ME})
         here, there = self.new_activity_session(guild_id=1), self.new_activity_session(guild_id=2)
 
-        assert error_code(self.act("pause", session=there, expected_track="atual")) == "not_in_voice"
+        assert error_code(self.act("pause", session=there, expected_track="atual")) == "bot_not_in_server"
         assert self.act("pause", session=here, expected_track="atual").code == 200
 
     def test_a_mesma_chave_nao_faz_a_acao_duas_vezes(self):

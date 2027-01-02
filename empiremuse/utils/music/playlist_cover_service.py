@@ -54,7 +54,7 @@ from empiremuse.utils.music.cover_fetch import CoverError
 from empiremuse.utils.music.playlist_cover_emojis import AppCoverEmojis, app_for, ensure_app, registry
 from empiremuse.utils.music.playlist_cover_icon import IconError, render_icon
 from empiremuse.utils.music.playlist_cover_source import PlaylistCoverSource
-from empiremuse.utils.music.playlist_cover_store import ALLOWED, CoverStore, RefRecord
+from empiremuse.utils.music.playlist_cover_store import ALLOWED, BLOCKED, CoverStore, RefRecord
 
 logger = logging.getLogger(__name__)
 
@@ -746,6 +746,14 @@ class PlaylistCoverService:
                 await self.store.set_guild(guild_id, status, self._clock())
                 self.guilds[int(guild_id)] = status
         self._touch({int(guild_id)})
+
+    async def forget_guild(self, guild_id: int) -> None:
+        """Os dados do servidor saem do banco e da memória (a retenção dos servidores sem bots)."""
+        async with self._state_lock:  # a varredura nunca traz de volta um estado que só esta memória tem
+            await self.store.forget_guild(guild_id, self._clock())
+            self.states = {sid: s for sid, s in self.states.items() if s.guild_id != guild_id}
+            if self.guilds.get(guild_id) != BLOCKED:
+                self.guilds.pop(guild_id, None)
 
     def warn_limited(self, where: str, error: BaseException) -> None:
         """Um aviso por lugar a cada ``WARN_EVERY_S`` (um defeito persistente no render sairia uma vez por opção de cada select)."""

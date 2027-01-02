@@ -102,7 +102,7 @@ class PlayerFindTest(ApiTestCase):
         here, there = self.new_activity_session(guild_id=1), self.new_activity_session(guild_id=2)
 
         assert self.ask("GET", ENGINES, session=here).code == 200
-        assert error_code(self.ask("GET", ENGINES, session=there)) == "not_in_voice"
+        assert error_code(self.ask("GET", ENGINES, session=there)) == "bot_not_in_server"
 
     def test_a_sessao_que_acaba_durante_a_busca_nao_recebe_nada(self):
         ask = self.node.get_tracks

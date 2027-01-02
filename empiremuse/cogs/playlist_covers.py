@@ -124,6 +124,8 @@ class PlaylistCovers(commands.Cog):
         await ctx.reply(f"Servidor `{gid}`: {verb} feito.", fail_if_not_exists=False)
 
     def _guild_label(self, gid: int) -> str:
+        if not gid:
+            return "(dados do servidor apagados)"
         guild: Optional[disnake.Guild] = next(
             (g for b in self.bot.pool.get_all_bots() if (g := b.get_guild(gid)) is not None), None
         )

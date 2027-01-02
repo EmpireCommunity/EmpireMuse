@@ -25,7 +25,13 @@ MINUTE = 60
 
 def gone(reason, refusal="not_in_voice"):
     """O ``detached`` com a prévia do "+": ``refusal=None``, pôr uma música na fila traria o bot."""
-    return {"type": "detached", "reason": reason, "can_queue": refusal is None, "queue_refusal": refusal}
+    return {
+        "type": "detached",
+        "reason": reason,
+        "can_queue": refusal is None,
+        "queue_refusal": refusal,
+        "invite_url": None,
+    }
 
 
 async def watching(world=None, uid=1, **kw):

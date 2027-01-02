@@ -115,6 +115,14 @@ class ServerStore:
         """Esquece os documentos em cache (depois do ``hardreset``: o banco foi apagado por baixo)."""
         self._docs.clear()
 
+    def forget(self, gid: int) -> None:
+        """Esquece um servidor cujo documento foi apagado."""
+        self._docs.pop(str(gid), None)
+
+    def guild_lock(self, gid: int) -> asyncio.Lock:
+        """A trava do servidor, a mesma de toda gravação dele. Não é reentrante: quem a segura não chama outra operação deste store."""
+        return self._lock(str(gid))
+
     # ------------------------------------------------------------------ o pool
 
     def main_bot(self) -> Optional[BotCore]:

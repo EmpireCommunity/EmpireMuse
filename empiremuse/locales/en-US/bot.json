@@ -967,6 +967,7 @@
   "legacy.error.invalid_image": "Invalid image link!",
   "legacy.error.only_user_button": "Only the user {user} can use this button!",
   "legacy.error.reported": "**Error reported successfully!**",
+  "legacy.error.report_problem": "Report a problem",
   "legacy.error.title": "An error occurred in the command:",
   "legacy.error.unexpected": "An unexpected error occurred while running the command. Try again in a moment.",
   "legacy.lastfm.auth_expired": "This linking session has expired. Use the Last.fm command again.",

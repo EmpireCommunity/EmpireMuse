@@ -272,7 +272,7 @@ def test_quem_nao_esta_em_call_nao_busca_e_quem_esta_sem_player_busca_pelo_bot_l
 
     assert room.do.engines(Actor(1)) == ["youtube", "soundcloud"]
     assert room.do.engines(Actor(99)) == Refused("not_in_voice")
-    assert room.do.engines(Actor(1, "activity", 77)) == Refused("not_in_voice")
+    assert room.do.engines(Actor(1, "activity", 77)) == Refused("bot_not_in_server")
     room.worlds[0].gateway = False
     assert room.do.engines(Actor(1)) == Refused("bot_unavailable")
 

@@ -86,6 +86,7 @@ Valores de tipo incompatível em chaves inteiras geram erro explicativo na inici
 | `LASTFM_KEY` / `LASTFM_SECRET` | Integração com o Last.fm (opcional). |
 | `TEST_GUILDS_<NOME_DO_BOT>` | IDs de servidores de teste (separados por `\|\|`) para registrar comandos só neles (`BotPool.setup` em `empiremuse/utils/client.py`). |
 | `SUPPORT_SERVER` | Convite do servidor de suporte exibido no `/about` e em mensagens de erro (padrão aponta para o EmpireHUB). Em instâncias próprias, altere para o seu servidor ou deixe vazio (`SUPPORT_SERVER=''`) para não exibir o link. |
+| `REPORT_PROBLEM_URL` | Link do botão "Reportar um problema" no `/about` e nos erros inesperados (padrão: o contato dos Termos do EmpireMuse). Só `https`; em instâncias próprias, troque pela sua página ou deixe vazio para não exibir o botão. |
 | `APP_DESCRIPTION` / `APP_TAGS` / `APP_DESCRIPTION_RESERVE` | Perfil da aplicação no Discord (descrição e até 5 tags de 20 caracteres, separadas por vírgula): cada bot grava o próprio ao iniciar, só se diferir. `APP_DESCRIPTION` vale para o bot principal (o do `TOKEN`) e `APP_DESCRIPTION_RESERVE` para todos os outros. Os dois textos aceitam `{prefix}`, `{bots}`, `{panel_url}`, `{support_url}` e `{main}` (nome do bot principal); a linha cujo marcador fica vazio sai e `\n` vale como quebra de linha; passou de 400 caracteres, é encurtada com um aviso. Vazio = não mexer no campo. |
 | `ENABLE_JISHAKU` | Carrega o jishaku (execução de código e de shell pelo Discord, só para donos). Desligado por padrão (`false`); ligue só se precisar e confie em quem está em `OWNER_IDS`. O `shell` do owner roda com ambiente mínimo e devolve a saída mascarada só por DM. |
 | `EMBED_COLOR` | Cor dos embeds (hex de 6 dígitos; padrão `8B5CF6`). Defina `EMBED_COLOR=none` para restaurar e utilizar a cor do cargo mais alto do bot no servidor. |
@@ -96,6 +97,27 @@ A lista completa, comentada, está em `.example.env`. O log (`LOG_LEVEL`, `LOG_C
 `COMMAND_LOG=true` registra os comandos de usuários que não são donos, só com IDs e opções resumidas. Em instâncias
 próprias (self-hosting), certifique-se de configurar `SUPPORT_SERVER` (com seu convite ou vazio) e `EMBED_COLOR`
 conforme a identidade desejada.
+
+### Retenção dos dados de um servidor (`GUILD_DATA_RETENTION_DAYS`, `GUILD_DATA_ERASE`)
+
+Uma vez por dia, com todos os bots do pool prontos, o bot procura servidores com dados guardados e nenhum bot do pool (`utils/guild_retention.py`, regras em `rules/guild_retention.py`). Na primeira vez que vê a ausência ele grava uma marca em `global.guild_departures` (só a data e os ids dos bots do pool); um bot que entra de novo a tira. Trocar parte dos bots não mexe na contagem; ela só recomeça quando nenhum dos bots da marca está mais no pool. Um bot fora do ar nunca conta como ausência: enquanto um deles não sobe não há volta, e um aviso sai a cada 24 h sem nenhuma completa. A decisão está na [ADR-0010](adr/0010-retencao-dos-dados-de-servidor.md).
+
+| Variável | Para quê |
+|---|---|
+| `GUILD_DATA_RETENTION_DAYS` | Dias sem nenhum bot até os dados vencerem: 90 por padrão, de 30 a 365. |
+| `GUILD_DATA_ERASE` | `false` (padrão): só conta, com uma linha de totais no log, sem ids. `true`: apaga os vencidos, no máximo 20 por volta. Não dá para desfazer. Só uma instância por banco pode ter `true`: outra que divide um bot com ela apagaria servidores onde só os bots da primeira estão. |
+
+Antes de apagar, cada bot pergunta ao Discord pelo servidor: só "não existe" ou "sem acesso" de todos vale. Mais de 20 vencidos que sejam mais da metade dos servidores com dados parece engano: nada é apagado e sai um `ERROR`. O que falhar fica com a marca, e a volta seguinte retoma. O teto de 20 é por volta, não por dia: cada reinício faz outra volta uns 10 minutos depois da subida. Cada servidor apagado deixa uma linha `guild_erasure` com o id dele, as contagens e `status=OK` ou `PENDING` (o que faltou fica para a próxima volta). Uma coleção do banco global que não está em nenhuma lista do código sai num aviso, só pelo nome.
+
+- **Sai:** `servers`, `guilds` (global e de cada bot do pool), `radios`, `radio_stations`, `radio_favorites`, `radio_custom_favorites`, `playlist_covers`, o servidor em `cover_refs`, `cover_blocklist` e `cover_guilds`, e as sessões do player (MongoDB e disco).
+- **Fica, e a Política de Privacidade precisa dizer:** `banned_guilds`, `premium`, o servidor bloqueado em `cover_guilds` e o primeiro servidor de uma capa bloqueada (registros de moderação e de apoio); o registro de uso e os logs têm prazo próprio.
+
+**Antes de ligar `GUILD_DATA_ERASE`, leia os totais no log** de pelo menos uma volta (quantos servidores sem nenhum bot, quantos vencidos e quantos documentos) e confira se fazem sentido. **E limpe à mão o que a volta não alcança:**
+
+1. As sessões do formato antigo, que nenhuma versão atual lê: o banco `player_sessions` do MongoDB (uma coleção por bot; não confunda com `player_sessions_json`, o atual) e os arquivos de `local_database/player_sessions/<id do bot>/`.
+2. De um bot que saiu da configuração, que o pool não conhece mais: o banco `<id do bot>` (coleção `guilds`) e a coleção `<id do bot>` do banco `player_sessions_json`.
+3. Com MongoDB, o que ficou em `local_database/` de quando o bot rodava sem ele: os documentos dos servidores. As sessões do player no disco a volta alcança.
+4. De instalações antigas, as coleções `migration_backup` e `config_backup` do banco `global`.
 
 ### Suporte e Códigos de Erro (`ERR-XXXXXX`)
 
@@ -199,7 +221,7 @@ uv pip install --require-hashes -r requirements-dev-lock.txt # pytest, pytest-as
 
 #### Testes de integração do Mongo (`-m integration`)
 
-`tests/persistence/test_mongo_integracao.py` roda o `MongoDatabase` contra um `mongod` real e descartável (round trip, apagar dados, lista de banidos e registro de uso). Sem `MONGO_TEST_URI` o módulo é pulado; o CI sobe um serviço `mongo:8.0.38` e falha se algum desses testes não passar. Para rodar localmente:
+`tests/persistence/test_mongo_integracao.py` roda o `MongoDatabase` contra um `mongod` real e descartável (round trip, apagar dados, retenção dos servidores, lista de banidos e registro de uso). Sem `MONGO_TEST_URI` o módulo é pulado; o CI sobe um serviço `mongo:8.0.38` e falha se algum desses testes não passar. Para rodar localmente:
 
 ```bash
 cid=$(docker run --rm -d -p 127.0.0.1:27018:27017 mongo:8.0.38@sha256:d97fea17ccb8d004cd137be8dab54d70d0df11be69c9f422aefe4484c8414ab7) && {
