@@ -46,4 +46,4 @@ class FakeDiscord:
         return {**answer, "users": users, **self.changes}
 
     def bot(self):
-        return NS(application_id=int(APP_ID), http=self)
+        return NS(application_id=int(APP_ID), http=self, appinfo=None)

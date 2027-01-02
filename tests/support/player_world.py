@@ -171,6 +171,8 @@ class World:
         self.player = self.bot.music.players[1] = player(self, track, list(queue), **state)
         self.pool = NS(
             get_all_bots=lambda: [self.bot],
+            main_bot=None,
+            failed_bots={},
             radio=NS(jukebox=None),
             i18n=get_i18n(),
             song_select_cooldown=NS(get_bucket=lambda inter: NS(update_rate_limit=lambda: None)),

@@ -34,7 +34,13 @@ class PlayerApiCase(ApiTestCase):
 
 
 def detached(reason, refusal):
-    return {"state": "detached", "reason": reason, "can_queue": refusal is None, "queue_refusal": refusal}
+    return {
+        "state": "detached",
+        "reason": reason,
+        "can_queue": refusal is None,
+        "queue_refusal": refusal,
+        "invite_url": None,
+    }
 
 
 class PlayerRouteTest(PlayerApiCase):
@@ -180,6 +186,7 @@ class PlayerStreamTest(PlayerApiCase):
             "reason": "left_call",
             "can_queue": False,
             "queue_refusal": "not_in_voice",
+            "invite_url": None,
         }
 
     @gen_test
