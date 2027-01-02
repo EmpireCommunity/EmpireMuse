@@ -3403,7 +3403,7 @@ paths:
       description: |
         Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity; a pessoa precisa estar numa call.
 
-        Valem links `https` de faixa, álbum ou playlist do YouTube, YouTube Music, SoundCloud, Spotify, Deezer e, quando ligados no servidor de áudio, TIDAL, Apple Music e Bandcamp, e os links curtos desses sites. Todo o resto é `url_refused`. Um vídeo aberto dentro de uma playlist responde `choice_required`: mande de novo o link escolhido.
+        Valem links `https` de faixa, álbum ou playlist do YouTube, YouTube Music, SoundCloud, Spotify, Deezer e, quando ligados no servidor de áudio, TIDAL, Apple Music e Bandcamp, e os links curtos desses sites. Todo o resto é `url_refused`. Um vídeo aberto dentro de uma playlist responde `choice_required`: mande de novo o link escolhido. Uma música que não está disponível no EmpireMuse é `no_results` com `reason: unavailable`; numa playlist ou numa busca, ela só não aparece.
 
         Usa as mesmas vagas de `/player/search`. Limite: 15 por minuto por pessoa.
       security:

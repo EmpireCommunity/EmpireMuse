@@ -33,6 +33,7 @@ from empiremuse.utils.music.models import LavalinkPlayer
 from empiremuse.utils.music.models.next_song import FORGOTTEN
 from empiremuse.utils.music.models.player_voice import schedule_permanent_voice_status
 from empiremuse.utils.others import send_idle_embed, CustomContext
+from empiremuse.utils.track_blocklist import blocklist_of
 
 
 logger = logging.getLogger("empiremuse.player")
@@ -540,6 +541,10 @@ class PlayerSession(commands.Cog):
         except Exception:
             track_id = None
 
+        # a única música que vai ao nó sem passar pelo ``process_next``: a bloqueada sai daqui, e ele escolhe a próxima
+        if player.current and await blocklist_of(player.bot.pool).refuses_sent(player.node, player.current, track_id):
+            player.current, track_id, position = None, None, 0
+
         if track_id and has_members:
             data.update(
                 {
@@ -557,7 +562,9 @@ class PlayerSession(commands.Cog):
             await player.node.update_player(player.guild.id, data=data)
             if player.current:
                 player.queue.appendleft(player.current)
-            await player.process_next(start_position=position, skip_autoplay=radio_session)
+            await player.process_next(
+                start_position=position, skip_autoplay=radio_session, start_paused=bool(pause and has_members)
+            )
 
     async def voice_check(self, voice_channel: Union[disnake.VoiceChannel, disnake.StageChannel], position: int = 0):
         wait_counter = 30
@@ -1014,11 +1021,9 @@ class PlayerSession(commands.Cog):
                 radio_session=radio_session,
             )
         else:
-            await player.process_next(start_position=start_position, skip_autoplay=radio_session)
-            if pause:
-                await player.set_pause(True)
-                if not check:
-                    player.start_members_timeout(check=False)
+            await player.process_next(
+                start_position=start_position, skip_autoplay=radio_session, start_paused=bool(pause)
+            )
         if player.node.version > 3:
             await player.invoke_np()
 

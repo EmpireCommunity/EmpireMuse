@@ -47,6 +47,7 @@ from empiremuse.utils.music.live_mark import is_live
 from empiremuse.utils.music.models.helpers import logger, providers_dict
 from empiremuse.utils.music.models.tracks import LavalinkPlaylist, LavalinkTrack, PartialTrack
 from empiremuse.utils.music.similar_songs import NOTHING, SimilarUnavailable
+from empiremuse.utils.track_blocklist import blocklist_of
 from empiremuse.utils.turns import Turn
 
 TURN_WAIT_S = 5.0  # quanto o autoplay espera a vez em cada fonte
@@ -127,7 +128,7 @@ async def _by_taste(
     against = [known for song in disliked(taste) if (known := songs.known(song)) not in lists.values()]
     whole = ranked(sources, lists, against, unheard=True)
     steps = [(ranked(sources, lists, against), WINDOWS[0]), *((whole, windows) for windows in WINDOWS)]
-    skipped, tries = set(out), TRIES
+    skipped, blocked, tries = set(out), set(), TRIES
     for found, windows in steps:
         while tries and (song := pick(found, player.taste, skipped, rng, windows)) is not None:
             try:
@@ -135,13 +136,22 @@ async def _by_taste(
             except DeezerDown:
                 return _by_name(player, song), []
             if match is not None:
-                return deezer_track(player, match), []
+                if _allowed(player, [chosen := deezer_track(player, match)]):
+                    return chosen, []
+                blocked.add(song_key(song))  # nem pelo nome, no último recurso
             skipped.add(song_key(song))
             tries -= 1
     heard = [scored.song for scored in ranked(sources, lists, unheard=True)]
-    return None, [
-        deezer_track(player, known) if (known := deezer.known(song)) else _by_name(player, song) for song in heard
-    ]
+    heard = [song for song in heard if song_key(song) not in blocked]
+    return None, _allowed(
+        player,
+        [deezer_track(player, known) if (known := deezer.known(song)) else _by_name(player, song) for song in heard],
+    )
+
+
+def _allowed(player: Any, tracks: list[Any]) -> list[Any]:
+    """Sem as bloqueadas pelo dono: senão o autoplay as escolheria de novo a cada vez."""
+    return blocklist_of(player.bot.pool).only_allowed(tracks)
 
 
 # ---------------------------------------------------------------------- faixas
@@ -311,7 +321,7 @@ async def _reserve(player: Any, starts: list[Any], heard: list[Any], out: set[So
                 # A busca por artista fica com pelo menos metade da parcela da partida.
                 step_until = now + share / 2 if key[0] == "related" else until
                 async with asyncio.timeout_at(min(step_until, loop.time() + SOURCE_S)):
-                    found = _candidates(start, await step())
+                    found = _candidates(start, _allowed(player, await step()))
             except wavelink.TrackNotFound:
                 continue
             except Exception as problem:  # noqa: BLE001 - uma fonte fora não impede a próxima; só o tipo vai ao log

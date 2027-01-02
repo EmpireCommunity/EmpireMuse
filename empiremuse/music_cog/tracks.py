@@ -12,6 +12,7 @@ from empiremuse.rules.spotify_links import http_short_link, parse_link, short_li
 from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.utils.client import BotCore
 from empiremuse.utils.safe_error import safe_error
+from empiremuse.utils.track_blocklist import blocklist_of
 from empiremuse.utils.url_guard import UnsafeUrl, ensure_public_url, log_refusal
 from empiremuse.utils.music.errors import (
     GenericError,
@@ -208,7 +209,21 @@ class TracksMixin:
 
         return tracks, node, exceptions
 
-    async def get_tracks(
+    async def get_tracks(self, query: str, ctx, user: disnake.Member, **kwargs):
+        """O que o pedido achou, sem as músicas bloqueadas pelo dono. Se não sobra nenhuma, quem pediu recebe a resposta, sem o motivo."""
+        found, node = await self.find_tracks(query, ctx, user, **kwargs)
+        tracks = getattr(found, "tracks", found)
+        allowed = blocklist_of(self.bot.pool).only_allowed(tracks)
+        if len(allowed) == len(tracks):
+            return found, node
+        if not allowed:
+            raise GenericError(await guild_text(self.bot, getattr(ctx, "guild", None), "play.track_unavailable"))
+        if found is tracks:
+            return allowed, node
+        found.tracks = allowed
+        return found, node
+
+    async def find_tracks(
         self,
         query: str,
         ctx: Union[disnake.ApplicationCommandInteraction, CustomContext, disnake.MessageInteraction, disnake.Message],

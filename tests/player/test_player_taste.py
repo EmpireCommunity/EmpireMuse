@@ -465,7 +465,7 @@ async def test_the_resumed_song_enters_the_memory_and_a_session_without_one_does
     resumed = Mock()
     node = NS(update_player=AsyncMock())
     player = NS(current=current, queue=deque(), autoplay=False, current_encoded="x", volume=100, filters={}, node=node)
-    player.connect, player.guild, player.song_resumed = AsyncMock(), NS(id=1), resumed
+    player.connect, player.guild, player.song_resumed, player.bot = AsyncMock(), NS(id=1), resumed, NS(pool=None)
     cog = NS(voice_check=AsyncMock())
 
     await PlayerSession.update_player(cog, player, NS(id=5), pause=False, position=0, has_members=True)

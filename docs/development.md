@@ -119,6 +119,22 @@ Antes de apagar, cada bot pergunta ao Discord pelo servidor: só "não existe" o
 3. Com MongoDB, o que ficou em `local_database/` de quando o bot rodava sem ele: os documentos dos servidores. As sessões do player no disco a volta alcança.
 4. De instalações antigas, as coleções `migration_backup` e `config_backup` do banco `global`.
 
+### Músicas bloqueadas (aviso de direitos autorais)
+
+O comando `bloqueio` (só prefixo, só dono, responde o bot principal) tira uma música do bot inteiro:
+
+- `bloqueio adicionar LINK [copyright|illegal|other]`: mostra título, artista, ID e ISRC e pede confirmação. Ao confirmar, a música é pulada onde estiver tocando.
+- `bloqueio remover LINK` ou `bloqueio remover ID`: o ID é o da lista. Use-o quando o site já tirou a música do ar.
+- `bloqueio lista`: as 20 mais recentes e o total.
+
+**O que é bloqueado:** só o ID exato (fonte e identificador) e, quando a faixa traz um, o ISRC. Título e artista nunca contam. O YouTube e o SoundCloud quase nunca informam o ISRC: bloqueie o link de cada site citado no aviso.
+
+**Onde vale:** pedidos, playlists, filas salvas, autoplay, estações, repetição, "voltar" e a retomada depois de um reinício. Se uma música do Spotify ou do Last.fm tocaria por um vídeo bloqueado, ela também é pulada. Quem pede recebe "Esta música não está disponível no EmpireMuse.", sem o motivo.
+
+**Fora do alcance:** a rádio ao vivo (ICY). O fluxo não diz o ID da música que toca; para ela, bloqueie ou troque a estação.
+
+**Sem o banco na subida** o bot toca tudo, avisa no log (`Músicas bloqueadas: a lista ainda não foi lida`) e tenta de novo a cada minuto; quando a lista chega, as bloqueadas que tocam são puladas. Se o nó de áudio não responde qual é o áudio de uma faixa, ela toca e sai um aviso. O log leva só IDs. O `hardreset` e a retenção de servidores não apagam a lista.
+
 ### Suporte e Códigos de Erro (`ERR-XXXXXX`)
 
 Em caso de exceções inesperadas em comandos de barra ou prefixados, mensagens da Jukebox (`on_jukebox_message`), eventos de reprodução (`LavalinkPlayer`), painel do dono e na página de erro 500 do painel web, o bot gera um código de identificação único de 6 caracteres hexadecimais no padrão `ERR-XXXXXX` (via `new_error_code` em `empiremuse/rules/error_code.py` usando `secrets.token_hex`, com geração segura garantida por `safe_error_code`). O detalhe técnico da exceção e o traceback completo são registrados unicamente no log do servidor (o webhook de erros, se configurado, recebe só o tipo da exceção e o código); o usuário recebe apenas uma mensagem genérica neutra com o código para informar ao suporte.

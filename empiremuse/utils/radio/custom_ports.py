@@ -21,6 +21,7 @@ from empiremuse.rules.radio_station import KIND_ARTISTS, KIND_PLAYLISTS, CustomS
 from empiremuse.utils.radio.custom_source import (
     REBUILD_BACKOFF_S,
     RETRY_AFTER_S,
+    BlockedByOwner,
     CustomSession,
     Loaded,
     EmptyStation,
@@ -35,6 +36,7 @@ from empiremuse.utils.radio.panel import CustomView
 from empiremuse.utils.radio.playlist_tracks import PlaylistsUnavailable, radio_playlist_tracks
 from empiremuse.utils.radio.track_feed import FRESH_S, FeedUnavailable
 from empiremuse.utils.render.slot import RenderBusy
+from empiremuse.utils.track_blocklist import blocklist_of
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
@@ -133,7 +135,7 @@ class CustomRadioPorts(DiscordRadioPorts):
             raise RuntimeError("sem player")
         cached = await self._from_cache(player, track)
         if cached is not None:
-            return _tag(cached, track)
+            return _tag(await self._allowed(player, cached), track)
         partial = PartialTrack(
             title=track.title,
             author=track.artist,
@@ -151,7 +153,12 @@ class CustomRadioPorts(DiscordRadioPorts):
                 raise TransientResolve
             return None
         await self.pool.radio.resolved.store(track, partial)
-        return _tag(partial, track)
+        return _tag(await self._allowed(player, partial), track)
+
+    async def _allowed(self, player: Any, partial: Any) -> Any:
+        if await blocklist_of(self.pool).refuses_sent(player.node, partial, partial.id):
+            raise BlockedByOwner
+        return partial
 
     async def candidate_swapped(self, partial: Any) -> None:
         """O nó recusou o candidato da faixa que tocava ("No playable stream") e ``resolve_track`` buscou outro (``partial`` com ``id`` novo) ou não achou.

@@ -12,6 +12,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Player (T-1240): o `url` de uma música na API é só o dela, sem o endereço da playlist por onde foi aberta.
 - Activity (T-1240): a entrada na call e a remoção de um player recusado quebravam com o player de verdade, que não tem o atributo da rádio 24 h.
 - Activity (T-1240): o bot entra na call mesmo com uma rádio 24 h ou outro bot tocando em outra call do servidor, e também quando a pessoa abre a Activity antes de entrar na call. Quem para o player ou tira o bot é respeitado até uma nova abertura ou entrada em call. Cada recusa vai ao log com o motivo.
+- Retomada: uma sessão pausada cuja música ainda precisava ser buscada volta pausada, e não mais tocando.
 - Retomada: um player cuja música falhou ao voltar depois de um reinício não fica mais marcado como "retomando" para sempre.
 - Capas (T-1240): uma música do Spotify que veio de uma playlist aparece no player e na Activity com a capa dela, e não mais com a da playlist, também nas playlists salvas, nas favoritas, nas mais tocadas e nas filas de antes. A mensagem do player no Discord usa a mesma capa e, se ela não for achada, segue com a imagem da playlist.
 - Deploy: os dois compose da Hostinger, o `env.example.hostinger` e o egg do Pterodactyl passam as variáveis do painel externo, do player, da Activity e do relay das rádios (tudo desligado por padrão); o `deploy/README.md` diz como ligar.
@@ -46,6 +47,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - `/play`: a busca da capa de uma playlist do YouTube tem tamanho e prazo limitados; se falhar, a playlist entra na fila sem a capa.
 
 ### Adicionado
+- Músicas bloqueadas (T-1256): o comando de dono `bloqueio` tira uma música do bot inteiro por causa de um aviso de direitos autorais. O dono manda o link, vê o título e confirma; a música é pulada onde estiver tocando e não volta por fila, playlist, autoplay, estação, repetição nem retomada. Vale o ID exato ou o ISRC, nunca o título. Quem pede recebe "Esta música não está disponível no EmpireMuse."; na API, `no_results` com `reason: unavailable`. A rádio ao vivo fica fora. Guia em `docs/development.md`.
 - Retenção dos dados de um servidor (T-1253): uma vez por dia o bot marca os servidores com dados guardados e sem nenhum bot, e conta os que passam de `GUILD_DATA_RETENTION_DAYS` (90 dias). Nada é apagado por padrão; `GUILD_DATA_ERASE=true` apaga os vencidos, depois de cada bot confirmar a ausência com o Discord. Ver `docs/development.md`.
 - Activity (T-1250): sem nenhum bot no servidor da sessão, a API responde `bot_not_in_server` (409) em vez de `not_in_voice`, e o `detached` traz em `invite_url` o convite do bot principal para esse servidor. Com um bot fora do ar a resposta é `bot_unavailable`.
 - Botão "Reportar um problema" no `/about` e na mensagem de erro inesperado (T-1250), com o link de `REPORT_PROBLEM_URL` (padrão: o contato dos Termos). Vazio ou sem `https://`, o botão não aparece.

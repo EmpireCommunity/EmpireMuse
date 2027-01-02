@@ -31,6 +31,8 @@ from empiremuse.utils.radio.custom_source import (
     CustomSession,
     EmptyStation,
     Loaded,
+    BlockedByOwner,
+    NoPlayableTracks,
     StreakLimit,
     TransientResolve,
     load_pool,
@@ -38,6 +40,7 @@ from empiremuse.utils.radio.custom_source import (
 from empiremuse.utils.radio.jukebox_errors import DJ_ONLY, Refused, Reply
 from empiremuse.utils.radio.playlist_tracks import PlaylistsUnavailable, radio_playlist_tracks
 from empiremuse.utils.radio.track_feed import FeedUnavailable
+from empiremuse.utils.track_blocklist import blocklist_of
 
 if TYPE_CHECKING:
     from empiremuse.rules.radio_station import CustomStation
@@ -446,6 +449,8 @@ class JukeboxStationMixin:
                 logger.warning("Faixa da estação da Jukebox não resolvida (%s)", type(error).__name__)
                 raise TransientResolve from None
             if partial.id:
+                if await blocklist_of(self.pool).refuses_sent(player.node, partial, partial.id):
+                    raise BlockedByOwner
                 return partial
             if resolve_error(partial):
                 raise TransientResolve
@@ -453,7 +458,7 @@ class JukeboxStationMixin:
 
         try:
             pick, partial = await active.session.next_playable(resolve)
-        except StreakLimit:
+        except StreakLimit, NoPlayableTracks:
             await self._end_from_hook(player, active, ended=True)  # 5 seguidas sem tocar encerram a estação (§2.6)
             return self._after_station(player), None
         if player.station is not active:

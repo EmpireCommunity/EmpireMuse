@@ -41,6 +41,7 @@ from empiremuse.utils.music.models.helpers import (
 from empiremuse.utils.music.models.playback_steps import (
     _pn_pre_checks,
     _pn_next_track,
+    _pn_blocked,
     _pn_sources,
     _pn_native,
     _pn_encoded,
@@ -74,6 +75,7 @@ class PlayerPlaybackMixin:
         force_np=False,
         *,
         skip_autoplay=False,
+        start_paused=False,
     ):
         try:
             self.lyric_task.cancel()
@@ -101,7 +103,11 @@ class PlayerPlaybackMixin:
             pass
         self.track_load_task = self.bot.loop.create_task(
             self._process_next(
-                start_position=start_position, inter=inter, force_np=force_np, skip_autoplay=skip_autoplay
+                start_position=start_position,
+                inter=inter,
+                force_np=force_np,
+                skip_autoplay=skip_autoplay,
+                start_paused=start_paused,
             )
         )
 
@@ -112,15 +118,23 @@ class PlayerPlaybackMixin:
         force_np=False,
         *,
         skip_autoplay=False,
+        start_paused=False,
     ):
         req = ProcessNextState(
-            start_position=start_position, inter=inter, force_np=force_np, skip_autoplay=skip_autoplay
+            start_position=start_position,
+            inter=inter,
+            force_np=force_np,
+            skip_autoplay=skip_autoplay,
+            start_paused=start_paused,
         )
         try:
             if await _pn_pre_checks(self, req):
                 return
 
             if await _pn_next_track(self, req):
+                return
+
+            if await _pn_blocked(self, req):
                 return
 
             self.locked = True
@@ -135,6 +149,9 @@ class PlayerPlaybackMixin:
                     return
 
                 if await _pn_encoded(self, req):
+                    return
+
+                if await _pn_blocked(self, req, resolved=True):
                     return
 
             await _pn_start(self, req)

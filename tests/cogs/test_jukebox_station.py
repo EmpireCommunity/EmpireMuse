@@ -23,6 +23,7 @@ from empiremuse.utils.radio.jukebox_station import STATION_MARK, StationNext, is
 from empiremuse.utils.radio.station_chooser import BACK_VALUE, StationChooser
 from empiremuse.utils.radio.stations import COUNT_TTL_S, StationStore
 from empiremuse.utils.radio.track_feed import FeedResult
+from empiremuse.utils.track_blocklist import TrackBlocklist
 from tests.cogs.test_jukebox_radio_mode import UUID, World, member, on_air, settle
 
 ROCK = "g:rock"
@@ -665,3 +666,23 @@ async def test_a_failed_load_without_a_player_waits_before_loading_again(world, 
         keys.append(refused.value.key)
     assert keys == ["jukebox.station.empty", "jukebox.radio.switch_wait", "jukebox.station.empty"]
     assert load.await_count == 2
+
+
+@pytest.mark.critical
+@pytest.mark.asyncio
+async def test_a_station_with_only_blocked_songs_ends_like_an_empty_one(world):
+    """Cada sorteio custa uma busca: cinco bloqueadas seguidas bastam para a estação acabar, e o player segue."""
+    player = await started(world)
+    decoded = []
+
+    async def build_track(encoded):
+        decoded.append(encoded)
+        return NS(info={"sourceName": "youtube", "identifier": "ruim"})
+
+    player.node.build_track = build_track
+    world.pool.database = NS(update_data=AsyncMock())
+    world.pool.track_blocklist = TrackBlocklist(world.pool)
+    await world.pool.track_blocklist.add("youtube:ruim", "", "copyright")
+
+    assert await world.radio.next_station_track(player, player.station) == (StationNext.ENDED, None)
+    assert player.station is None and len(decoded) == FAIL_STREAK_MAX

@@ -1,7 +1,9 @@
 """O cache de faixas resolvidas (contrato R5 §4), o custo do sorteio no banco e o semáforo global do adiantado (§3)."""
 
 import asyncio
+import random
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -9,10 +11,12 @@ from empiremuse.rules.radio_shuffle import Track
 from empiremuse.utils.radio.custom_ports import CustomRadioPorts
 from empiremuse.utils.radio.custom_source import (
     ABSENT_TTL_S,
+    FAIL_STREAK_MAX,
     FAIL_TTL_S,
     RESOLVED_TTL_S,
     STOCK_SLOTS,
     CustomSession,
+    NoPlayableTracks,
     ResolvedTracks,
 )
 from tests.persistence.test_radio_store import FakeDb
@@ -301,3 +305,51 @@ class TestASearchFailureIsNotTheTracksFault:
         with pytest.raises(StreakLimit):
             await CustomSession([TRACK], ResolvedTracks(db)).next_playable(ports._resolve)
         assert await ResolvedTracks(db).failed(TRACK) is False
+
+
+class TestBlockedByTheOwner:
+    """Uma música bloqueada (``global.track_blocklist``) sai do sorteio; só com bloqueadas a rádio fica como uma sem faixas."""
+
+    @staticmethod
+    async def ports_with(db, *blocked):
+        from empiremuse.utils.track_blocklist import TrackBlocklist
+
+        ports, calls = TestThePortsUseTheCache.make_ports(db)
+
+        async def resolve_track(partial):
+            calls.resolve += 1
+            partial.id = partial.title
+
+        async def build_track(encoded):
+            return SimpleNamespace(info={"sourceName": "youtube", "identifier": encoded.rpartition(" ")[2]})
+
+        player = ports._player()
+        player.resolve_track, player.node.build_track = resolve_track, build_track
+        ports.pool.database = SimpleNamespace(update_data=AsyncMock())
+        ports.pool.track_blocklist = TrackBlocklist(ports.pool)
+        for title in blocked:
+            await ports.pool.track_blocklist.add(f"youtube:{title}", "", "copyright")
+        return ports, calls
+
+    @pytest.mark.asyncio
+    async def test_the_radio_goes_on_with_the_others_and_forgets_the_blocked_one(self):
+        db = FakeDb()
+        ports, _ = await self.ports_with(db, "ruim")
+        session = CustomSession([Track("A", "ruim"), Track("B", "boa")], ResolvedTracks(db), random.Random(1))
+
+        drawn = {(await session.next_playable(ports._resolve))[0].title for _ in range(6)}
+
+        assert drawn == {"boa"} and not await ResolvedTracks(db).failed(Track("A", "ruim"))  # pode ser desbloqueada
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("size", [2, 40])
+    async def test_only_blocked_songs_end_like_an_empty_station_without_a_burst(self, size):
+        db = FakeDb()
+        names = [f"m{n}" for n in range(size)]
+        ports, calls = await self.ports_with(db, *names)
+        session = CustomSession([Track(f"A{n}", name) for n, name in enumerate(names)], ResolvedTracks(db))
+
+        with pytest.raises(NoPlayableTracks):
+            await session.next_playable(ports._resolve)
+
+        assert calls.resolve == min(size, FAIL_STREAK_MAX)

@@ -64,6 +64,10 @@ class TransientResolve(Exception):
     """A busca da faixa falhou (nó fora, limite 429, rede): o defeito não é DELA, então não entra no cache negativo global."""
 
 
+class BlockedByOwner(Exception):
+    """A faixa achada está na lista de bloqueadas do dono: sai do sorteio desta rádio, sem ir ao cache negativo (ela pode ser desbloqueada)."""
+
+
 class StreakLimit(Exception):
     """``FAIL_STREAK_MAX`` falhas seguidas (ou nada mais para sortear): quem chama recua ``REBUILD_BACKOFF_S``, reconstrói o pool e segue."""
 
@@ -238,8 +242,10 @@ class CustomSession:
     )  # o peso de cada faixa no sorteio; vazio = chance igual
 
     async def next_playable(self, resolve: Resolve) -> tuple[Track, Any]:
-        """Sorteia e resolve até achar uma faixa tocável. ``StreakLimit`` quando a sequência de falhas chega a ``FAIL_STREAK_MAX`` ou não há o que sortear."""
+        """Sorteia e resolve até achar uma faixa tocável. ``StreakLimit`` quando a sequência de falhas chega a ``FAIL_STREAK_MAX`` ou não há o que sortear;
+        ``NoPlayableTracks`` quando o que sai é só música bloqueada: a estação fica como uma vazia, sem reconstruir o pool a cada 20 s."""
         skipped: set[tuple[str, str]] = set()  # sorteadas nesta chamada que estavam no cache negativo
+        blocked = 0
         while True:
             if self.streak >= FAIL_STREAK_MAX:
                 raise StreakLimit
@@ -248,6 +254,12 @@ class CustomSession:
                 raise StreakLimit
             try:
                 resolved = await resolve(pick)
+            except BlockedByOwner:
+                blocked += 1
+                self.pool = [t for t in self.pool if track_key(t) != track_key(pick)]
+                if not self.pool or blocked >= FAIL_STREAK_MAX:
+                    raise NoPlayableTracks from None
+                continue
             except TransientResolve:
                 self.streak += 1  # conta na sequência (no limite o runner recua), sem marcar a faixa por 24 h para todos os servidores
                 continue

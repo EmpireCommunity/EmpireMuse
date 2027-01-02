@@ -89,6 +89,7 @@ from empiremuse.utils.radio.notice import refuse_radio_only
 from empiremuse.utils.jukebox_panel import JukeboxPanel
 from empiremuse.utils.servers import ServerStore
 from empiremuse.rules.usage import KIND_PREFIX, KIND_SLASH
+from empiremuse.utils.track_blocklist import TrackBlocklist, blocklist_of
 from empiremuse.utils.track_counts import TrackCounts
 from empiremuse.utils.usage import UsageRecorder, usage_of
 from empiremuse.utils.music.audio_sources.deezer import DeezerClient
@@ -275,6 +276,7 @@ class BotPool:
     mixes: Any = None  # os mixes da home, montados em segundo plano quando a API abre com ``PLAYER_DISCOVER``
     guild_bans: Optional[GuildBans] = None
     user_bans: Optional[UserBans] = None
+    track_blocklist: Optional[TrackBlocklist] = None
     servers: Optional[ServerStore] = None
     jukebox_panel: Optional[JukeboxPanel] = None
     radio: RadioHub
@@ -355,6 +357,7 @@ class BotPool:
         self.usage = UsageRecorder(self)
         self.track_counts = TrackCounts(self, enabled=bool(self.config["PLAYER_DISCOVER"]))
         self.guild_bans = GuildBans(self)
+        self.track_blocklist = TrackBlocklist(self)
         self.user_bans = UserBans(self, owners=frozenset(parse_owner_ids(self.config["OWNER_IDS"])))
         self.i18n = get_i18n()
         self.i18n.pool = self
@@ -773,7 +776,7 @@ class BotPool:
 
     async def run_bots(self, bots: List[BotCore]):
         # D2: a lista de banidos carrega ANTES de conectar ao gateway; sem banco o bot abre assim mesmo (nova tentativa em segundo plano)
-        await self.user_bans.boot()
+        await asyncio.gather(self.user_bans.boot(), blocklist_of(self).boot())
         if (erasure := getattr(self, "erasure", None)) is not None:
             await erasure.resume_pending()  # apagamentos que o desligamento cortou, também antes do gateway
         await asyncio.gather(*[self.start_bot(bot) for bot in bots])
@@ -807,6 +810,8 @@ class BotPool:
     async def _close_services(self):
         if self.user_bans:
             self.user_bans.stop()
+        if (blocklist := getattr(self, "track_blocklist", None)) is not None:
+            blocklist.stop()
         if self.heartbeat_task:  # encerrando: o container não deve mais parecer saudável
             self.heartbeat_task.cancel()
         if self.logs_task:

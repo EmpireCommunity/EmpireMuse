@@ -78,7 +78,7 @@ BOT_GUILDS, SESSIONS, SESSION_FILES = "bot_guilds", "sessions", "session_files" 
 NOT_ERASED = frozenset(
     (
         "global default users panel_sessions user_playlists user_connections radio_user radio_control radio_resolved radio_hits "
-        "stations_health migrations track_counts track_hidden cover_usage "
+        "stations_health migrations track_counts track_hidden track_blocklist cover_usage "
         "usage_events banned_users banned_guilds premium "
         "migration_backup config_backup"  # de instalações antigas: limpeza à mão (docs/development.md)
     ).split()
