@@ -209,7 +209,7 @@ class ActionsTest(PlayerWriteCase):
     def test_enquanto_a_proxima_carrega_a_resposta_nao_traz_a_antiga(self):
         self.enter(dj_role={ME})
 
-        async def loads(inter=None, force_np=False):
+        async def loads(inter=None, force_np=False, start_paused=False):
             self.world.player.track_load_task = asyncio.get_running_loop().create_task(asyncio.sleep(0))
 
         self.world.player.process_next = loads
